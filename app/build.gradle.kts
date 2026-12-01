@@ -1,1 +1,56 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
 
+android {
+    namespace = "com.musicstudiopro"
+    compileSdk = 35
+
+    ndkVersion = "27.2.12479018"
+
+    defaultConfig {
+        applicationId = "com.musicstudiopro"
+        minSdk = 29
+        targetSdk = 35
+
+        versionCode = 1
+        versionName = "1.0.0"
+
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    androidResources {
+        noCompress += listOf("onnx", "sf2")
+    }
+}
+
+dependencies {
+    implementation(
+        files("libs/onnxruntime-android-1.32.0.aar")
+    )
+
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.android.material:material:1.12.0")
+}
