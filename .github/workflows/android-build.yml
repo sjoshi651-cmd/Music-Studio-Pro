@@ -3,6 +3,9 @@ name: Music Studio Pro APK Build
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,28 +21,147 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install gdown onnx onnxruntime
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android build tools
         run: |
-          sdkmanager "platforms;android-35"
-          sdkmanager "build-tools;35.0.0"
-          sdkmanager "platform-tools"
-          sdkmanager "ndk;27.2.12479018"
-          sdkmanager "cmake;3.22.1"
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Create model directories
+        run: |
+          mkdir -p app/src/main/assets/models
+          mkdir -p app/src/main/assets/soundfonts
+          mkdir -p app/libs
+
+      - name: Download HTDemucs
+        run: |
+          gdown 1aqS7rO2u1lWBK9Ki6yuFF3ugHo3oJI5N \
+            -O app/src/main/assets/models/htdemucs.onnx
+
+      - name: Download PANNs CNN14 16k
+        run: |
+          gdown 1SMVe1qE3I_H_2AFsvoyIE6JXbQ47jG6A \
+            -O app/src/main/assets/models/Cnn14_16k.onnx
+
+      - name: Download PANNs CNN14 3s
+        run: |
+          gdown 1CWygCFQUO15F8gyl618EEX6Ref96la0w \
+            -O app/src/main/assets/models/panns-cnn14-3s.onnx
+
+      - name: Download YAMNet
+        run: |
+          gdown 1rsvf5yp8LghsyBShsloQvVJpyaXWW9s_ \
+            -O app/src/main/assets/models/yamnet.onnx
+
+      - name: Download Basic Pitch
+        run: |
+          gdown 1_mxilWhXmP1kJiBP0NiRZEUhGwuxgeoN \
+            -O app/src/main/assets/models/nmp.onnx
+
+      - name: Download GeneralUser GS
+        run: |
+          gdown 1dmJLQLAm22bPQC33irevmsfvupJd_0Q9 \
+            -O app/src/main/assets/soundfonts/GeneralUser-GS.sf2
+
+      - name: Download ONNX Runtime Android
+        run: |
+          gdown 115vtgUPpmfvmUO83wRNGWvgBqs7_5iBd \
+            -O app/libs/onnxruntime-android-1.32.0.aar
+
+      - name: Verify downloaded files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          import onnx
+          import onnxruntime as ort
+
+          models = Path("app/src/main/assets/models")
+          expected = [
+              "htdemucs.onnx",
+              "Cnn14_16k.onnx",
+              "panns-cnn14-3s.onnx",
+              "yamnet.onnx",
+              "nmp.onnx"
+          ]
+
+          for name in expected:
+              path = models / name
+              assert path.is_file(), f"Missing: {path}"
+              print(f"\nChecking {name}")
+              print(f"Size: {path.stat().st_size / 1048576:.2f} MiB")
+
+              onnx.checker.check_model(str(path))
+
+              session = ort.InferenceSession(
+                  str(path),
+                  providers=["CPUExecutionProvider"]
+              )
+
+              for item in session.get_inputs():
+                  print("Input:", item.name, item.shape, item.type)
+
+              for item in session.get_outputs():
+                  print("Output:", item.name, item.shape, item.type)
+
+              del session
+
+          sf2 = Path(
+              "app/src/main/assets/soundfonts/GeneralUser-GS.sf2"
+          )
+          with sf2.open("rb") as f:
+              header = f.read(12)
+          assert header[:4] == b"RIFF", "Invalid SoundFont"
+          assert header[8:12] == b"sfbk", "Invalid SF2 format"
+
+          aar = Path(
+              "app/libs/onnxruntime-android-1.32.0.aar"
+          )
+          with zipfile.ZipFile(aar) as z:
+              assert z.testzip() is None, "Corrupted AAR"
+              assert "classes.jar" in z.namelist()
+              assert any(
+                  n.startswith("jni/arm64-v8a/")
+                  and n.endswith(".so")
+                  for n in z.namelist()
+              ), "ARM64 libraries missing"
+
+          print("\nAll preliminary file checks passed.")
+          PY
+
+      - name: Show downloaded file sizes
+        run: |
+          du -ah app/src/main/assets
+          du -ah app/libs
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
+      - name: Build Music Studio Pro APK
         run: gradle assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Music-Studio-Pro
+          name: Music-Studio-Pro-APK
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
           retention-days: 7
