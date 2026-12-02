@@ -14,7 +14,8 @@ import kotlin.math.roundToInt
 object PcmMixRenderer {
     data class Track(val pcm: File, val gain: Float = 1f, val pan: Float = 0f)
     fun render(tracks: List<Track>, output: File, sampleRate: Int, frames: Long,
-               cancelled: () -> Boolean = { false }, progress: (Double) -> Unit = {}) {
+               cancelled: () -> Boolean = { false }, progress: (Double) -> Unit = {},
+               normalize: Boolean = true) {
         require(tracks.isNotEmpty() && sampleRate in 8000..96000 && frames in 1..1073741814L)
         require(tracks.all { it.pcm.isFile && it.pcm.length() == frames * 4 &&
             it.gain.isFinite() && it.gain in 0f..4f && it.pan.isFinite() && it.pan in -1f..1f &&
@@ -25,6 +26,35 @@ object PcmMixRenderer {
         val streams = mutableListOf<BufferedInputStream>()
         try {
             tracks.forEach { streams.add(BufferedInputStream(FileInputStream(it.pcm), 65536)) }
+            // First pass measures the combined peak without clipping or storing the mix in RAM.
+            var scale = 1.0
+            if (normalize) {
+                var peak = 0.0
+                fun readSample(input: BufferedInputStream): Int {
+                    val lo = input.read(); val hi = input.read()
+                    check(lo >= 0 && hi >= 0) { "Unexpected PCM end" }
+                    return (lo or (hi shl 8)).toShort().toInt()
+                }
+                var frame = 0L
+                while (frame < frames) {
+                    if (frame % 4096L == 0L) {
+                        if (cancelled()) throw java.util.concurrent.CancellationException("Mix cancelled")
+                        progress(0.5 * frame.toDouble() / frames)
+                    }
+                    var left = 0.0; var right = 0.0
+                    for (i in tracks.indices) {
+                        val t = tracks[i]
+                        left += readSample(streams[i]) * t.gain * (1f - t.pan.coerceAtLeast(0f))
+                        right += readSample(streams[i]) * t.gain * (1f + t.pan.coerceAtMost(0f))
+                    }
+                    peak = maxOf(peak, kotlin.math.abs(left), kotlin.math.abs(right))
+                    frame++
+                }
+                if (peak > 29203.0) scale = 29203.0 / peak
+                streams.forEach { it.close() }
+                streams.clear()
+                tracks.forEach { streams.add(BufferedInputStream(FileInputStream(it.pcm), 65536)) }
+            }
             DataOutputStream(BufferedOutputStream(FileOutputStream(temp), 65536)).use { out ->
                 fun le32(n: Long) { repeat(4) { out.writeByte((n shr (it * 8)).toInt()) } }
                 fun le16(n: Int) { out.writeByte(n); out.writeByte(n shr 8) }
@@ -41,7 +71,7 @@ object PcmMixRenderer {
                 while (frame < frames) {
                     if (frame % 4096L == 0L) {
                         if (cancelled()) throw java.util.concurrent.CancellationException("Mix cancelled")
-                        progress(frame.toDouble() / frames)
+                        progress(if (normalize) 0.5 + 0.5 * frame.toDouble() / frames else frame.toDouble() / frames)
                     }
                     var left = 0.0; var right = 0.0
                     for (i in tracks.indices) {
@@ -49,8 +79,8 @@ object PcmMixRenderer {
                         left += sample(streams[i]) * t.gain * (1f - t.pan.coerceAtLeast(0f))
                         right += sample(streams[i]) * t.gain * (1f + t.pan.coerceAtMost(0f))
                     }
-                    le16(left.roundToInt().coerceIn(-32768, 32767))
-                    le16(right.roundToInt().coerceIn(-32768, 32767))
+                    le16((left * scale).roundToInt().coerceIn(-32768, 32767))
+                    le16((right * scale).roundToInt().coerceIn(-32768, 32767))
                     frame++
                 }
             }
