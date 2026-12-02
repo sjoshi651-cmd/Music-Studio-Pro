@@ -1,0 +1,80 @@
+package com.musicstudiopro.soundpacks
+
+import android.content.Context
+import java.io.File
+import java.io.InputStream
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import java.security.MessageDigest
+import org.json.JSONObject
+
+/** Catalog must be bundled or obtained from an independently trusted source. */
+class SoundPackManager(context: Context) {
+    private val directory = File(context.filesDir, "soundpacks").apply { mkdirs() }
+    data class Pack(val id: String, val version: Int, val url: String,
+                    val sha256: String, val bytes: Long, val license: String)
+    fun parseCatalog(json: String): List<Pack> {
+        val entries = JSONObject(json).getJSONArray("packs")
+        return (0 until entries.length()).map { i ->
+            val p = entries.getJSONObject(i)
+            Pack(p.getString("id"), p.getInt("version"), p.getString("url"),
+                p.getString("sha256"), p.getLong("bytes"), p.getString("license"))
+        }
+    }
+    fun installed(): List<File> = directory.listFiles().orEmpty()
+        .filter { it.isFile && it.extension == "sf2" }.sortedBy { it.name }
+
+    /** Blocking IO: invoke from a worker thread, after explicit user approval. */
+    @Synchronized fun download(pack: Pack): File {
+        require(pack.id.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
+        require(pack.version > 0 && pack.license.isNotBlank())
+        require(pack.sha256.matches(Regex("[a-fA-F0-9]{64}")))
+        require(pack.bytes in 12L..MAX_BYTES)
+        val url = URL(pack.url)
+        require(url.protocol == "https" && url.userInfo == null)
+        val connection = url.openConnection() as HttpsURLConnection
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 15000
+        connection.readTimeout = 30000
+        try {
+            check(connection.responseCode == 200) { "HTTP " + connection.responseCode }
+            return connection.inputStream.use {
+                save(it, pack.id + "-" + pack.version, pack.bytes, pack.sha256)
+            }
+        } finally { connection.disconnect() }
+    }
+    @Synchronized fun importLocal(input: InputStream, id: String): File {
+        require(id.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
+        return save(input, "local-" + id, null, null)
+    }
+    private fun save(input: InputStream, name: String, expected: Long?, hash: String?): File {
+        val target = File(directory, name + ".sf2")
+        check(!target.exists()) { "Sound pack already exists" }
+        val temp = File.createTempFile("pack-", ".part", directory)
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            temp.outputStream().use { out ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    total += n
+                    require(total <= (expected ?: MAX_BYTES)) { "Sound pack too large" }
+                    digest.update(buffer, 0, n)
+                    out.write(buffer, 0, n)
+                }
+            }
+            require(expected == null || total == expected) { "Size mismatch" }
+            val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+            require(hash == null || actual.equals(hash, true)) { "SHA-256 mismatch" }
+            val header = ByteArray(12)
+            java.io.DataInputStream(temp.inputStream()).use { it.readFully(header) }
+            require(String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                String(header, 8, 4, Charsets.US_ASCII) == "sfbk") { "Invalid SF2 header" }
+            check(temp.renameTo(target)) { "Unable to install sound pack" }
+            return target
+        } finally { temp.delete() }
+    }
+    companion object { const val MAX_BYTES = 512L * 1024 * 1024 }
+}
