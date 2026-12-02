@@ -76,5 +76,5 @@ class SoundPackManager(context: Context) {
             return target
         } finally { temp.delete() }
     }
-    companion object { const val MAX_BYTES = 1024L * 1024 * 1024 }
+    companion object { const val MAX_BYTES = 800L * 1024 * 1024 }
 }
