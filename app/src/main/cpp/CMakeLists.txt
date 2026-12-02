@@ -1,1 +1,9 @@
-
+cmake_minimum_required(VERSION 3.22.1)
+project(musicstudio LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(FS "${CMAKE_CURRENT_SOURCE_DIR}/fluidsynth")
+add_library(fluidsynth SHARED IMPORTED)
+set_target_properties(fluidsynth PROPERTIES IMPORTED_LOCATION "${FS}/lib/${ANDROID_ABI}/libfluidsynth.so")
+add_library(musicstudio_synth SHARED synth.cpp)
+target_include_directories(musicstudio_synth PRIVATE "${FS}/include")
+target_link_libraries(musicstudio_synth PRIVATE fluidsynth)
