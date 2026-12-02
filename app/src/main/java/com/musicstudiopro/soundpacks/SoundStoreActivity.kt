@@ -1,0 +1,78 @@
+package com.musicstudiopro.soundpacks
+
+import android.os.Bundle
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class SoundStoreActivity : AppCompatActivity() {
+    private lateinit var manager: SoundPackManager
+    private lateinit var status: TextView
+    private lateinit var listing: TextView
+    private lateinit var root: LinearLayout
+    private var busy = false
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) work {
+            val input = contentResolver.openInputStream(uri) ?: error("Cannot open file")
+            input.use { manager.importLocal(it, java.util.UUID.randomUUID().toString()) }
+        }
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        manager = SoundPackManager(applicationContext)
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,64,32,32) }
+        root.addView(TextView(this).apply { text = "Instrument Library"; textSize = 24f })
+        root.addView(Button(this).apply {
+            text = "Import SF2 from device or Drive"
+            setOnClickListener { if (!busy) picker.launch(arrayOf("*/*")) }
+        })
+        val id = field("Pack ID")
+        val version = field("Version number")
+        val url = field("Direct HTTPS download URL")
+        val hash = field("Trusted SHA-256 checksum")
+        val bytes = field("Expected file size in bytes")
+        val license = field("License / permission reference")
+        root.addView(Button(this).apply {
+            text = "Download verified sound pack"
+            setOnClickListener {
+                if (!busy) {
+                    val pack = runCatching {
+                        SoundPackManager.Pack(id.text.toString().trim(), version.text.toString().toInt(),
+                            url.text.toString().trim(), hash.text.toString().trim(),
+                            bytes.text.toString().toLong(), license.text.toString().trim())
+                    }.getOrElse { status.text = "Enter valid pack details."; return@setOnClickListener }
+                    work { manager.download(pack) }
+                }
+            }
+        })
+        status = TextView(this)
+        listing = TextView(this)
+        root.addView(status)
+        root.addView(listing)
+        setContentView(ScrollView(this).apply { addView(root) })
+        refresh()
+    }
+    private fun field(hintText: String): EditText = EditText(this).apply {
+        hint = hintText
+        setSingleLine(true)
+        root.addView(this)
+    }
+    private fun refresh() {
+        listing.text = "Installed sound packs:\n" + manager.installed().joinToString("\n") { it.name }
+    }
+    private fun work(action: () -> java.io.File) {
+        if (busy) return
+        busy = true
+        status.text = "Importing / downloading..."
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { action() } }
+            status.text = result.fold({ "Installed: " + it.name }, { it.message ?: "Failed" })
+            busy = false
+            refresh()
+        }
+    }
+}
