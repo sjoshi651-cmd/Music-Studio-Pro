@@ -17,8 +17,9 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += if (project.hasProperty("runtimeEmulator")) "x86_64" else "arm64-v8a"
         }
     }
 
@@ -51,6 +52,8 @@ android {
 }
 
 dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     implementation(
         files("libs/onnxruntime-android-1.32.0.aar")
     )
