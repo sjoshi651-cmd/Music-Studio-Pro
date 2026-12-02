@@ -12,6 +12,14 @@ struct Utf {
  Utf(JNIEnv* e,jstring s):e(e),s(s),p(s?e->GetStringUTFChars(s,nullptr):nullptr){}
  ~Utf(){if(p)e->ReleaseStringUTFChars(s,p);}
 };
+struct Playback { fluid_synth_t* synth; int program; };
+static int playbackEvent(void* data, fluid_midi_event_t* event) {
+ auto* p=static_cast<Playback*>(data);
+ int type=fluid_midi_event_get_type(event);
+ if(p->program>=0 && fluid_midi_event_get_channel(event)==0 &&
+    (type==0xc0 || (type==0xb0 && (fluid_midi_event_get_control(event)==0 || fluid_midi_event_get_control(event)==32)))) return FLUID_OK;
+ return fluid_synth_handle_midi_event(p->synth,event);
+}
 extern "C" JNIEXPORT jlong JNICALL Java_com_musicstudiopro_FluidSynthEngine_renderNative(JNIEnv* env,jobject,jstring sf,jstring midi,jstring out,jint rate,jlong maxFrames,jint bank,jint program){
  Utf a(env,sf),b(env,midi),c(env,out);
  if(!a.p||!b.p||!c.p||rate<8000||rate>96000||maxFrames<=0)return -1;
@@ -26,7 +34,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_musicstudiopro_FluidSynthEngine_rend
  if(id<0)return -4;
  if(program>=0 && fluid_synth_program_select(synth.get(),0,id,bank,program)!=FLUID_OK)return -5;
  std::unique_ptr<fluid_player_t,decltype(&delete_fluid_player)> player(new_fluid_player(synth.get()),delete_fluid_player);
- if(!player||fluid_player_add(player.get(),b.p)!=FLUID_OK||fluid_player_play(player.get())!=FLUID_OK)return -6;
+ if(!player)return -6;
+ Playback playback{synth.get(),program};
+ if(fluid_player_set_playback_callback(player.get(),playbackEvent,&playback)!=FLUID_OK ||
+    fluid_player_add(player.get(),b.p)!=FLUID_OK||fluid_player_play(player.get())!=FLUID_OK)return -6;
  std::unique_ptr<FILE,decltype(&fclose)> file(fopen(c.p,"wb"),fclose);
  if(!file)return -7;
  std::vector<int16_t> pcm(512*2);
