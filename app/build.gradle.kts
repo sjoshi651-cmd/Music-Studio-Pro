@@ -21,6 +21,11 @@ android {
         ndk {
             abiFilters += if (project.hasProperty("runtimeEmulator")) "x86_64" else "arm64-v8a"
         }
+externalNativeBuild {
+    cmake {
+        arguments += "-DANDROID_STL=c++_shared"
+    }
+}
     }
 
     externalNativeBuild {
