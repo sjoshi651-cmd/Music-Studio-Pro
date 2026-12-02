@@ -1,1 +1,119 @@
+package com.musicstudiopro
 
+import android.media.MediaPlayer
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Bundle
+import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : AppCompatActivity() {
+    private var player: MediaPlayer? = null
+    private var selected: Uri? = null
+    private lateinit var status: TextView
+    private lateinit var play: Button
+    private lateinit var inspect: Button
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            player?.release()
+            player = null
+            selected = uri
+            play.isEnabled = true
+            inspect.isEnabled = true
+            status.text = "Audio selected. Inspect or preview."
+        }
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 64, 32, 32)
+        }
+        root.addView(TextView(this).apply { text = "Music Studio Pro"; textSize = 28f })
+        root.addView(Button(this).apply {
+            text = "Import audio"
+            setOnClickListener { picker.launch(arrayOf("audio/*")) }
+        })
+        status = TextView(this).apply { text = "Select an audio file to begin."; textSize = 16f }
+        root.addView(status)
+        play = Button(this).apply {
+            text = "Play / pause original"
+            isEnabled = false
+            setOnClickListener { preview() }
+        }
+        root.addView(play)
+        inspect = Button(this).apply {
+            text = "Inspect audio and model assets"
+            isEnabled = false
+            setOnClickListener { inspectAudio() }
+        }
+        root.addView(inspect)
+        root.addView(TextView(this).apply {
+            text = "Development build: instrument identification, separation and replacement are not yet enabled."
+        })
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+    private fun preview() {
+        val uri = selected ?: return
+        try {
+            val existing = player
+            if (existing != null) {
+                if (existing.isPlaying) existing.pause() else existing.start()
+                return
+            }
+            val next = MediaPlayer()
+            player = next
+            next.setDataSource(this, uri)
+            play.isEnabled = false
+            next.setOnPreparedListener { if (player === it) { play.isEnabled = true; it.start() } }
+            next.setOnErrorListener { _, _, _ ->
+                player?.release()
+                player = null
+                play.isEnabled = true
+                status.text = "Unable to play this audio."
+                true
+            }
+            next.prepareAsync()
+        } catch (e: Exception) {
+            player?.release()
+            player = null
+            play.isEnabled = true
+            status.text = e.message ?: "Playback failed."
+        }
+    }
+    private fun inspectAudio() {
+        val uri = selected ?: return
+        inspect.isEnabled = false
+        lifecycleScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                runCatching {
+                    val metadata = MediaMetadataRetriever()
+                    val duration = try {
+                        metadata.setDataSource(this@MainActivity, uri)
+                        metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    } finally { metadata.release() }
+                    val names = assets.list("models").orEmpty().sorted()
+                    "Duration: " + (duration?.toLongOrNull()?.div(1000)?.toString() ?: "unknown") +
+                        " seconds\nPackaged models: " + names.joinToString(", ") +
+                        "\nAsset presence does not establish inference compatibility."
+                }.getOrElse { it.message ?: "Inspection failed." }
+            }
+            if (selected == uri) status.text = report
+            inspect.isEnabled = selected != null
+        }
+    }
+    override fun onStop() {
+        runCatching { if (player?.isPlaying == true) player?.pause() }
+        super.onStop()
+    }
+    override fun onDestroy() {
+        player?.release()
+        player = null
+        super.onDestroy()
+    }
+}
