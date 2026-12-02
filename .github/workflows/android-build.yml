@@ -85,7 +85,7 @@ jobs:
       - name: Download GeneralUser GS
         run: |
           curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2 -o app/src/main/assets/soundfonts/GeneralUser-GS.sf2
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/LICENSE.txt -o app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/documentation/LICENSE.txt -o app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt
           python -c 'from pathlib import Path; import struct; p=Path("app/src/main/assets/soundfonts/GeneralUser-GS.sf2"); f=p.open("rb"); h=f.read(12); assert h[:4]==b"RIFF" and h[8:12]==b"sfbk"; assert struct.unpack("<I",h[4:8])[0]+8==p.stat().st_size; print("Valid SF2 container:",p.stat().st_size,"bytes")'
 
       - name: Download ONNX Runtime Android
