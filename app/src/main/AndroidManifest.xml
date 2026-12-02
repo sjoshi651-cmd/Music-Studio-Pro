@@ -3,11 +3,16 @@
 
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
+        android:usesCleartextTraffic="false"
         android:allowBackup="false"
         android:label="Music Studio Pro"
         android:supportsRtl="true"
         android:theme="@style/Theme.MusicStudioPro">
+
+        <activity android:name=".soundpacks.SoundStoreActivity" android:exported="false" />
 
         <activity
             android:name=".MainActivity"
