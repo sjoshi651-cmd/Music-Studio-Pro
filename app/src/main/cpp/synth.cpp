@@ -1,0 +1,42 @@
+#include <jni.h>
+#include <fluidsynth.h>
+#include <memory>
+#include <algorithm>
+#include <vector>
+#include <cstdio>
+#include <cstdint>
+#include <cmath>
+#include <unistd.h>
+struct Utf {
+ JNIEnv* e; jstring s; const char* p;
+ Utf(JNIEnv* e,jstring s):e(e),s(s),p(s?e->GetStringUTFChars(s,nullptr):nullptr){}
+ ~Utf(){if(p)e->ReleaseStringUTFChars(s,p);}
+};
+extern "C" JNIEXPORT jlong JNICALL Java_com_musicstudiopro_FluidSynthEngine_renderNative(JNIEnv* env,jobject,jstring sf,jstring midi,jstring out,jint rate,jlong maxFrames,jint bank,jint program){
+ Utf a(env,sf),b(env,midi),c(env,out);
+ if(!a.p||!b.p||!c.p||rate<8000||rate>96000||maxFrames<=0)return -1;
+ std::unique_ptr<fluid_settings_t,decltype(&delete_fluid_settings)> settings(new_fluid_settings(),delete_fluid_settings);
+ if(!settings)return -2;
+ fluid_settings_setnum(settings.get(),"synth.sample-rate",rate);
+ fluid_settings_setnum(settings.get(),"synth.gain",0.5);
+ fluid_settings_setstr(settings.get(),"player.timing-source","sample");
+ std::unique_ptr<fluid_synth_t,decltype(&delete_fluid_synth)> synth(new_fluid_synth(settings.get()),delete_fluid_synth);
+ if(!synth)return -3;
+ int id=fluid_synth_sfload(synth.get(),a.p,1);
+ if(id<0)return -4;
+ if(program>=0 && fluid_synth_program_select(synth.get(),0,id,bank,program)!=FLUID_OK)return -5;
+ std::unique_ptr<fluid_player_t,decltype(&delete_fluid_player)> player(new_fluid_player(synth.get()),delete_fluid_player);
+ if(!player||fluid_player_add(player.get(),b.p)!=FLUID_OK||fluid_player_play(player.get())!=FLUID_OK)return -6;
+ std::unique_ptr<FILE,decltype(&fclose)> file(fopen(c.p,"wb"),fclose);
+ if(!file)return -7;
+ std::vector<int16_t> pcm(512*2);
+ jlong frames=0;
+ while(fluid_player_get_status(player.get())==FLUID_PLAYER_PLAYING && frames<maxFrames){
+ int n=(int)std::min<jlong>(512,maxFrames-frames);
+ if(fluid_synth_write_s16(synth.get(),n,pcm.data(),0,2,pcm.data(),1,2)!=FLUID_OK||fwrite(pcm.data(),4,n,file.get())!=(size_t)n)return -8;
+ frames+=n;
+ }
+ if(fluid_player_get_status(player.get())==FLUID_PLAYER_PLAYING)return -9;
+ if(fflush(file.get())!=0)return -8;
+ return frames;
+}
