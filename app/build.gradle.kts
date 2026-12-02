@@ -22,6 +22,14 @@ android {
         }
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+    sourceSets.getByName("main").jniLibs.srcDir("src/main/cpp/fluidsynth/dependencies")
+
     buildTypes {
         release {
             isMinifyEnabled = false
