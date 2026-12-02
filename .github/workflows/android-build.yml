@@ -79,8 +79,22 @@ jobs:
 
       - name: Download Basic Pitch
         run: |
-          gdown 1_mxilWhXmP1kJiBP0NiRZEUhGwuxgeoN \
-            -O app/src/main/assets/models/nmp.onnx
+          dest=app/src/main/assets/models/nmp.onnx
+          if curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 120 https://raw.githubusercontent.com/spotify/basic-pitch/main/basic_pitch/saved_models/icassp_2022/nmp.onnx -o "$dest.tmp"; then
+            mv "$dest.tmp" "$dest"
+          else
+            rm -f "$dest.tmp"
+            for attempt in 1 2 3; do
+              if gdown 1_mxilWhXmP1kJiBP0NiRZEUhGwuxgeoN -O "$dest.tmp"; then
+                mv "$dest.tmp" "$dest"
+                break
+              fi
+              rm -f "$dest.tmp"
+              sleep 10
+            done
+          fi
+          test -s "$dest"
+          python -c 'import onnx; onnx.checker.check_model("app/src/main/assets/models/nmp.onnx")'
 
       - name: Download GeneralUser GS
         run: |
