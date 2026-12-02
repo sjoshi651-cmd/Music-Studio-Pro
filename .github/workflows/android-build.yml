@@ -15,6 +15,13 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
 
+      - name: Reclaim runner storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/system-images
+          sudo apt-get clean
+          df -h /
+
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
@@ -260,6 +267,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Reclaim build intermediates before emulator
+        run: |
+          gradle --stop
+          rm -rf app/build app/.cxx
+          rm -f "$RUNNER_TEMP/fluidsynth-android.zip"
+          python -m pip cache purge || true
+          df -h /
+          available=$(df -Pk / | awk 'NR==2 {print $4}')
+          if [ "$available" -lt 12582912 ]; then
+            echo "::error::Less than 12 GiB free before emulator setup"
+            exit 1
+          fi
+
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -272,7 +292,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 4096
           disable-animations: true
           script: gradle -PruntimeEmulator connectedDebugAndroidTest --stacktrace
 
