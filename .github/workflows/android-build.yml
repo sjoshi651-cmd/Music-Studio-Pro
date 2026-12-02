@@ -61,6 +61,12 @@ jobs:
           gdown 1SMVe1qE3I_H_2AFsvoyIE6JXbQ47jG6A \
             -O app/src/main/assets/models/Cnn14_16k.onnx
 
+      - name: Download CNN14 external weights
+        run: |
+          curl --fail --location --retry 3 \
+            https://huggingface.co/Vaytl/PANNs_CNN14_ONNX/resolve/main/Cnn14_16k.onnx.data \
+            -o app/src/main/assets/models/Cnn14_16k.onnx.data
+
       - name: Download PANNs CNN14 3s
         run: |
           gdown 1CWygCFQUO15F8gyl618EEX6Ref96la0w \
