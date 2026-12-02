@@ -53,6 +53,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { inspectAudio() }
         }
         root.addView(inspect)
+        root.addView(Button(this).apply {
+            text = "Instrument Library"
+            setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
+        })
         root.addView(TextView(this).apply {
             text = "Development build: instrument identification, separation and replacement are not yet enabled."
         })
