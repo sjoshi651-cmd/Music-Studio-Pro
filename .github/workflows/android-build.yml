@@ -83,6 +83,16 @@ jobs:
                           subprocess.run(["readelf", "-d", str(p)], check=True)
               assert any("libfluidsynth" in n for n in arm), "ARM64 FluidSynth library missing"
               assert any(pathlib.PurePosixPath(n).name == "fluidsynth.h" for n in headers), "FluidSynth headers missing"
+              root = pathlib.Path("app/src/main/cpp/fluidsynth")
+              for name in headers + arm:
+                  p = pathlib.PurePosixPath(name)
+                  assert not p.is_absolute() and ".." not in p.parts
+                  if name.startswith("include/") or name.startswith("lib/arm64-v8a/"):
+                      dest = root / name
+                      if name.startswith("lib/") and p.name != "libfluidsynth.so":
+                          dest = root / "dependencies" / "arm64-v8a" / p.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(z.read(name))
               print("FluidSynth ARM64 archive inspection passed")
           PY
 
@@ -221,6 +231,19 @@ jobs:
 
       - name: Build Music Studio Pro APK
         run: gradle assembleDebug --stacktrace
+
+      - name: Verify native APK packaging
+        run: |
+          python - <<'PY'
+          import pathlib, zipfile
+          apk = next(pathlib.Path("app/build/outputs/apk/debug").glob("*.apk"))
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              expected = ["libmusicstudio_synth.so", "libfluidsynth.so", "libfluidsynth-assetloader.so", "libFLAC.so", "liboboe.so", "libogg.so", "libopus.so", "libsndfile.so", "libvorbis.so", "libvorbisenc.so", "libvorbisfile.so"]
+              for lib in expected:
+                  assert names.count("lib/arm64-v8a/" + lib) == 1, lib
+              print("Native APK packaging verified")
+          PY
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
