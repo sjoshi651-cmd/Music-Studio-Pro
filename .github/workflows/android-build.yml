@@ -45,6 +45,47 @@ jobs:
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
+      - name: Inspect FluidSynth Android archive
+        run: |
+          archive="$RUNNER_TEMP/fluidsynth-android.zip"
+          for attempt in 1 2 3; do
+            if gdown 1-vUMJXdfzwgz-bvqxc92PKIABLMgn7Q8 -O "$archive.tmp"; then
+              mv "$archive.tmp" "$archive"
+              break
+            fi
+            rm -f "$archive.tmp"
+            sleep 10
+          done
+          test -s "$archive"
+          python - "$archive" <<'PY'
+          import zipfile, sys, struct, pathlib, tempfile, subprocess
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None, "Corrupt FluidSynth archive"
+              arm = []
+              headers = []
+              for entry in z.infolist():
+                  name = entry.filename
+                  if name.endswith(".h"):
+                      headers.append(name)
+                      print("HEADER:", name)
+                  if not name.endswith(".so"):
+                      continue
+                  with z.open(entry) as f:
+                      h = f.read(20)
+                  assert h[:4] == bytes.fromhex("7f454c46"), name
+                  machine = int.from_bytes(h[18:20], "little" if h[5] == 1 else "big")
+                  print("LIBRARY:", name, "ELF class:", h[4], "machine:", machine)
+                  if h[4] == 2 and h[5] == 1 and machine == 183:
+                      arm.append(name)
+                      with tempfile.TemporaryDirectory() as d:
+                          p = pathlib.Path(d) / pathlib.PurePosixPath(name).name
+                          p.write_bytes(z.read(entry))
+                          subprocess.run(["readelf", "-d", str(p)], check=True)
+              assert any("libfluidsynth" in n for n in arm), "ARM64 FluidSynth library missing"
+              assert any(pathlib.PurePosixPath(n).name == "fluidsynth.h" for n in headers), "FluidSynth headers missing"
+              print("FluidSynth ARM64 archive inspection passed")
+          PY
+
       - name: Create model directories
         run: |
           mkdir -p app/src/main/assets/models
