@@ -23,7 +23,10 @@ jobs:
         run: |
           mkdir -p reports
           python - <<'PY'
-          import torch, yaml, inspect, hashlib, pathlib, json
+          import torch, yaml, inspect, hashlib, pathlib, json, gc, resource
+          def memory(stage):
+              print(stage, 'peak RSS KiB:',resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,flush=True)
+              print(pathlib.Path('/proc/meminfo').read_text().splitlines()[:3],flush=True)
           import numpy as np
           import onnx, onnxruntime as ort
           from huggingface_hub import HfApi, hf_hub_download
@@ -65,14 +68,14 @@ jobs:
           model.load_state_dict(weights,strict=True)
           torch.set_num_threads(2)
           torch.manual_seed(42)
-          # Short diagnostic input only, not a production chunk or quality test.
+          # Original production chunk, not a real-song quality test.
+          del state, weights, expected
+          gc.collect()
+          memory('weights loaded')
           samples=int(cfg["audio"]["chunk_size"])
           assert samples>44100
           x=torch.randn(1,model.audio_channels,samples)*0.05
           print("Production chunk samples:",samples,flush=True)
-          with torch.no_grad(): y=model(x)
-          assert isinstance(y,torch.Tensor) and torch.isfinite(y).all()
-          print("Reference shape:",list(y.shape),flush=True)
           out="reports/wind-production.onnx"
           # Capture the real-valued spectral network boundaries from the verified reference.
           # Export only the neural core; complex STFT and synthesis remain outside ONNX.
@@ -86,7 +89,10 @@ jobs:
           masks=list(model.mask_estimators)
           assert len(masks)==1
           m=masks[0].register_forward_hook(mask_hook)
-          with torch.no_grad(): model(x)
+          with torch.inference_mode(): y=model(x)
+          assert isinstance(y,torch.Tensor) and torch.isfinite(y).all()
+          print('Reference shape:',list(y.shape),flush=True)
+          memory('reference complete')
           h.remove(); m.remove()
           # Trace the exact real-valued operations between band splitting and mask estimation.
           class Core(torch.nn.Module):
@@ -125,12 +131,20 @@ jobs:
           with torch.no_grad(): reference_mask=core(spectral)
           torch.testing.assert_close(reference_mask,captured["mask"],rtol=1e-4,atol=1e-5)
           print("Spectral core matches reference mask",flush=True)
-          torch.onnx.export(core,spectral,out,input_names=["spectral"],output_names=["mask"],opset_version=18,dynamo=False)
+          del captured
+          gc.collect()
+          memory('before export')
+          with torch.no_grad():
+              torch.onnx.export(core,spectral,out,input_names=['spectral'],output_names=['mask'],opset_version=18,dynamo=False,do_constant_folding=False)
+          memory('export complete')
           onnx.checker.check_model(out)
           opts=ort.SessionOptions()
           opts.intra_op_num_threads=2
           opts.enable_cpu_mem_arena=False
+          opts.enable_mem_pattern=False
+          opts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_DISABLE_ALL
           session=ort.InferenceSession(out,sess_options=opts,providers=["CPUExecutionProvider"])
+          memory('ORT session ready')
           result=session.run(None,{"spectral":spectral.numpy()})[0]
           assert result.shape==tuple(reference_mask.shape) and np.isfinite(result).all()
           ref=reference_mask.detach().numpy()
