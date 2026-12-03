@@ -19,6 +19,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var play: Button
     private lateinit var inspect: Button
     private lateinit var identify: Button
+    private lateinit var separate: Button
+    private lateinit var stems: LinearLayout
+    private var separating = false
+    private val selectedStems = linkedSetOf<String>()
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -26,6 +30,9 @@ class MainActivity : AppCompatActivity() {
             player?.release()
             player = null
             selected = uri
+            selectedStems.clear()
+            stems.removeAllViews()
+            separate.isEnabled = !separating
             selectedInstruments.clear()
             instruments.removeAllViews()
             identify.isEnabled = true
@@ -67,14 +74,68 @@ class MainActivity : AppCompatActivity() {
         root.addView(identify)
         instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(instruments)
+        separate = Button(this).apply {
+            text = "Separate four stems offline"
+            isEnabled = false
+            setOnClickListener { separateAudio() }
+        }
+        root.addView(separate)
+        stems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(stems)
         root.addView(Button(this).apply {
             text = "Instrument Library"
             setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
         })
         root.addView(TextView(this).apply {
-            text = "Development build: instrument identification is experimental; separation and replacement are not yet enabled."
+            text = "Development build: instrument identification is experimental; stem separation is experimental; replacement is not yet enabled."
         })
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+    private fun separateAudio() {
+        val uri=selected ?: return
+        if(separating) return
+        separating=true
+        separate.isEnabled=false
+        status.text="Separating audio offline..."
+        lifecycleScope.launch {
+            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            val result=withContext(Dispatchers.IO) {
+                runCatching {
+                    StemSeparator(this@MainActivity).separate(uri,java.io.File(filesDir,"stems/"+java.util.UUID.randomUUID()),
+                        cancelled={job?.isActive==false},progress={done,total ->
+                            runOnUiThread { if(selected==uri) status.text="Separating: "+(done*100/total)+"%" }
+                        })
+                }
+            }
+            if(selected==uri) {
+                result.onSuccess { output ->
+                    stems.removeAllViews()
+                    selectedStems.clear()
+                    status.text="Four stems ready. Select stems for future processing."
+                    for((name,file) in output.files) {
+                        stems.addView(CheckBox(this@MainActivity).apply {
+                            text=name
+                            setOnCheckedChangeListener { _,checked -> if(checked) selectedStems.add(name) else selectedStems.remove(name) }
+                        })
+                        stems.addView(Button(this@MainActivity).apply {
+                            text="Preview "+name
+                            setOnClickListener {
+                                runCatching {
+                                    player?.release(); player=null
+                                    val next=MediaPlayer()
+                                    player=next
+                                    next.setDataSource(file.absolutePath)
+                                    next.setOnPreparedListener { if(player===it) it.start() }
+                                    next.prepareAsync()
+                                }.onFailure { status.text=it.message ?: "Stem preview failed" }
+                            }
+                        })
+                    }
+                }.onFailure { status.text=it.message ?: "Separation failed" }
+            }
+            separating=false
+            separate.isEnabled=selected!=null
+        }
     }
     private fun identifyInstruments() {
         val uri=selected ?: return
