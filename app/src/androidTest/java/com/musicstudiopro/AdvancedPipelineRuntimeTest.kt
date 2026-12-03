@@ -1,0 +1,57 @@
+package com.musicstudiopro
+
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.*
+import kotlin.math.sin
+
+@RunWith(AndroidJUnit4::class)
+class AdvancedPipelineRuntimeTest {
+    @Test fun rejectOverlappingTargets(){
+        check(runCatching{AdvancedStemPipeline.validateTargets(listOf("wind","flute"))}.isFailure)
+        check(runCatching{AdvancedStemPipeline.validateTargets(listOf("guitar"))}.isFailure)
+        AdvancedStemPipeline.validateTargets(listOf("flute","violin"))
+    }
+    @Test fun combinedInference(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"combined-").toFile()
+        try{
+            val manager=ModelManager(context)
+            val six=context.assets.open("models/htdemucs_6s_test.onnx").use{manager.install(it)}
+            val drum=context.assets.open("models/drumsep_test.onnx").use{manager.installDrum(it)}
+            for(name in listOf("wind-production.onnx","model-manifest.json")){
+                context.assets.open("roformer-test/"+name).use{input->File(root,name).outputStream().use{input.copyTo(it)}}
+            }
+            val model=RoformerEngine.Model.read(File(root,"wind-production.onnx"),File(root,"model-manifest.json"))
+            val frames=44100
+            val input=File(root,"input.wav")
+            DataOutputStream(input.outputStream().buffered()).use{out->
+                fun i(v:Int)=out.writeInt(Integer.reverseBytes(v))
+                fun s(v:Int)=out.writeShort(java.lang.Short.reverseBytes(v.toShort()).toInt())
+                out.writeBytes("RIFF");i(36+frames*4);out.writeBytes("WAVEfmt ")
+                i(16);s(1);s(2);i(44100);i(176400);s(4);s(16);out.writeBytes("data");i(frames*4)
+                repeat(frames){n->s((1000*sin(2*Math.PI*440*n/44100)).toInt());s((1000*sin(2*Math.PI*731*n/44100)).toInt())}
+            }
+            val base=StemSeparator(context).separate(Uri.fromFile(input),File(root,"base"),optionalModel=six,sourceNames=ModelManager.sources).files
+            val result=AdvancedStemPipeline().refine(base,File(root,"refined"),drum,listOf(model))
+            check(result.preserved==base)
+            check(result.active.keys==setOf("bass","vocals","guitar","piano","kick","snare","cymbals","toms","drums_residual","wind","other_residual"))
+            check(result.active.values.all{it.length()==44L+frames*4})
+            for(name in listOf("bass","vocals","guitar","piano"))check(result.active[name]==base[name])
+            for((parent,children) in mapOf("drums" to listOf("kick","snare","cymbals","toms","drums_residual"),"other" to listOf("wind","other_residual"))){
+                val original=DataInputStream(base.getValue(parent).inputStream().buffered())
+                val streams=children.map{DataInputStream(result.active.getValue(it).inputStream().buffered())}
+                try{
+                    original.skipBytes(44);streams.forEach{it.skipBytes(44)}
+                    repeat(frames*2){
+                        val expected=java.lang.Short.reverseBytes(original.readShort()).toInt()
+                        check(streams.sumOf{java.lang.Short.reverseBytes(it.readShort()).toInt()}==expected)
+                    }
+                }finally{original.close();streams.forEach{it.close()}}
+            }
+        }finally{root.deleteRecursively()}
+    }
+}
