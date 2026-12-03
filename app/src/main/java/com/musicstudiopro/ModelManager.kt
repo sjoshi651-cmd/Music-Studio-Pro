@@ -81,8 +81,14 @@ class ModelManager(private val context:Context) {
             verifyDigest(tmp,SHA)
             val env=OrtEnvironment.getEnvironment()
             OrtSession.SessionOptions().use { options ->
-                options.setIntraOpNumThreads(2)
+                options.setIntraOpNumThreads(1)
+                options.setInterOpNumThreads(1)
+                options.setMemoryPatternOptimization(false)
+                options.setCPUArenaAllocator(false)
+                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+                android.util.Log.i("DemucsMemory","six-stem validation session starting")
                 env.createSession(tmp.absolutePath,options).use { session ->
+                    android.util.Log.i("DemucsMemory","six-stem validation session ready")
                     require(session.inputNames==setOf("mix") && session.outputNames==setOf("stems"))
                     val i=session.inputInfo.getValue("mix").info as TensorInfo
                     val o=session.outputInfo.getValue("stems").info as TensorInfo
