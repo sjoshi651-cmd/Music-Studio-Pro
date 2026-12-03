@@ -13,7 +13,7 @@ jobs:
           python-version: '3.11'
       - run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install huggingface_hub pyyaml onnx onnxruntime einops rotary-embedding-torch beartype
+          pip install huggingface_hub pyyaml onnx onnxruntime einops rotary-embedding-torch beartype librosa
           git clone --depth 1 https://github.com/ZFTurbo/Music-Source-Separation-Training.git /tmp/mss-training
           git -C /tmp/mss-training rev-parse HEAD
       - name: Strict architecture load and export feasibility
