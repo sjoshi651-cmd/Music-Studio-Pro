@@ -15,7 +15,7 @@ class InstrumentDetector(private val context: Context) {
         Spec("yamnet.onnx","yamnet-labels.txt",16000,15600,"probs",521)
     )
     private val instrumentWords = Regex("instrument|guitar|piano|keyboard|organ|synthesizer|violin|fiddle|cello|bass|drum|cymbal|percussion|flute|saxophone|trumpet|trombone|clarinet|oboe|harp|accordion|banjo|mandolin|ukulele|harmonica|xylophone|marimba|tabla|sitar|gong|tambourine|castanet|didgeridoo|bagpipe", RegexOption.IGNORE_CASE)
-    fun detect(uri: Uri, cancelled: () -> Boolean = {false}): List<Hit> {
+    @Synchronized fun detect(uri: Uri, cancelled: () -> Boolean = {false}, onModel: (String, FloatArray) -> Unit = {_,_->}): List<Hit> {
         val hits = mutableListOf<Hit>()
         for (spec in specs) {
             val labels=context.assets.open("models/"+spec.labels).bufferedReader().use { it.readLines() }
@@ -57,24 +57,25 @@ class InstrumentDetector(private val context: Context) {
                         used=0
                     }
                     AudioDecoder.decode(context,uri,cancelled) { pcm,rate,channels ->
-                        require(rate>=spec.rate) { "Instrument analysis requires source rate at least "+spec.rate }
                         for (i in pcm.indices step channels) {
                             var mono=0.0
                             for(c in 0 until channels) mono+=pcm[i+c]
                             sum+=mono/channels
                             count++
                             phase+=spec.rate
-                            if(phase>=rate) {
+                            val sample=(sum/count).toFloat()
+                            while(phase>=rate) {
                                 phase-=rate
-                                window[used++]=(sum/count).toFloat()
-                                sum=0.0; count=0
+                                window[used++]=sample
                                 if(used==window.size) infer()
                             }
+                            if(phase<spec.rate) { sum=0.0; count=0 }
                         }
                     }
                     if(used>0) { window.fill(0f,used); infer() }
                 }
             }
+            onModel(spec.file,maxima.copyOf())
             hits+=labels.indices.filter { instrumentWords.containsMatchIn(labels[it]) && maxima[it]>=0.15f }
                 .sortedByDescending { maxima[it] }.take(15).map { Hit(spec.file,labels[it],maxima[it]) }
         }
