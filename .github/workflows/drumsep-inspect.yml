@@ -1,0 +1,40 @@
+name: DrumSep model inspection
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install inspection dependencies
+        run: pip install huggingface_hub onnx onnxruntime
+      - name: Download DrumSep directly and inspect
+        run: |
+          python - <<'PY'
+          from huggingface_hub import HfApi, snapshot_download
+          from pathlib import Path
+          import hashlib, onnx, onnxruntime as ort
+          repo = "b33zy/drumsep-v2-onnx"
+          info = HfApi().model_info(repo, files_metadata=True)
+          print("Revision:", info.sha)
+          print("Files:", [s.rfilename for s in info.siblings])
+          root = Path(snapshot_download(repo, revision=info.sha, allow_patterns=["*.onnx", "*.onnx.data", "*.data", "*.md", "*.json", "*.txt", "LICENSE*"]))
+          models = sorted(root.rglob("*.onnx"))
+          assert models, "No ONNX models found"
+          for p in models:
+              with p.open("rb") as f:
+                  print("Model:", p.name, "bytes:", p.stat().st_size, "SHA256:", hashlib.file_digest(f,"sha256").hexdigest())
+              onnx.checker.check_model(str(p))
+              session = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
+              for x in session.get_inputs():
+                  print("Input:", x.name, x.shape, x.type)
+              for x in session.get_outputs():
+                  print("Output:", x.name, x.shape, x.type)
+              del session
+          print("Desktop ONNX session inspection passed; Android inference not yet verified.")
+          PY
