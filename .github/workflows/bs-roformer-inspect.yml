@@ -1,0 +1,64 @@
+name: BS-RoFormer specialist model inspection
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install huggingface_hub pyyaml onnx
+      - name: Discover and verify specialist weights
+        shell: bash
+        run: |
+          mkdir -p reports
+          python - <<'PY'
+          import hashlib, json, pathlib, re
+          from huggingface_hub import HfApi, hf_hub_download
+          import yaml
+          repo = "noblebarkrr/BS-Roformer-MVSep-Mega-53-stems"
+          info = HfApi().model_info(repo, files_metadata=True)
+          print("Pinned revision:", info.sha)
+          print("License metadata:", info.card_data)
+          files = {s.rfilename:s for s in info.siblings}
+          print("Inventory:", json.dumps(list(files), indent=2))
+          targets = re.compile(r'wind|flute|sax|clarinet|brass|trumpet|trombone|strings?|violin|cello|organ|synth|accordion', re.I)
+          candidates = [n for n in files if targets.search(n) and n.endswith((".ckpt",".safetensors",".onnx",".pt"))]
+          report = {"repo":repo,"revision":info.sha,"license_metadata":str(info.card_data),"inventory":list(files),"models":[]}
+          def fetch(n):
+              p = pathlib.Path(hf_hub_download(repo,n,revision=info.sha))
+              with p.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+              meta=files[n]
+              expected=getattr(meta.lfs,"sha256",None)
+              if meta.size is not None: assert p.stat().st_size==meta.size,n
+              if expected: assert digest==expected,n
+              return p, {"file":n,"bytes":p.stat().st_size,"sha256":digest,"publisher_sha256":expected}
+          for n in files:
+              if n.lower().endswith((".yaml",".yml")) or pathlib.PurePosixPath(n).name.lower() in ("readme.md","license","license.txt"):
+                  p, entry=fetch(n)
+                  print("Configuration/license:",entry)
+                  print(p.read_text(errors="replace")[:16000])
+          # Bound the first inspection to three specialist weights; do not load pickle checkpoints.
+          candidates.sort(key=lambda n: (not bool(re.search(r'wind|strings?',n,re.I)),n))
+          for n in candidates[:3]:
+              p, entry=fetch(n)
+              print("Verified bytes:",entry)
+              report["models"].append(entry)
+              if n.endswith(".onnx"):
+                  import onnx
+                  onnx.checker.check_model(str(p))
+                  m=onnx.load(str(p),load_external_data=False)
+                  print("ONNX inputs:",m.graph.input,"outputs:",m.graph.output)
+              p.unlink()
+          pathlib.Path("reports/inspection.json").write_text(json.dumps(report,indent=2))
+          assert report["models"], "No matching specialist checkpoint found"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bs-roformer-inspection
+          path: reports/
