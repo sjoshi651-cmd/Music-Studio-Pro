@@ -37,9 +37,24 @@ jobs:
           args["flash_attn"]=False
           print("Architecture signature:",inspect.signature(BSRoformer),flush=True)
           print("Model arguments:",args,flush=True)
+          # Only omit unsupported options explicitly known to be disabled.
+          signature=inspect.signature(BSRoformer)
+          disabled={"linear_transformer_depth":0,"skip_connection":False,"use_torch_checkpoint":False}
+          omitted={}
+          for key in list(args):
+              if key not in signature.parameters:
+                  if key in disabled and args[key]==disabled[key]:
+                      omitted[key]=args.pop(key)
+          pathlib.Path("reports/architecture.json").write_text(json.dumps({"signature":str(signature),"omitted_disabled_options":omitted,"arguments":args},indent=2))
+          print("Omitted disabled options:",omitted,flush=True)
           model=BSRoformer(**args).eval()
           state=torch.load(p,map_location="cpu",weights_only=True)
-          model.load_state_dict(state.get("state_dict",state),strict=True)
+          weights=state.get("state_dict",state)
+          expected=model.state_dict()
+          diagnostic={"missing":sorted(set(expected)-set(weights)),"unexpected":sorted(set(weights)-set(expected)),"shape_mismatch":{k:[list(expected[k].shape),list(weights[k].shape)] for k in expected.keys() & weights.keys() if expected[k].shape!=weights[k].shape}}
+          pathlib.Path("reports/state-compatibility.json").write_text(json.dumps(diagnostic,indent=2))
+          print("State compatibility:",json.dumps(diagnostic),flush=True)
+          model.load_state_dict(weights,strict=True)
           torch.set_num_threads(2)
           torch.manual_seed(42)
           # Short diagnostic input only, not a production chunk or quality test.
