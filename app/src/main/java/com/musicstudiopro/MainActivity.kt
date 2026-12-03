@@ -26,6 +26,13 @@ class MainActivity : AppCompatActivity() {
     private val selectedStems = linkedSetOf<String>()
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
+    private val drumPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null) lifecycleScope.launch {
+            status.text="Verifying DrumSep model..."
+            val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importDrum(uri) } }
+            status.text=result.fold({"DrumSep installed; experimental offline processing."},{it.message ?: "DrumSep installation failed"})
+        }
+    }
     private val modelPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) lifecycleScope.launch {
             status.text="Verifying optional AI model..."
@@ -102,6 +109,18 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Close",null).show()
             }
         })
+        root.addView(Button(this).apply {
+            text="Optional DrumSep model"
+            setOnClickListener {
+                val manager=ModelManager(this@MainActivity)
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("DrumSep experimental")
+                    .setMessage(if(manager.drumInstalled.isFile) "Installed; offline drum refinement." else "168 MB; download and import to enable experimental drum refinement.")
+                    .setPositiveButton("Download") { _,_ -> startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(DrumSepEngine.URL))) }
+                    .setNeutralButton("Import ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
+                    .setNegativeButton("Close",null).show()
+            }
+        })
         stems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(stems)
         root.addView(Button(this).apply {
@@ -126,10 +145,11 @@ class MainActivity : AppCompatActivity() {
                     val manager=ModelManager(this@MainActivity)
                     val model=manager.installed.takeIf { it.isFile }
                     if(model!=null) ModelManager.verifyDigest(model,ModelManager.SHA)
-                    StemSeparator(this@MainActivity).separate(uri,java.io.File(filesDir,"stems/"+java.util.UUID.randomUUID()),
+                    val base=StemSeparator(this@MainActivity).separate(uri,java.io.File(filesDir,"stems/"+java.util.UUID.randomUUID()),
                         cancelled={job?.isActive==false},progress={done,total ->
                             runOnUiThread { if(selected==uri) status.text="Separating: "+(done*100/total)+"%" }
                         },optionalModel=model,sourceNames=if(model!=null) ModelManager.sources else StemSeparator.names)
+                    base
                 }
             }
             if(selected==uri) {
