@@ -21,9 +21,17 @@ cleanup() {
 }
 trap cleanup EXIT
 status=0
-gradle -PruntimeEmulator connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest --stacktrace || status=1
+gradle -PruntimeEmulator connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest,com.musicstudiopro.StemSeparatorRuntimeTest,com.musicstudiopro.ModelManagerRuntimeTest --stacktrace || status=1
 cp -r app/build/outputs/androidTest-results runtime-diagnostics/regression-results || true
 adb shell am force-stop com.musicstudiopro || true
 gradle -PruntimeEmulator connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.DrumSepRuntimeTest --stacktrace || status=1
 cp -r app/build/outputs/androidTest-results runtime-diagnostics/drumsep-results || true
+for test in com.musicstudiopro.StemSeparatorRuntimeTest com.musicstudiopro.ModelManagerRuntimeTest; do
+  adb shell am force-stop com.musicstudiopro || true
+  gradle -PruntimeEmulator connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=$test" --stacktrace || status=1
+  cp -r app/build/outputs/androidTest-results "runtime-diagnostics/$test" || true
+done
+adb shell dumpsys activity exit-info com.musicstudiopro || true
+adb logcat -b crash -d || true
+grep -Ei 'DemucsMemory|DrumSepMemory|lmkd.*kill|lowmemorykiller|Fatal signal|OutOfMemory' runtime-diagnostics/logcat.txt | tail -100 || true
 exit "$status"
