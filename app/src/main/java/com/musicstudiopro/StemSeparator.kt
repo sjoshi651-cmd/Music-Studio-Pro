@@ -15,7 +15,8 @@ class StemSeparator(private val context: Context) {
         val names=listOf("drums","bass","other","vocals")
     }
     data class Output(val frames:Long,val files:Map<String,File>)
-    fun separate(uri:Uri, directory:File, cancelled:()->Boolean={false}, progress:(Long,Long)->Unit={_,_->}):Output {
+    fun separate(uri:Uri, directory:File, cancelled:()->Boolean={false}, progress:(Long,Long)->Unit={_,_->}, optionalModel:File?=null, sourceNames:List<String> = names):Output {
+        require(sourceNames.isNotEmpty() && sourceNames.distinct().size==sourceNames.size && sourceNames.all { it.matches(Regex("[a-z0-9_]+")) })
         check(directory.mkdirs()) { "Use a new output directory" }
         val input=File(directory,"input.pcm")
         try {
@@ -39,18 +40,19 @@ class StemSeparator(private val context: Context) {
             }
             check(frames>0)
             require(frames<= (0xffffffffL-36)/4) { "WAV size limit exceeded" }
-            val model=File(context.cacheDir,"htdemucs.onnx")
+            val model=optionalModel ?: File(context.cacheDir,"htdemucs.onnx")
             if(!model.exists()) {
+                require(optionalModel==null)
                 val tmp=File.createTempFile("demucs-", ".tmp",context.cacheDir)
                 try {
                     context.assets.open("models/htdemucs.onnx").use { src -> tmp.outputStream().use { src.copyTo(it) } }
                     check(tmp.renameTo(model))
                 } finally { tmp.delete() }
             }
-            val files=names.associateWith { File(directory,it+".wav") }
+            val files=sourceNames.associateWith { File(directory,it+".wav") }
             val outputs=mutableListOf<DataOutputStream>()
             try {
-                for(name in names) {
+                for(name in sourceNames) {
                     val out=DataOutputStream(files.getValue(name).outputStream().buffered())
                     outputs.add(out)
                     header(out,frames)
@@ -61,7 +63,7 @@ class StemSeparator(private val context: Context) {
                     env.createSession(model.absolutePath,options).use { session ->
                         RandomAccessFile(input,"r").use { source ->
                             val stride=WINDOW-OVERLAP
-                            val tail=Array(4){Array(2){FloatArray(OVERLAP)}}
+                            val tail=Array(sourceNames.size){Array(2){FloatArray(OVERLAP)}}
                             var start=0L
                             while(start<frames) {
                                 check(!cancelled()) { "Cancelled" }
@@ -77,9 +79,9 @@ class StemSeparator(private val context: Context) {
                                     session.run(mapOf(session.inputNames.single() to tensor)).use { result ->
                                         val batch=result.get(0).value as Array<*>
                                         val stems=batch.single() as Array<*>
-                                        require(stems.size==4)
+                                        require(stems.size==sourceNames.size)
                                         val emit=if(last) valid else stride
-                                        for(s in 0..3) {
+                                        for(s in sourceNames.indices) {
                                             val channels=stems[s] as Array<*>
                                             val left=channels[0] as FloatArray
                                             val right=channels[1] as FloatArray
