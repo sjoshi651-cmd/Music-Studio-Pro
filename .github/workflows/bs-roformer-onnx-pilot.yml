@@ -15,6 +15,7 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install huggingface_hub pyyaml onnx onnxruntime einops rotary-embedding-torch beartype librosa
           git clone --depth 1 https://github.com/ZFTurbo/Music-Source-Separation-Training.git /tmp/mss-training
+          git -C /tmp/mss-training checkout a939b38dcf606c6e444aadacd133ef741e4df507
           git -C /tmp/mss-training rev-parse HEAD
       - name: Strict architecture load and export feasibility
         run: |
@@ -68,18 +69,53 @@ jobs:
           assert isinstance(y,torch.Tensor) and torch.isfinite(y).all()
           print("Reference shape:",list(y.shape),flush=True)
           out="reports/wind-pilot.onnx"
-          torch.onnx.export(model,x,out,input_names=["mix"],output_names=["stem"],opset_version=18,dynamo=False)
+          # Capture the real-valued spectral network boundaries from the verified reference.
+          # Export only the neural core; complex STFT and synthesis remain outside ONNX.
+          captured={}
+          def band_hook(module,inputs):
+              captured["spectral"]=inputs[0].detach()
+          def mask_hook(module,inputs,output):
+              captured["mask_input"]=inputs[0].detach()
+              captured["mask"]=output.detach()
+          h=model.band_split.register_forward_pre_hook(band_hook)
+          masks=list(model.mask_estimators)
+          assert len(masks)==1
+          m=masks[0].register_forward_hook(mask_hook)
+          with torch.no_grad(): model(x)
+          h.remove(); m.remove()
+          # Trace the exact real-valued operations between band splitting and mask estimation.
+          class Core(torch.nn.Module):
+              def __init__(self,model):
+                  super().__init__()
+                  self.model=model
+              def forward(self,spectral):
+                  from einops import rearrange
+                  z=self.model.band_split(spectral)
+                  for time_transformer,freq_transformer in self.model.layers:
+                      b,t,f,d=z.shape
+                      z=rearrange(z,"b t f d -> (b f) t d")
+                      z=time_transformer(z)
+                      z=rearrange(z,"(b f) t d -> (b t) f d",b=b,f=f)
+                      z=freq_transformer(z)
+                      z=rearrange(z,"(b t) f d -> b t f d",b=b,t=t)
+                  return self.model.mask_estimators[0](z)
+          core=Core(model).eval()
+          spectral=captured["spectral"]
+          with torch.no_grad(): reference_mask=core(spectral)
+          torch.testing.assert_close(reference_mask,captured["mask"],rtol=1e-4,atol=1e-5)
+          print("Spectral core matches reference mask",flush=True)
+          torch.onnx.export(core,spectral,out,input_names=["spectral"],output_names=["mask"],opset_version=18,dynamo=False)
           onnx.checker.check_model(out)
           opts=ort.SessionOptions()
           opts.intra_op_num_threads=2
           opts.enable_cpu_mem_arena=False
           session=ort.InferenceSession(out,sess_options=opts,providers=["CPUExecutionProvider"])
-          result=session.run(None,{"mix":x.numpy()})[0]
-          assert result.shape==tuple(y.shape) and np.isfinite(result).all()
-          ref=y.detach().numpy()
+          result=session.run(None,{"spectral":spectral.numpy()})[0]
+          assert result.shape==tuple(reference_mask.shape) and np.isfinite(result).all()
+          ref=reference_mask.detach().numpy()
           error=float(np.linalg.norm(result-ref)/max(np.linalg.norm(ref),1e-12))
           print("Relative L2 error:",error,flush=True)
-          pathlib.Path("reports/parity.json").write_text(json.dumps({"relative_l2":error,"input_shape":list(x.shape),"output_shape":list(y.shape),"diagnostic_only":True},indent=2))
+          pathlib.Path("reports/parity.json").write_text(json.dumps({"relative_l2":error,"input_shape":list(spectral.shape),"output_shape":list(reference_mask.shape),"diagnostic_only":True,"spectral_core_only":True},indent=2))
           assert error<0.001,"ONNX parity failed"
           PY
       - uses: actions/upload-artifact@v4
