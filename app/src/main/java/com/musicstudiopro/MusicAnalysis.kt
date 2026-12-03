@@ -85,16 +85,40 @@ class MusicAnalysis {
         val mean = flux.average()
         val x = DoubleArray(flux.size) { max(0.0,flux[it]-mean) }
         val fps = rate.toDouble()/hop
-        var best = 0.0
-        var lagBest = 0
-        for (lag in (fps*60/200).roundToInt()..(fps*60/60).roundToInt()) {
-            if (lag < 1 || lag >= x.size/2) continue
+        // Compare periodicity peaks, preferring the fundamental over repeated multiples.
+        val minLag = max(2, (fps*60/200).roundToInt())
+        val maxLag = min((fps*60/60).roundToInt(), x.size/2-1)
+        val scores = DoubleArray(max(0,maxLag+2))
+        for (lag in max(1,minLag-1)..min(maxLag+1,x.size-1)) {
             var ab=0.0; var aa=0.0; var bb=0.0
             for (i in lag until x.size) { ab+=x[i]*x[i-lag]; aa+=x[i]*x[i]; bb+=x[i-lag]*x[i-lag] }
-            val score = if (aa*bb>0) ab/sqrt(aa*bb) else 0.0
-            val weighted = score * (1.0-0.08*abs(ln((fps*60/lag)/120)))
-            if (weighted>best) { best=weighted; lagBest=lag }
+            scores[lag] = if (aa*bb>0) ab/sqrt(aa*bb) else 0.0
         }
+        val peaks = (minLag..maxLag).filter {
+            scores[it]>=scores[it-1] && scores[it]>=scores[it+1] && scores[it]>=0.2
+        }
+        var lagBest = peaks.maxByOrNull { scores[it] } ?: 0
+        // A shorter period is accepted only if its own correlation is strong.
+        // This avoids blindly doubling slow songs or halving fast songs.
+        if (lagBest>0) {
+            val strongest = scores[lagBest]
+            val originalLag = lagBest
+            for (candidate in peaks.sorted()) {
+                val ratio = originalLag.toDouble()/candidate
+                val multiple = ratio.roundToInt()
+                if (candidate < originalLag && multiple in 2..3 &&
+                    abs(ratio-multiple)<=0.12 && scores[candidate]>=strongest*0.78) {
+                    lagBest=candidate
+                    break
+                }
+            }
+        }
+        val best = if(lagBest>0) scores[lagBest] else 0.0
+        val refinedLag = if(lagBest>0) {
+            val a=scores[lagBest-1]; val b=scores[lagBest]; val c=scores[lagBest+1]
+            val denominator=a-2*b+c
+            lagBest + if(abs(denominator)>1e-12) (0.5*(a-c)/denominator).coerceIn(-0.5,0.5) else 0.0
+        } else 0.0
         val major=doubleArrayOf(6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88)
         val minor=doubleArrayOf(6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17)
         val names=listOf("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")
@@ -108,6 +132,6 @@ class MusicAnalysis {
             val s=if(aa*bb>0) ab/sqrt(aa*bb) else 0.0
             if(s>keyScore) { keyScore=s; key=names[root]+if(mode==0) " major" else " minor" }
         }
-        return Result(if(best>=0.2 && lagBest>0) fps*60/lagBest else null, if(keyScore>=0.4) key else null,best,keyScore)
+        return Result(if(best>=0.2 && lagBest>0) fps*60/refinedLag else null, if(keyScore>=0.4) key else null,best,keyScore)
     }
 }
