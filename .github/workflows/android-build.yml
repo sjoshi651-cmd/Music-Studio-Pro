@@ -299,6 +299,7 @@ jobs:
           mkdir -p app/src/main/assets/models
           curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/52c122c298c21fb0c74e7f04fe6e5d9c1f6dceef/htdemucs_6s.onnx' -o app/src/main/assets/models/htdemucs_6s_test.onnx
           echo '48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a  app/src/main/assets/models/htdemucs_6s_test.onnx' | sha256sum -c -
+          python -c 'import onnx; m=onnx.load("app/src/main/assets/models/htdemucs_6s_test.onnx"); print("Six-stem inputs:",m.graph.input); print("Six-stem outputs:",m.graph.output); print("Metadata:",m.metadata_props)'
 
       - name: Download DrumSep for runtime tests only
         run: |
