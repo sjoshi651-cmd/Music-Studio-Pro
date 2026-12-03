@@ -14,7 +14,9 @@ jobs:
       - run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install huggingface_hub pyyaml onnx onnxruntime einops rotary-embedding-torch beartype librosa
-          git clone --depth 1 https://github.com/ZFTurbo/Music-Source-Separation-Training.git /tmp/mss-training
+          git init /tmp/mss-training
+          git -C /tmp/mss-training remote add origin https://github.com/ZFTurbo/Music-Source-Separation-Training.git
+          git -C /tmp/mss-training fetch --depth 1 origin a939b38dcf606c6e444aadacd133ef741e4df507
           git -C /tmp/mss-training checkout a939b38dcf606c6e444aadacd133ef741e4df507
           git -C /tmp/mss-training rev-parse HEAD
       - name: Strict architecture load and export feasibility
@@ -89,15 +91,31 @@ jobs:
                   super().__init__()
                   self.model=model
               def forward(self,spectral):
-                  from einops import rearrange
+                  from einops import rearrange, pack, unpack
                   z=self.model.band_split(spectral)
-                  for time_transformer,freq_transformer in self.model.layers:
-                      b,t,f,d=z.shape
-                      z=rearrange(z,"b t f d -> (b f) t d")
+                  store=[None]*len(self.model.layers)
+                  for i,block in enumerate(self.model.layers):
+                      if len(block)==3:
+                          linear,time_transformer,freq_transformer=block
+                          z,ps=pack([z],"b * d")
+                          z=linear(z)
+                          z,=unpack(z,ps,"b * d")
+                      else:
+                          time_transformer,freq_transformer=block
+                      if self.model.skip_connection:
+                          for j in range(i):
+                              z=z+store[j]
+                      z=rearrange(z,"b t f d -> b f t d")
+                      z,ps=pack([z],"* t d")
                       z=time_transformer(z)
-                      z=rearrange(z,"(b f) t d -> (b t) f d",b=b,f=f)
+                      z,=unpack(z,ps,"* t d")
+                      z=rearrange(z,"b f t d -> b t f d")
+                      z,ps=pack([z],"* f d")
                       z=freq_transformer(z)
-                      z=rearrange(z,"(b t) f d -> b t f d",b=b,t=t)
+                      z,=unpack(z,ps,"* f d")
+                      if self.model.skip_connection:
+                          store[i]=z
+                  z=self.model.final_norm(z)
                   return self.model.mask_estimators[0](z)
           core=Core(model).eval()
           spectral=captured["spectral"]
@@ -117,6 +135,20 @@ jobs:
           print("Relative L2 error:",error,flush=True)
           pathlib.Path("reports/parity.json").write_text(json.dumps({"relative_l2":error,"input_shape":list(spectral.shape),"output_shape":list(reference_mask.shape),"diagnostic_only":True,"spectral_core_only":True},indent=2))
           assert error<0.001,"ONNX parity failed"
+          # Reconstruct waveform with the exact upstream STFT convention.
+          from einops import rearrange
+          window=model.stft_window_fn(device=x.device)
+          stft=torch.stft(rearrange(x,"b s t -> (b s) t"),**model.stft_kwargs,window=window,return_complex=True)
+          stft=rearrange(stft,"(b s) f t -> b (f s) t",s=model.audio_channels)
+          mask=torch.view_as_complex(rearrange(torch.from_numpy(result),"b t (f c) -> b f t c",c=2).contiguous())
+          separated=rearrange(stft*mask,"b (f s) t -> (b s) f t",s=model.audio_channels)
+          if model.zero_dc: separated[:,0]=0
+          wave=torch.istft(separated,**model.stft_kwargs,window=window,return_complex=False,length=x.shape[-1])
+          wave=rearrange(wave,"(b s) t -> b 1 s t",s=model.audio_channels)
+          audio_error=float(torch.linalg.vector_norm(wave-y)/torch.linalg.vector_norm(y).clamp_min(1e-12))
+          print("Waveform relative L2 error:",audio_error,flush=True)
+          pathlib.Path("reports/waveform-parity.json").write_text(json.dumps({"relative_l2":audio_error,"stft":model.stft_kwargs,"zero_dc":model.zero_dc,"channels":model.audio_channels},indent=2))
+          assert audio_error<0.001,"Waveform parity failed"
           PY
       - uses: actions/upload-artifact@v4
         if: always()
