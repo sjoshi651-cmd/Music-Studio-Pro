@@ -294,6 +294,12 @@ jobs:
             exit 1
           fi
 
+      - name: Download optional six-stem model for runtime tests only
+        run: |
+          mkdir -p app/src/main/assets/models
+          curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/52c122c298c21fb0c74e7f04fe6e5d9c1f6dceef/htdemucs_6s.onnx' -o app/src/main/assets/models/htdemucs_6s_test.onnx
+          echo '48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a  app/src/main/assets/models/htdemucs_6s_test.onnx' | sha256sum -c -
+
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
