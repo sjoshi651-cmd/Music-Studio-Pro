@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
     private var player: MediaPlayer? = null
+    private var playingStem = false
     private var selected: Uri? = null
     private lateinit var status: TextView
     private lateinit var play: Button
@@ -124,6 +125,7 @@ class MainActivity : AppCompatActivity() {
                                     player?.release(); player=null
                                     val next=MediaPlayer()
                                     player=next
+                                    playingStem=true
                                     next.setDataSource(file.absolutePath)
                                     next.setOnPreparedListener { if(player===it) it.start() }
                                     next.prepareAsync()
@@ -162,6 +164,7 @@ class MainActivity : AppCompatActivity() {
     private fun preview() {
         val uri = selected ?: return
         try {
+            if(playingStem) { player?.release(); player=null; playingStem=false }
             val existing = player
             if (existing != null) {
                 if (existing.isPlaying) existing.pause() else existing.start()
