@@ -26,6 +26,13 @@ class MainActivity : AppCompatActivity() {
     private val selectedStems = linkedSetOf<String>()
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
+    private val modelPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null) lifecycleScope.launch {
+            status.text="Verifying optional AI model..."
+            val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importModel(uri) } }
+            status.text=result.fold({ "Six-stem model installed. Processing remains offline." },{ it.message ?: "Model installation failed" })
+        }
+    }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             player?.release()
@@ -76,11 +83,25 @@ class MainActivity : AppCompatActivity() {
         instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(instruments)
         separate = Button(this).apply {
-            text = "Separate four stems offline"
+            text = "Separate stems offline (best installed model)"
             isEnabled = false
             setOnClickListener { separateAudio() }
         }
         root.addView(separate)
+        root.addView(Button(this).apply {
+            text="AI Model Manager"
+            setOnClickListener {
+                val manager=ModelManager(this@MainActivity)
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Offline AI models")
+                    .setMessage("Four-stem: bundled\nSix-stem: "+(if(manager.installed.isFile) "installed" else "optional, 258 MB")+"\nAdds guitar and piano. Download only; no song upload.")
+                    .setPositiveButton("Download model") { _,_ ->
+                        startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(ModelManager.URL)))
+                    }
+                    .setNeutralButton("Import downloaded ONNX") { _,_ -> modelPicker.launch(arrayOf("*/*")) }
+                    .setNegativeButton("Close",null).show()
+            }
+        })
         stems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(stems)
         root.addView(Button(this).apply {
@@ -102,17 +123,20 @@ class MainActivity : AppCompatActivity() {
             val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
             val result=withContext(Dispatchers.IO) {
                 runCatching {
+                    val manager=ModelManager(this@MainActivity)
+                    val model=manager.installed.takeIf { it.isFile }
+                    if(model!=null) ModelManager.verifyDigest(model,ModelManager.SHA)
                     StemSeparator(this@MainActivity).separate(uri,java.io.File(filesDir,"stems/"+java.util.UUID.randomUUID()),
                         cancelled={job?.isActive==false},progress={done,total ->
                             runOnUiThread { if(selected==uri) status.text="Separating: "+(done*100/total)+"%" }
-                        })
+                        },optionalModel=model,sourceNames=if(model!=null) ModelManager.sources else StemSeparator.names)
                 }
             }
             if(selected==uri) {
                 result.onSuccess { output ->
                     stems.removeAllViews()
                     selectedStems.clear()
-                    status.text="Four stems ready. Select stems for future processing."
+                    status.text=output.files.size.toString()+" stems ready. Select stems for future processing."
                     for((name,file) in output.files) {
                         stems.addView(CheckBox(this@MainActivity).apply {
                             text=name
