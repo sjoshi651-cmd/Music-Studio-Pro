@@ -13,7 +13,9 @@ jobs:
           python-version: '3.11'
       - run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install bs-roformer huggingface_hub pyyaml onnx onnxruntime
+          pip install huggingface_hub pyyaml onnx onnxruntime einops rotary-embedding-torch beartype
+          git clone --depth 1 https://github.com/ZFTurbo/Music-Source-Separation-Training.git /tmp/mss-training
+          git -C /tmp/mss-training rev-parse HEAD
       - name: Strict architecture load and export feasibility
         run: |
           mkdir -p reports
@@ -22,7 +24,10 @@ jobs:
           import numpy as np
           import onnx, onnxruntime as ort
           from huggingface_hub import HfApi, hf_hub_download
-          from bs_roformer import BSRoformer
+          import sys, subprocess
+          sys.path.insert(0, '/tmp/mss-training')
+          from models.bs_roformer.bs_roformer import BSRoformer
+          pathlib.Path('reports/upstream-revision.txt').write_text(subprocess.check_output(['git','-C','/tmp/mss-training','rev-parse','HEAD'],text=True))
           repo="noblebarkrr/BS-Roformer-MVSep-Mega-53-stems"
           rev="0677941f9cdfd891a6bc3336229244e197035327"
           name="v1/bs_mega_53stem_wind_mvsep"
