@@ -23,13 +23,21 @@ jobs:
           info = HfApi().model_info(repo, files_metadata=True)
           print("Revision:", info.sha)
           print("Files:", [s.rfilename for s in info.siblings])
-          root = Path(snapshot_download(repo, revision=info.sha, allow_patterns=["*.onnx", "*.onnx.data", "*.data", "*.md", "*.json", "*.txt", "LICENSE*"]))
+          root = Path(snapshot_download(repo, revision="592d7cc503b4adb75b6a9ef5514fe6bbe40367d3", allow_patterns=["*.onnx", "*.onnx.data", "*.data", "*.md", "*.json", "*.txt", "LICENSE*"]))
+          for doc in root.rglob("README.md"):
+              print("MODEL DOCUMENTATION:", doc.read_text())
           models = sorted(root.rglob("*.onnx"))
           assert models, "No ONNX models found"
           for p in models:
               with p.open("rb") as f:
                   print("Model:", p.name, "bytes:", p.stat().st_size, "SHA256:", hashlib.file_digest(f,"sha256").hexdigest())
+              with p.open("rb") as f:
+                  assert hashlib.file_digest(f,"sha256").hexdigest()=="b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a"
               onnx.checker.check_model(str(p))
+              graph=onnx.load(str(p))
+              print("Metadata:", [(m.key,m.value) for m in graph.metadata_props])
+              print("Producer:",graph.producer_name,graph.producer_version)
+              print("Graph endpoints:", [(n.name,n.op_type,list(n.input),list(n.output)) for n in list(graph.graph.node)[:12]+list(graph.graph.node)[-12:]])
               session = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
               for x in session.get_inputs():
                   print("Input:", x.name, x.shape, x.type)
