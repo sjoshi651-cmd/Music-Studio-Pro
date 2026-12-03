@@ -14,6 +14,11 @@ class DrumSepEngine {
         const val W=441000
         const val O=110250
     }
+    private fun memory(stage:String) {
+        val info=android.os.Debug.MemoryInfo()
+        android.os.Debug.getMemoryInfo(info)
+        android.util.Log.i("DrumSepMemory","$stage pssKiB=${info.totalPss} nativeBytes=${android.os.Debug.getNativeHeapAllocatedSize()} javaUsed=${Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory()}")
+    }
     fun separate(model:File, input:File, directory:File, cancelled:()->Boolean={false}, progress:(Long,Long)->Unit={_,_->}):Map<String,File> {
         ModelManager.verifyDigest(model,SHA)
         require(directory.mkdirs())
@@ -38,8 +43,13 @@ class DrumSepEngine {
                     }
                     val env=OrtEnvironment.getEnvironment()
                     OrtSession.SessionOptions().use { options ->
-                        options.setIntraOpNumThreads(2)
+                        options.setIntraOpNumThreads(1)
+                        options.setInterOpNumThreads(1)
+                        options.setMemoryPatternOptimization(false)
+                        options.setCPUArenaAllocator(false)
+                        memory("before session")
                         env.createSession(model.absolutePath,options).use { session ->
+                            memory("session ready")
                             require(session.inputNames==setOf("mix","mag") && session.outputNames==setOf("freq_out","time_out"))
                             val tail=Array(4){FloatArray(2*O)}
                             var start=0L
@@ -52,9 +62,12 @@ class DrumSepEngine {
                                 src.seek(44+start*4)
                                 for(i in 0 until valid)for(c in 0..1)mix[c*W+i]=shortLE()/32768f
                                 val mag=DrumSepSpectral.encode(mix)
+                                memory("spectral ready start=$start")
                                 OnnxTensor.createTensor(env,FloatBuffer.wrap(mix),longArrayOf(1,2,W.toLong())).use { a ->
                                     OnnxTensor.createTensor(env,FloatBuffer.wrap(mag),longArrayOf(1,4,2048,431)).use { b ->
+                                        memory("before inference")
                                         session.run(mapOf("mix" to a,"mag" to b)).use { result ->
+                                            memory("after inference")
                                             val freq=(result.get("freq_out").get() as OnnxTensor).floatBuffer
                                             val time=(result.get("time_out").get() as OnnxTensor).floatBuffer
                                             val size=4*2048*431
@@ -74,6 +87,7 @@ class DrumSepEngine {
                                         }
                                     }
                                 }
+                                memory("chunk released")
                                 progress(start+emit,frames)
                                 if(last)break
                                 start+=W-O
