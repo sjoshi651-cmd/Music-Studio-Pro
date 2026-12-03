@@ -94,7 +94,7 @@ class ModelManager(private val context:Context) {
                     val o=session.outputInfo.getValue("stems").info as TensorInfo
                     require(i.type==OnnxJavaType.FLOAT && o.type==OnnxJavaType.FLOAT)
                     require(i.shape.contentEquals(longArrayOf(1,2,343980)))
-                    require(o.shape.contentEquals(longArrayOf(1,6,2,343980)))
+                    require(o.shape.size==4 && o.shape.indices.all { index -> o.shape[index] == -1L || o.shape[index] == longArrayOf(1,6,2,343980)[index] }) { "Unsupported six-stem output shape: ${o.shape.contentToString()}" }
                 }
             }
             check(tmp.renameTo(installed))
