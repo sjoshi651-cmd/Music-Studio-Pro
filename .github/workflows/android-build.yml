@@ -300,6 +300,12 @@ jobs:
           curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/52c122c298c21fb0c74e7f04fe6e5d9c1f6dceef/htdemucs_6s.onnx' -o app/src/main/assets/models/htdemucs_6s_test.onnx
           echo '48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a  app/src/main/assets/models/htdemucs_6s_test.onnx' | sha256sum -c -
 
+      - name: Download DrumSep for runtime tests only
+        run: |
+          dest=app/src/main/assets/models/drumsep_test.onnx
+          curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/b33zy/drumsep-v2-onnx/resolve/592d7cc503b4adb75b6a9ef5514fe6bbe40367d3/drumsep_v2_w10_f16w.onnx' -o "$dest"
+          echo "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a  $dest" | sha256sum -c -
+
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
