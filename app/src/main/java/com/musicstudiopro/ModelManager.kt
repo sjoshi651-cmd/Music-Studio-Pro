@@ -37,8 +37,13 @@ class ModelManager(private val context:Context) {
             }
             verifyDigest(tmp,DrumSepEngine.SHA)
             OrtSession.SessionOptions().use { options ->
-                options.setIntraOpNumThreads(2)
+                options.setIntraOpNumThreads(1)
+                options.setInterOpNumThreads(1)
+                options.setMemoryPatternOptimization(false)
+                options.setCPUArenaAllocator(false)
+                android.util.Log.i("DrumSepMemory","before install validation session")
                 OrtEnvironment.getEnvironment().createSession(tmp.absolutePath,options).use { session ->
+                    android.util.Log.i("DrumSepMemory","install validation session ready")
                     require(session.inputNames==setOf("mix","mag") && session.outputNames==setOf("freq_out","time_out"))
                     fun checkTensor(info:NodeInfo,shape:LongArray){
                         val t=info.info as TensorInfo
