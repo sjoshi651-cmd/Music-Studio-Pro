@@ -18,11 +18,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var play: Button
     private lateinit var inspect: Button
+    private lateinit var identify: Button
+    private lateinit var instruments: LinearLayout
+    private val selectedInstruments = linkedSetOf<String>()
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             player?.release()
             player = null
             selected = uri
+            selectedInstruments.clear()
+            instruments.removeAllViews()
+            identify.isEnabled = true
             play.isEnabled = true
             inspect.isEnabled = true
             status.text = "Audio selected. Inspect or preview."
@@ -53,14 +59,44 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { inspectAudio() }
         }
         root.addView(inspect)
+        identify = Button(this).apply {
+            text = "Identify instruments offline"
+            isEnabled = false
+            setOnClickListener { identifyInstruments() }
+        }
+        root.addView(identify)
+        instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(instruments)
         root.addView(Button(this).apply {
             text = "Instrument Library"
             setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
         })
         root.addView(TextView(this).apply {
-            text = "Development build: instrument identification, separation and replacement are not yet enabled."
+            text = "Development build: instrument identification is experimental; separation and replacement are not yet enabled."
         })
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+    private fun identifyInstruments() {
+        val uri=selected ?: return
+        identify.isEnabled=false
+        status.text="Analyzing instruments offline..."
+        lifecycleScope.launch {
+            val result=withContext(Dispatchers.IO) { runCatching { InstrumentDetector(this@MainActivity).detect(uri) } }
+            if(selected==uri) {
+                result.onSuccess { hits ->
+                    instruments.removeAllViews()
+                    status.text=if(hits.isEmpty()) "No confident instrument candidates." else "Select instrument candidates for future replacement. Scores are model estimates."
+                    for ((label, evidence) in hits.groupBy { it.label }) {
+                        instruments.addView(CheckBox(this@MainActivity).apply {
+                            text=label+" — "+evidence.joinToString(" / ") { it.model.substringBefore(".onnx")+": "+(it.score*100).toInt()+"%" }
+                            isChecked=label in selectedInstruments
+                            setOnCheckedChangeListener { _, checked -> if(checked) selectedInstruments.add(label) else selectedInstruments.remove(label) }
+                        })
+                    }
+                }.onFailure { status.text=it.message ?: "Instrument analysis failed" }
+            }
+            identify.isEnabled=selected!=null
+        }
     }
     private fun preview() {
         val uri = selected ?: return
