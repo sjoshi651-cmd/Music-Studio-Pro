@@ -166,6 +166,8 @@ jobs:
           print("Waveform relative L2 error:",audio_error,flush=True)
           pathlib.Path("reports/waveform-parity.json").write_text(json.dumps({"relative_l2":audio_error,"stft":model.stft_kwargs,"zero_dc":model.zero_dc,"channels":model.audio_channels},indent=2))
           assert audio_error<0.001,"Waveform parity failed"
+          for name, array in [('input',x.numpy()),('spectral',spectral.numpy()),('mask',reference_mask.numpy()),('waveform',y.numpy())]:
+              np.asarray(array,dtype='<f4').tofile('reports/'+name+'.f32')
           with open(out,"rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
           pathlib.Path("reports/model-manifest.json").write_text(json.dumps({"target":"wind","source_revision":rev,"onnx_sha256":digest,"onnx_bytes":pathlib.Path(out).stat().st_size,"input_shape":list(spectral.shape),"output_shape":list(reference_mask.shape),"audio_samples":samples,"sample_rate":cfg["audio"]["sample_rate"],"stft":model.stft_kwargs,"zero_dc":model.zero_dc,"channels":model.audio_channels,"mask_error":error,"waveform_error":audio_error,"diagnostic_only":False},indent=2))
           PY
