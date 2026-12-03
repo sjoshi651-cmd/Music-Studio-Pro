@@ -22,6 +22,38 @@ class ModelManager(private val context:Context) {
         }
     }
     private val directory=File(context.filesDir,"ai-models")
+    val drumInstalled:File get()=File(directory,"drumsep_v2.onnx")
+    @Synchronized fun importDrum(uri:Uri):File = context.contentResolver.openInputStream(uri)!!.use { installDrum(it) }
+    @Synchronized fun installDrum(input:InputStream):File {
+        directory.mkdirs()
+        if(drumInstalled.isFile){verifyDigest(drumInstalled,DrumSepEngine.SHA);return drumInstalled}
+        val tmp=File.createTempFile("drumsep-", ".tmp",directory)
+        try {
+            tmp.outputStream().buffered().use { out ->
+                val buffer=ByteArray(65536)
+                var total=0L
+                while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=168050967L);out.write(buffer,0,n)}
+                require(total==168050967L)
+            }
+            verifyDigest(tmp,DrumSepEngine.SHA)
+            OrtSession.SessionOptions().use { options ->
+                options.setIntraOpNumThreads(2)
+                OrtEnvironment.getEnvironment().createSession(tmp.absolutePath,options).use { session ->
+                    require(session.inputNames==setOf("mix","mag") && session.outputNames==setOf("freq_out","time_out"))
+                    fun checkTensor(info:NodeInfo,shape:LongArray){
+                        val t=info.info as TensorInfo
+                        require(t.type==OnnxJavaType.FLOAT && t.shape.contentEquals(shape))
+                    }
+                    checkTensor(session.inputInfo.getValue("mix"),longArrayOf(1,2,441000))
+                    checkTensor(session.inputInfo.getValue("mag"),longArrayOf(1,4,2048,431))
+                    checkTensor(session.outputInfo.getValue("freq_out"),longArrayOf(1,4,4,2048,431))
+                    checkTensor(session.outputInfo.getValue("time_out"),longArrayOf(1,4,2,441000))
+                }
+            }
+            check(tmp.renameTo(drumInstalled))
+            return drumInstalled
+        } finally {tmp.delete()}
+    }
     val installed:File get()=File(directory,"htdemucs_6s.onnx")
     fun importModel(uri:Uri):File {
         return context.contentResolver.openInputStream(uri)!!.use { install(it) }
