@@ -319,8 +319,9 @@ jobs:
           arch: x86_64
           target: google_apis
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 4096
+          ram-size: 4096M
           disable-animations: true
-          script: gradle -PruntimeEmulator connectedDebugAndroidTest --stacktrace
+          script: bash .github/scripts/android-runtime-diagnostics.sh
 
       - name: Upload runtime test reports
         if: always()
@@ -330,5 +331,6 @@ jobs:
           path: |
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
+            runtime-diagnostics/
           if-no-files-found: warn
 
