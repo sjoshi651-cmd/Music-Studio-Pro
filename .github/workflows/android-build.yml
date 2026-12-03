@@ -2,9 +2,15 @@ name: Music Studio Pro APK Build
 
 on:
   workflow_dispatch:
+    inputs:
+      roformer_reference_run:
+        description: Successful production workflow run containing PyTorch fixtures
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -307,6 +313,22 @@ jobs:
           curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/b33zy/drumsep-v2-onnx/resolve/592d7cc503b4adb75b6a9ef5514fe6bbe40367d3/drumsep_v2_w10_f16w.onnx' -o "$dest"
           echo "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a  $dest" | sha256sum -c -
 
+      - name: Download RoFormer reference artifacts
+        if: inputs.roformer_reference_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: bs-roformer-production-pilot
+          path: app/src/main/assets/roformer-test
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.roformer_reference_run }}
+
+      - name: Verify reference fixtures
+        if: inputs.roformer_reference_run != ''
+        run: |
+          for f in wind-production.onnx model-manifest.json input.f32 spectral.f32 mask.f32 waveform.f32; do
+            test -s "app/src/main/assets/roformer-test/$f"
+          done
+
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -320,7 +342,7 @@ jobs:
           arch: x86_64
           target: google_apis
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 4096
-          ram-size: 4096M
+          ram-size: 6144M
           disable-animations: true
           script: bash .github/scripts/android-runtime-diagnostics.sh
 
