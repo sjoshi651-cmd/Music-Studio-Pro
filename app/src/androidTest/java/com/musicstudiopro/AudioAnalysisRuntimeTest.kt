@@ -43,6 +43,26 @@ class AudioAnalysisRuntimeTest {
             assertEquals("C major",result.key)
         } finally { file.delete() }
     }
+    @Test fun multipleTempoValues() {
+        val rate=22050
+        for (bpm in listOf(60, 75, 90, 120, 150, 180, 195)) {
+            val analysis=MusicAnalysis()
+            val period=60.0/bpm
+            val frames=rate*16
+            for (start in 0 until frames step 4096) {
+                val pcm=FloatArray(min(4096,frames-start)) { i ->
+                    val t=(start+i).toDouble()/rate
+                    val beat=t%period
+                    val chord=0.23*sin(2*PI*261.6256*t)+0.12*sin(2*PI*329.6276*t)+0.15*sin(2*PI*391.9954*t)
+                    (chord*(0.25+0.75*exp(-beat*25))).toFloat()
+                }
+                analysis.accept(pcm,rate,1)
+            }
+            val result=analysis.finish()
+            assertNotNull("No tempo for $bpm BPM",result.bpm)
+            assertEquals("Tempo octave regression at $bpm BPM",bpm.toDouble(),result.bpm!!,4.0)
+        }
+    }
     @Test fun silenceIsUncertain() {
         val a=MusicAnalysis()
         a.accept(FloatArray(22050*3),22050,1)
