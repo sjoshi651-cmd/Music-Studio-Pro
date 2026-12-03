@@ -63,6 +63,7 @@ class StemSeparator(private val context: Context) {
                     options.setInterOpNumThreads(1)
                     options.setMemoryPatternOptimization(false)
                     options.setCPUArenaAllocator(false)
+                    if(optionalModel!=null) options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
                     memory("before session")
                     env.createSession(model.absolutePath,options).use { session ->
                         memory("session ready")
