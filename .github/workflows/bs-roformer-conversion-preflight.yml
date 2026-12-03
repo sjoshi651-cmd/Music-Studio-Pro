@@ -1,0 +1,70 @@
+name: BS-RoFormer conversion preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install huggingface_hub pyyaml onnx onnxruntime
+      - name: Inspect pinned specialist checkpoints
+        run: |
+          mkdir -p reports
+          python - <<'PY'
+          import torch, yaml, hashlib, json, pathlib, gc
+          from huggingface_hub import HfApi, hf_hub_download
+          repo="noblebarkrr/BS-Roformer-MVSep-Mega-53-stems"
+          rev="0677941f9cdfd891a6bc3336229244e197035327"
+          info=HfApi().model_info(repo,revision=rev,files_metadata=True)
+          files={s.rfilename:s for s in info.siblings}
+          class ConfigLoader(yaml.SafeLoader): pass
+          ConfigLoader.add_constructor("tag:yaml.org,2002:python/tuple",lambda loader,node: tuple(loader.construct_sequence(node)))
+          report={"revision":rev,"license_metadata":str(info.card_data),"models":[]}
+          excluded={"bass","drums","drum","kick","snare","toms","cymbals","guitar","piano","vocal","vocals","other"}
+          prefix="v1/bs_mega_53stem_"
+          for n in sorted(files):
+              if not n.startswith(prefix) or not n.endswith("_mvsep.ckpt"): continue
+              target=n[len(prefix):-len("_mvsep.ckpt")]
+              if target in excluded or any(x in target for x in ("guitar","bass","piano","vocal","drum","cymbal","hi-hat")): continue
+              cfg=n[:-5]+"_config.yaml"
+              entry={"target":target,"checkpoint":n,"config":cfg}
+              report["models"].append(entry)
+              try:
+                  p=pathlib.Path(hf_hub_download(repo,n,revision=rev))
+                  with p.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+                  expected=getattr(files[n].lfs,"sha256",None)
+                  assert expected and digest==expected
+                  assert p.stat().st_size==files[n].size
+                  entry.update(sha256=digest,bytes=p.stat().st_size)
+                  config=yaml.load(pathlib.Path(hf_hub_download(repo,cfg,revision=rev)).read_text(),Loader=ConfigLoader)
+                  entry["model_config"]=config.get("model")
+                  entry["inference_config"]=config.get("inference")
+                  obj=torch.load(p,map_location="cpu",weights_only=True)
+                  state=obj.get("state_dict",obj)
+                  entry["tensor_shapes"]={k:list(v.shape) for k,v in state.items() if isinstance(v,torch.Tensor)}
+                  assert entry["tensor_shapes"],"No tensor state found"
+                  entry["status"]="checkpoint_verified"
+                  del obj,state
+              except Exception as e:
+                  entry["status"]="failed"
+                  entry["error"]=str(e)
+              finally:
+                  if "p" in locals(): p.unlink(missing_ok=True); del p
+                  gc.collect()
+                  pathlib.Path("reports/preflight.json").write_text(json.dumps(report,indent=2))
+              print(target,entry["status"],entry.get("error",""),flush=True)
+          assert report["models"],"No specialist candidates"
+          assert all(m["status"]=="checkpoint_verified" for m in report["models"]),"Some checkpoints failed preflight"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bs-roformer-conversion-preflight
+          path: reports/
