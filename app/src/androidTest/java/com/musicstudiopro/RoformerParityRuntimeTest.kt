@@ -17,13 +17,16 @@ class RoformerParityRuntimeTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val dir=File(context.cacheDir,"roformer-parity").apply{mkdirs()}
         try{
-            for(name in listOf("wind-production.onnx","model-manifest.json","input.f32","spectral.f32","mask.f32","waveform.f32")){
+            val target=InstrumentationRegistry.getArguments().getString("roformerTarget") ?: "wind"
+            val modelName="$target-production.onnx"
+            for(name in listOf(modelName,"model-manifest.json","input.f32","spectral.f32","mask.f32","waveform.f32")){
                 context.assets.open("roformer-test/"+name).use{input->File(dir,name).outputStream().use{input.copyTo(it)}}
             }
-            val model=RoformerEngine.Model.read(File(dir,"wind-production.onnx"),File(dir,"model-manifest.json"))
+            val model=RoformerEngine.Model.read(File(dir,modelName),File(dir,"model-manifest.json"))
             ModelManager.verifyDigest(model.file,model.sha)
             val s=model.spec
-            check(s.samples==441000 && !model.diagnostic)
+            check(s.samples>44100 && !model.diagnostic)
+            check(model.target==target)
             fun floats(name:String):FloatArray{
                 val b=ByteBuffer.wrap(File(dir,name+".f32").readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
                 return FloatArray(b.remaining()).also{b.get(it)}
@@ -37,7 +40,8 @@ class RoformerParityRuntimeTest {
                     val e=expected[i].toDouble();power+=e*e
                 }
                 val relative=sqrt(error/maxOf(power,1e-24))
-                android.util.Log.i("RoformerParity","$name relative L2=$relative")
+                android.util.Log.i("RoformerParity","$target $name relative L2=$relative")
+                println("PARITY $target $name relative L2=$relative")
                 check(relative<0.001){"$name parity failed: $relative"}
             }
             val spectral=RoformerSpectral.encode(floats("input"),s)
