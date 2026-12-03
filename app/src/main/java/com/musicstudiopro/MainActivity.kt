@@ -101,9 +101,15 @@ class MainActivity : AppCompatActivity() {
                         metadata.setDataSource(this@MainActivity, uri)
                         metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     } finally { metadata.release() }
+                    val analysis = MusicAnalysis()
+                    val decoded = AudioDecoder.decode(this@MainActivity, uri) { pcm, rate, channels -> analysis.accept(pcm, rate, channels) }
+                    val music = analysis.finish()
                     val names = assets.list("models").orEmpty().sorted()
                     "Duration: " + (duration?.toLongOrNull()?.div(1000)?.toString() ?: "unknown") +
-                        " seconds\nPackaged models: " + names.joinToString(", ") +
+                        " seconds\nDecoded: " + decoded.sampleRate + " Hz, " + decoded.channels + " channels" +
+                        "\nEstimated BPM: " + (music.bpm?.let { "%.1f".format(it) } ?: "uncertain") +
+                        "\nEstimated key: " + (music.key ?: "uncertain") +
+                        "\nPackaged models: " + names.joinToString(", ") +
                         "\nAsset presence does not establish inference compatibility."
                 }.getOrElse { it.message ?: "Inspection failed." }
             }
