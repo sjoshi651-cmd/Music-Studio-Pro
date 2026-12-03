@@ -59,33 +59,42 @@ class StemSeparator(private val context: Context) {
                 }
                 val env=OrtEnvironment.getEnvironment()
                 OrtSession.SessionOptions().use { options ->
-                    options.setIntraOpNumThreads(2)
+                    options.setIntraOpNumThreads(1)
+                    options.setInterOpNumThreads(1)
+                    options.setMemoryPatternOptimization(false)
+                    options.setCPUArenaAllocator(false)
+                    memory("before session")
                     env.createSession(model.absolutePath,options).use { session ->
+                        memory("session ready")
                         RandomAccessFile(input,"r").use { source ->
                             val stride=WINDOW-OVERLAP
                             val tail=Array(sourceNames.size){Array(2){FloatArray(OVERLAP)}}
+                            val samples=FloatArray(2*WINDOW)
+                            val left=FloatArray(WINDOW)
+                            val right=FloatArray(WINDOW)
                             var start=0L
                             while(start<frames) {
                                 check(!cancelled()) { "Cancelled" }
                                 val valid=min(WINDOW.toLong(),frames-start).toInt()
                                 val last=start+valid==frames
-                                val samples=FloatArray(2*WINDOW)
+                                samples.fill(0f)
                                 source.seek(start*8)
                                 for(i in 0 until valid) {
                                     samples[i]=source.readFloat()
                                     samples[WINDOW+i]=source.readFloat()
                                 }
                                 OnnxTensor.createTensor(env,FloatBuffer.wrap(samples),longArrayOf(1,2,WINDOW.toLong())).use { tensor ->
+                                    memory("before inference start=$start")
                                     session.run(mapOf(session.inputNames.single() to tensor)).use { result ->
-                                        val batch=result.get(0).value as Array<*>
-                                        val stems=batch.single() as Array<*>
-                                        require(stems.size==sourceNames.size)
+                                        memory("after inference")
+                                        val output=result.get(0) as OnnxTensor
+                                        require(output.info.shape.contentEquals(longArrayOf(1,sourceNames.size.toLong(),2,WINDOW.toLong())))
+                                        val buffer=output.floatBuffer
+                                        require(buffer.remaining()==sourceNames.size*2*WINDOW)
                                         val emit=if(last) valid else stride
                                         for(s in sourceNames.indices) {
-                                            val channels=stems[s] as Array<*>
-                                            val left=channels[0] as FloatArray
-                                            val right=channels[1] as FloatArray
-                                            require(left.size==WINDOW && right.size==WINDOW)
+                                            buffer.get(left)
+                                            buffer.get(right)
                                             for(i in 0 until emit) {
                                                 val w=if(start>0 && i<OVERLAP) (i+1f)/(OVERLAP+1f) else 1f
                                                 for(c in 0..1) {
@@ -103,6 +112,7 @@ class StemSeparator(private val context: Context) {
                                         progress(start+emit,frames)
                                     }
                                 }
+                                memory("chunk released")
                                 if(last) break
                                 start+=stride
                             }
@@ -117,6 +127,11 @@ class StemSeparator(private val context: Context) {
             directory.deleteRecursively()
             throw t
         }
+    }
+    private fun memory(stage:String) {
+        val info=android.os.Debug.MemoryInfo()
+        android.os.Debug.getMemoryInfo(info)
+        android.util.Log.i("DemucsMemory","$stage pssKiB=${info.totalPss} nativeBytes=${android.os.Debug.getNativeHeapAllocatedSize()}")
     }
     private fun header(out:DataOutputStream,frames:Long) {
         fun intLE(v:Int)=out.writeInt(Integer.reverseBytes(v))
