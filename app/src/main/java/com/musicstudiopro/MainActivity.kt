@@ -1,5 +1,6 @@
 package com.musicstudiopro
 
+import java.io.File
 import android.media.MediaPlayer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
