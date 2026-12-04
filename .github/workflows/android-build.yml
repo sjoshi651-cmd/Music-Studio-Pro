@@ -326,7 +326,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload APK to GitHub
+        id: apk_artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Music-Studio-Pro-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Save signed APK to private Drive
+        if: steps.apk_artifact.outcome == 'failure'
         if: steps.apk_artifact.outcome == 'failure'
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -425,8 +436,21 @@ jobs:
             runtime-diagnostics/
           if-no-files-found: warn
 
+      - name: Upload runtime test reports to GitHub
+        id: reports_artifact
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: FluidSynth-runtime-test-reports
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+            runtime-diagnostics/
+          if-no-files-found: warn
+
       - name: Save runtime test reports to private Drive
-        if: always() && steps.reports_artifact.outcome == 'failure'
+        if: always() && steps.reports_artifact.outcome == 'failure' && steps.reports_artifact.outcome == 'failure'
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
