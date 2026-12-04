@@ -1,0 +1,359 @@
+name: Remaining six RoFormer diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      roformer_reference_run:
+        description: Successful production workflow run containing PyTorch fixtures
+        required: true
+        default: '47087195291'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  parity:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: [oboe, snare, tambourine, violin, vocal, wind-chimes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Reclaim runner storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/system-images
+          sudo apt-get clean
+          df -h /
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install gdown onnx onnxruntime google-api-python-client google-auth
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Inspect FluidSynth Android archive
+        run: |
+          archive="$RUNNER_TEMP/fluidsynth-android.zip"
+          for attempt in 1 2 3; do
+            if gdown 1-vUMJXdfzwgz-bvqxc92PKIABLMgn7Q8 -O "$archive.tmp"; then
+              mv "$archive.tmp" "$archive"
+              break
+            fi
+            rm -f "$archive.tmp"
+            sleep 10
+          done
+          test -s "$archive"
+          python - "$archive" <<'PY'
+          import zipfile, sys, struct, pathlib, tempfile, subprocess
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None, "Corrupt FluidSynth archive"
+              arm = []
+              headers = []
+              for entry in z.infolist():
+                  name = entry.filename
+                  if name.endswith(".h"):
+                      headers.append(name)
+                      print("HEADER:", name)
+                  if not name.endswith(".so"):
+                      continue
+                  with z.open(entry) as f:
+                      h = f.read(20)
+                  assert h[:4] == bytes.fromhex("7f454c46"), name
+                  machine = int.from_bytes(h[18:20], "little" if h[5] == 1 else "big")
+                  print("LIBRARY:", name, "ELF class:", h[4], "machine:", machine)
+                  if h[4] == 2 and h[5] == 1 and machine == 183:
+                      arm.append(name)
+                      with tempfile.TemporaryDirectory() as d:
+                          p = pathlib.Path(d) / pathlib.PurePosixPath(name).name
+                          p.write_bytes(z.read(entry))
+                          subprocess.run(["readelf", "-d", str(p)], check=True)
+              assert any("libfluidsynth" in n for n in arm), "ARM64 FluidSynth library missing"
+              assert any(pathlib.PurePosixPath(n).name == "fluidsynth.h" for n in headers), "FluidSynth headers missing"
+              root = pathlib.Path("app/src/main/cpp/fluidsynth")
+              for name in headers + arm:
+                  p = pathlib.PurePosixPath(name)
+                  assert not p.is_absolute() and ".." not in p.parts
+                  if name.startswith("include/") or name.startswith("lib/arm64-v8a/"):
+                      dest = root / name
+                      if name.startswith("lib/") and p.name != "libfluidsynth.so":
+                          dest = root / "dependencies" / "arm64-v8a" / p.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(z.read(name))
+              for name in z.namelist():
+                  if name.startswith("lib/x86_64/") and name.endswith(".so"):
+                      p = pathlib.PurePosixPath(name)
+                      assert len(p.parts) == 3
+                      dest = root / name if p.name == "libfluidsynth.so" else root / "dependencies" / "x86_64" / p.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(z.read(name))
+              print("FluidSynth ARM64 archive inspection passed")
+          PY
+
+      - name: Create model directories
+        run: |
+          mkdir -p app/src/main/assets/models
+          mkdir -p app/src/main/assets/soundfonts
+          mkdir -p app/libs
+
+      - name: Download HTDemucs
+        run: |
+          gdown 1aqS7rO2u1lWBK9Ki6yuFF3ugHo3oJI5N \
+            -O app/src/main/assets/models/htdemucs.onnx
+
+      - name: Download PANNs CNN14 16k
+        run: |
+          gdown 1SMVe1qE3I_H_2AFsvoyIE6JXbQ47jG6A \
+            -O app/src/main/assets/models/Cnn14_16k.onnx
+
+      - name: Download CNN14 external weights
+        run: |
+          curl --fail --location --retry 3 \
+            https://huggingface.co/Vaytl/PANNs_CNN14_ONNX/resolve/main/Cnn14_16k.onnx.data \
+            -o app/src/main/assets/models/Cnn14_16k.onnx.data
+
+      - name: Download PANNs CNN14 3s
+        run: |
+          gdown 1CWygCFQUO15F8gyl618EEX6Ref96la0w \
+            -O app/src/main/assets/models/panns-cnn14-3s.onnx
+
+      - name: Download YAMNet
+        run: |
+          gdown 1rsvf5yp8LghsyBShsloQvVJpyaXWW9s_ \
+            -O app/src/main/assets/models/yamnet.onnx
+
+      - name: Prepare classifier label maps
+        run: |
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/qiuqiangkong/audioset_tagging_cnn/master/metadata/class_labels_indices.csv -o "$RUNNER_TEMP/panns.csv"
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_class_map.csv -o "$RUNNER_TEMP/yamnet.csv"
+          python - <<'PY'
+          import csv, os, pathlib
+          for name, count in [('panns',527),('yamnet',521)]:
+              with open(pathlib.Path(os.environ['RUNNER_TEMP']) / (name+'.csv')) as f:
+                  rows=list(csv.DictReader(f))
+              assert len(rows)==count
+              assert [int(r['index']) for r in rows]==list(range(count))
+              pathlib.Path('app/src/main/assets/models',name+'-labels.txt').write_text('\n'.join(r['display_name'] for r in rows)+'\n',encoding='utf-8')
+          PY
+
+      - name: Download Basic Pitch
+        run: |
+          dest=app/src/main/assets/models/nmp.onnx
+          if curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 120 https://raw.githubusercontent.com/spotify/basic-pitch/main/basic_pitch/saved_models/icassp_2022/nmp.onnx -o "$dest.tmp"; then
+            mv "$dest.tmp" "$dest"
+          else
+            rm -f "$dest.tmp"
+            for attempt in 1 2 3; do
+              if gdown 1_mxilWhXmP1kJiBP0NiRZEUhGwuxgeoN -O "$dest.tmp"; then
+                mv "$dest.tmp" "$dest"
+                break
+              fi
+              rm -f "$dest.tmp"
+              sleep 10
+            done
+          fi
+          test -s "$dest"
+          python -c 'import onnx; onnx.checker.check_model("app/src/main/assets/models/nmp.onnx")'
+
+      - name: Download GeneralUser GS
+        run: |
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2 -o app/src/main/assets/soundfonts/GeneralUser-GS.sf2
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/documentation/LICENSE.txt -o app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt
+          python -c 'from pathlib import Path; import struct; p=Path("app/src/main/assets/soundfonts/GeneralUser-GS.sf2"); f=p.open("rb"); h=f.read(12); assert h[:4]==b"RIFF" and h[8:12]==b"sfbk"; assert struct.unpack("<I",h[4:8])[0]+8==p.stat().st_size; print("Valid SF2 container:",p.stat().st_size,"bytes")'
+
+      - name: Download ONNX Runtime Android
+        run: |
+          gdown 115vtgUPpmfvmUO83wRNGWvgBqs7_5iBd \
+            -O app/libs/onnxruntime-android-1.32.0.aar
+
+      - name: Verify downloaded files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          import onnx
+          import onnxruntime as ort
+
+          models = Path("app/src/main/assets/models")
+          expected = [
+              "htdemucs.onnx",
+              "Cnn14_16k.onnx",
+              "panns-cnn14-3s.onnx",
+              "yamnet.onnx",
+              "nmp.onnx"
+          ]
+
+          for name in expected:
+              path = models / name
+              assert path.is_file(), f"Missing: {path}"
+              print(f"\nChecking {name}")
+              print(f"Size: {path.stat().st_size / 1048576:.2f} MiB")
+
+              onnx.checker.check_model(str(path))
+
+              session = ort.InferenceSession(
+                  str(path),
+                  providers=["CPUExecutionProvider"]
+              )
+
+              for item in session.get_inputs():
+                  print("Input:", item.name, item.shape, item.type)
+
+              for item in session.get_outputs():
+                  print("Output:", item.name, item.shape, item.type)
+
+              del session
+
+          sf2 = Path(
+              "app/src/main/assets/soundfonts/GeneralUser-GS.sf2"
+          )
+          with sf2.open("rb") as f:
+              header = f.read(12)
+          assert header[:4] == b"RIFF", "Invalid SoundFont"
+          assert header[8:12] == b"sfbk", "Invalid SF2 format"
+
+          aar = Path(
+              "app/libs/onnxruntime-android-1.32.0.aar"
+          )
+          with zipfile.ZipFile(aar) as z:
+              assert z.testzip() is None, "Corrupted AAR"
+              assert "classes.jar" in z.namelist()
+              assert any(
+                  n.startswith("jni/arm64-v8a/")
+                  and n.endswith(".so")
+                  for n in z.namelist()
+              ), "ARM64 libraries missing"
+
+          print("\nAll preliminary file checks passed.")
+          PY
+
+      - name: Show downloaded file sizes
+        run: |
+          du -ah app/src/main/assets
+          du -ah app/libs
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Download RoFormer reference artifacts
+        if: inputs.roformer_reference_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: bs-roformer-production-${{ matrix.target }}
+          path: app/src/main/assets/roformer-test
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.roformer_reference_run }}
+
+      - name: Verify reference fixtures
+        if: inputs.roformer_reference_run != ''
+        run: |
+          for f in '${{ matrix.target }}-production.onnx' model-manifest.json input.f32 spectral.f32 mask.f32 waveform.f32; do
+            test -s "app/src/main/assets/roformer-test/$f"
+          done
+
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run RoFormer Android parity diagnostics
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 4096
+          ram-size: 6144M
+          disable-animations: true
+          script: |
+            set +e
+            gradle -PruntimeEmulator connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.RoformerParityRuntimeTest -Pandroid.testInstrumentationRunnerArguments.roformerTarget=${{ matrix.target }} --stacktrace > parity-gradle.txt 2>&1
+            result=$?
+            cat parity-gradle.txt
+            adb logcat -d > parity-logcat.txt
+            adb logcat -d -s RoformerParity:I '*:S' | tee parity-errors.txt
+            test "$result" -eq 0 || exit "$result"
+            test "$(grep -c 'relative L2=' parity-errors.txt)" -ge 3
+
+      - name: Upload runtime test reports
+        id: reports_artifact
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-production-parity-${{ matrix.target }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+            parity-errors.txt
+            parity-gradle.txt
+            parity-logcat.txt
+          if-no-files-found: warn
+
+
+      - name: Save parity reports to private Drive on upload failure
+        if: always() && steps.reports_artifact.outcome == 'failure'
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, hashlib, zipfile
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          archive=pathlib.Path(os.environ['RUNNER_TEMP'])/'parity.zip'
+          files=[p for root in ['app/build/reports/androidTests','app/build/outputs/androidTest-results'] for p in pathlib.Path(root).rglob('*') if p.is_file()]
+          for name in ['parity-errors.txt','parity-gradle.txt','parity-logcat.txt']:
+              if pathlib.Path(name).is_file(): files.append(pathlib.Path(name))
+          if not files: raise SystemExit('No parity reports generated')
+          with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+              for p in files: z.write(p,str(p))
+          with archive.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          name='android-production-parity-'+os.environ['TARGET']+'-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.zip'
+          req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(archive),mimetype='application/zip',resumable=True),fields='id,size,sha256Checksum')
+          result=None
+          while result is None: _,result=req.next_chunk(num_retries=5)
+          assert int(result['size'])==archive.stat().st_size and result['sha256Checksum']==digest
+          print('Private parity report verified:',name,digest)
+          print('Private reports link: https://drive.google.com/file/d/'+result['id']+'/view')
+          PY
