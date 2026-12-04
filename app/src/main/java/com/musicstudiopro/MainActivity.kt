@@ -210,7 +210,7 @@ class MainActivity : AppCompatActivity() {
             identify.isEnabled = true
             play.isEnabled = true
             inspect.isEnabled = true
-            status.text = "Audio selected. Inspect or preview."
+            status.text = "Audio selected. Next: Step 2 (Inspect), then Step 3 (Identify)."
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -223,8 +223,17 @@ class MainActivity : AppCompatActivity() {
             setPadding(32, 64, 32, 32)
         }
         root.addView(TextView(this).apply { text = "Music Studio Pro"; textSize = 28f })
+        root.addView(TextView(this).apply {
+            text = "Start here / यहाँ से शुरू करें\n1. Import audio — गाना चुनें।\n2. Inspect — BPM और key देखें।\n3. Identify — instruments पहचानें।\n4. Separate — अलग tracks बनाएं।"
+            textSize = 16f
+            setPadding(0,16,0,16)
+        })
         root.addView(Button(this).apply {
-            text = "Import audio"
+            text = "Step-by-step help / उपयोग कैसे करें"
+            setOnClickListener { showUsageGuide() }
+        })
+        root.addView(Button(this).apply {
+            text = "1. Import audio"
             setOnClickListener { picker.launch(arrayOf("audio/*")) }
         })
         status = TextView(this).apply { text = "Select an audio file to begin."; textSize = 16f }
@@ -236,13 +245,13 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(play)
         inspect = Button(this).apply {
-            text = "Inspect audio and model assets"
+            text = "2. Inspect audio (BPM / key)"
             isEnabled = false
             setOnClickListener { inspectAudio() }
         }
         root.addView(inspect)
         identify = Button(this).apply {
-            text = "Identify instruments offline"
+            text = "3. Identify instruments offline"
             isEnabled = false
             setOnClickListener { identifyInstruments() }
         }
@@ -250,7 +259,7 @@ class MainActivity : AppCompatActivity() {
         instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(instruments)
         separate = Button(this).apply {
-            text = "Separate stems offline (best installed model)"
+            text = "4. Separate stems offline"
             isEnabled = false
             setOnClickListener { separateAudio() }
         }
@@ -300,6 +309,32 @@ class MainActivity : AppCompatActivity() {
             text = "Development build: instrument identification is experimental; stem separation is experimental; replacement is not yet enabled."
         })
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+    private fun showUsageGuide(){
+        val guide=TextView(this).apply{
+            textSize=16f
+            setPadding(24,16,24,24)
+            text=listOf(
+                "पहली बार / First use",
+                "1. Import audio: फोन से गाना चुनें। Play / pause original से सुनें।",
+                "2. Inspect audio: BPM और key की जानकारी देखें।",
+                "3. Identify instruments: पहचान पूरी होने दें। दिखाई गई confidence scores अनुमान हैं।",
+                "4. Separate stems: अलग tracks बनाएं। चार stems वाला model पहले से उपलब्ध है। नीचे बने tracks को अलग सुन सकते हैं।",
+                "Advanced separation (optional)",
+                "5. Download AI models खोलें। Model storage से Internal storage या SD card चुनें।",
+                "6. HTDemucs 6-stem डाउनलोड करें। Drums को अलग-अलग करने के लिए DrumSep भी डाउनलोड करें।",
+                "7. BS-RoFormer के लिए Download AI models > Google Drive > Authorize / refresh चुनें। अनुमति मिलने के बाद फिर Google Drive > Browse / download models खोलें।",
+                "8. जरूरी models चुनकर Download selected दबाएं। Download all missing से सभी बाकी models डाउनलोड होंगे। Pause के बाद Resume करें; वही storage रखें।",
+                "9. Advanced Model Manager में installed models चुनें और Apply दबाएं। DrumSep केवल drums पर और BS-RoFormer केवल other stem पर चलता है। Group और individual overlap से बचें।",
+                "10. फिर Step 4 दबाएं और processing पूरी होने दें।",
+                "Instrument Library: SF2 soundpacks import या download करने के लिए।",
+                "Internet केवल optional model/soundpack downloads के लिए है। Audio processing offline है।",
+                "इस development build में instrument replacement और final export अभी उपलब्ध नहीं हैं।"
+            ).joinToString("\n\n")
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Music Studio Pro — Step-by-step guide")
+            .setView(ScrollView(this).apply{addView(guide)})
+            .setPositiveButton("Close",null).show()
     }
     private fun showModelStorage(){
         if(separating || advancedBusy){status.text="Wait for current processing.";return}
