@@ -57,17 +57,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private val drumPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) lifecycleScope.launch {
+        if(uri!=null && !separating && !advancedBusy) lifecycleScope.launch {
+            advancedBusy=true
             status.text="Verifying DrumSep model..."
             val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importDrum(uri) } }
             status.text=result.fold({"DrumSep installed; experimental offline processing."},{it.message ?: "DrumSep installation failed"})
+            advancedBusy=false
         }
     }
     private val modelPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) lifecycleScope.launch {
+        if(uri!=null && !separating && !advancedBusy) lifecycleScope.launch {
+            advancedBusy=true
             status.text="Verifying optional AI model..."
             val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importModel(uri) } }
             status.text=result.fold({ "Six-stem model installed. Processing remains offline." },{ it.message ?: "Model installation failed" })
+            advancedBusy=false
         }
     }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -88,6 +92,9 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs=getSharedPreferences("advanced-models",MODE_PRIVATE)
+        useDrum=prefs.getBoolean("drums",false)
+        chosenRoformer.addAll(prefs.getStringSet("models",emptySet()).orEmpty())
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 64, 32, 32)
@@ -128,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(Button(this).apply {
             text="AI Model Manager"
             setOnClickListener {
+                if(separating || advancedBusy){status.text="Wait for current processing.";return@setOnClickListener}
                 val manager=ModelManager(this@MainActivity)
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Offline AI models")
@@ -183,7 +191,10 @@ class MainActivity : AppCompatActivity() {
                 layout.addView(this)
             }
         }
-        layout.addView(TextView(this).apply{text="Installed: "+installed.size+"/53. Missing models remain optional; direct-stem and drum-family models are preserved but not used on other."})
+        val allTargets=AdvancedStemPipeline.individualOther+AdvancedStemPipeline.groupOther+setOf("acoustic-guitar","back-vocal","bass","digital-piano","drums","electric-guitar","guitar","hh","kick","lead-vocal","piano","snare","toms","vocal")
+        val missing=allTargets-installed.map{it.target}.toSet()
+        layout.addView(TextView(this).apply{text="Not installed ("+missing.size+"): "+missing.sorted().joinToString(", ")})
+        layout.addView(TextView(this).apply{text="Installed targets: "+installed.map{it.target}.distinct().size+"/53. Missing models remain optional; direct-stem and drum-family models are preserved but not used on other."})
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Advanced offline models")
             .setView(ScrollView(this).apply{addView(layout)})
             .setNeutralButton("Import production model"){_,_->roformerPicker.launch(arrayOf("*/*"))}
@@ -198,6 +209,7 @@ class MainActivity : AppCompatActivity() {
                         }.onSuccess{
                             useDrum=drum.isChecked
                             chosenRoformer.clear();chosenRoformer.addAll(chosen.map{it.sha})
+                            getSharedPreferences("advanced-models",MODE_PRIVATE).edit().putBoolean("drums",useDrum).putStringSet("models",chosenRoformer.toSet()).apply()
                             status.text="Advanced selection saved: "+chosen.size+" other models."
                             dismiss()
                         }.onFailure{Toast.makeText(this@MainActivity,it.message ?: "Invalid selection",Toast.LENGTH_LONG).show()}
