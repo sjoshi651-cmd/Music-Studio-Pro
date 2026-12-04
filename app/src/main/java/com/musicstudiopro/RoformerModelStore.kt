@@ -66,6 +66,32 @@ class RoformerModelStore(private val context:Context) {
             return installed
         }finally{tmp.deleteRecursively()}
     }
+    /** Copy to the selected volume; retain the source until explicit deletion is authorized. */
+    @Synchronized fun copyToSelectedStorage(sha:String):RoformerEngine.Model {
+        val source=installed().firstOrNull { it.sha==sha } ?: error("Model unavailable")
+        ModelManager.verifyDigest(source.file,sha)
+        val root=destinationRoot()
+        check(root.isDirectory || root.mkdirs())
+        val dest=File(root,source.target+"-"+sha)
+        if(dest.exists()){
+            val existing=RoformerEngine.Model.read(File(dest,"model.onnx"),File(dest,"manifest.json"))
+            require(existing.sha==sha && !existing.diagnostic)
+            ModelManager.verifyDigest(existing.file,sha)
+            return existing
+        }
+        val manifest=File(source.file.parentFile,"manifest.json")
+        require(root.usableSpace>=source.file.length()+manifest.length())
+        val tmp=kotlin.io.path.createTempDirectory(root.toPath(),"install-").toFile()
+        try {
+            source.file.copyTo(File(tmp,"model.onnx"))
+            manifest.copyTo(File(tmp,"manifest.json"))
+            val copied=RoformerEngine.Model.read(File(tmp,"model.onnx"),File(tmp,"manifest.json"))
+            require(copied.sha==sha && !copied.diagnostic)
+            ModelManager.verifyDigest(copied.file,sha)
+            check(tmp.renameTo(dest))
+            return RoformerEngine.Model.read(File(dest,"model.onnx"),File(dest,"manifest.json"))
+        } finally { tmp.deleteRecursively() }
+    }
     fun installed():List<RoformerEngine.Model> = roots().flatMap { it.listFiles().orEmpty().toList() }.filter{it.isDirectory && !it.name.startsWith("install-")}.mapNotNull { dir ->
         runCatching { RoformerEngine.Model.read(File(dir,"model.onnx"),File(dir,"manifest.json")).also { require(!it.diagnostic);require(dir.name==it.target+"-"+it.sha) } }.getOrNull()
     }.distinctBy { it.sha }
