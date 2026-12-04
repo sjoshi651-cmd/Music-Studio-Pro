@@ -21,12 +21,23 @@ class ModelManager(private val context:Context) {
             require(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }==expected) { "Model checksum mismatch" }
         }
     }
-    private val directory=File(context.filesDir,"ai-models")
-    val drumInstalled:File get()=File(directory,"drumsep_v2.onnx")
+    private val internalDirectory=File(context.filesDir,"ai-models")
+    private fun sdDirectories()=context.getExternalFilesDirs(null).filterNotNull()
+        .filter { android.os.Environment.isExternalStorageRemovable(it) &&
+            android.os.Environment.getExternalStorageState(it)==android.os.Environment.MEDIA_MOUNTED }
+        .map { File(it,"ai-models") }
+    private fun destination():File = if(RoformerModelStore(context).preferSd())
+        sdDirectories().firstOrNull() ?: error("Selected SD card unavailable") else internalDirectory
+    private fun existing(name:String):File? = (listOf(internalDirectory)+sdDirectories())
+        .map { File(it,name) }.firstOrNull { it.isFile }
+    private fun locate(name:String):File = existing(name) ?: File(internalDirectory,name)
+    val drumInstalled:File get()=locate("drumsep_v2.onnx")
     @Synchronized fun importDrum(uri:Uri):File = context.contentResolver.openInputStream(uri)!!.use { installDrum(it) }
     @Synchronized fun installDrum(input:InputStream):File {
-        directory.mkdirs()
-        if(drumInstalled.isFile){verifyDigest(drumInstalled,DrumSepEngine.SHA);return drumInstalled}
+        existing("drumsep_v2.onnx")?.let { verifyDigest(it,DrumSepEngine.SHA);return it }
+        val directory=destination();check(directory.isDirectory || directory.mkdirs())
+        val target=File(directory,"drumsep_v2.onnx")
+        require(directory.usableSpace>=168050967L)
         val tmp=File.createTempFile("drumsep-", ".tmp",directory)
         try {
             tmp.outputStream().buffered().use { out ->
@@ -55,17 +66,19 @@ class ModelManager(private val context:Context) {
                     checkTensor(session.outputInfo.getValue("time_out"),longArrayOf(1,4,2,441000))
                 }
             }
-            check(tmp.renameTo(drumInstalled))
-            return drumInstalled
+            check(tmp.renameTo(target))
+            return target
         } finally {tmp.delete()}
     }
-    val installed:File get()=File(directory,"htdemucs_6s.onnx")
+    val installed:File get()=locate("htdemucs_6s.onnx")
     fun importModel(uri:Uri):File {
         return context.contentResolver.openInputStream(uri)!!.use { install(it) }
     }
     @Synchronized fun install(input:InputStream):File {
-        directory.mkdirs()
-        if(installed.isFile) { verifyDigest(installed,SHA); return installed }
+        existing("htdemucs_6s.onnx")?.let { verifyDigest(it,SHA);return it }
+        val directory=destination();check(directory.isDirectory || directory.mkdirs())
+        val target=File(directory,"htdemucs_6s.onnx")
+        require(directory.usableSpace>=300000000L)
         val tmp=File.createTempFile("six-stem-", ".tmp",directory)
         try {
             tmp.outputStream().buffered().use { out ->
@@ -97,8 +110,8 @@ class ModelManager(private val context:Context) {
                     require(o.shape.size==4 && o.shape.indices.all { index -> o.shape[index] == -1L || o.shape[index] == longArrayOf(1,6,2,343980)[index] }) { "Unsupported six-stem output shape: ${o.shape.contentToString()}" }
                 }
             }
-            check(tmp.renameTo(installed))
-            return installed
+            check(tmp.renameTo(target))
+            return target
         } finally { tmp.delete() }
     }
 }
