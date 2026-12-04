@@ -160,6 +160,10 @@ class MainActivity : AppCompatActivity() {
             }
         })
         root.addView(Button(this).apply{
+            text="Download AI models"
+            setOnClickListener{showDownloadCatalog()}
+        })
+        root.addView(Button(this).apply{
             text="Advanced Model Manager"
             setOnClickListener{showAdvancedModels()}
         })
@@ -173,6 +177,49 @@ class MainActivity : AppCompatActivity() {
             text = "Development build: instrument identification is experimental; stem separation is experimental; replacement is not yet enabled."
         })
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+    private fun showDownloadCatalog(){
+        if(separating || advancedBusy){status.text="Wait for current processing.";return}
+        val manager=ModelManager(this)
+        val entries=ModelDownloadCatalog.entries
+        val labels=entries.map{e->
+            val exists=if(e.id=="six")manager.installed.isFile else manager.drumInstalled.isFile
+            e.title+" — "+if(exists)"installed (verify)" else "download, up to "+(e.limit/1000000)+" MB"
+        }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Optional model downloads")
+            .setItems(labels){_,i->
+                val entry=entries[i]
+                androidx.appcompat.app.AlertDialog.Builder(this).setTitle(entry.title)
+                    .setMessage("Download model weights only over HTTPS. Audio stays on this device. Checksum and runtime compatibility are verified before installation.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Download / verify"){_,_->downloadModel(entry)}.show()
+            }.setNegativeButton("Close",null).show()
+    }
+    private fun downloadModel(entry:ModelDownloadCatalog.Entry){
+        if(separating || advancedBusy)return
+        advancedBusy=true
+        val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
+        val dialog=androidx.appcompat.app.AlertDialog.Builder(this).setTitle(entry.title)
+            .setMessage("Connecting...").setCancelable(false)
+            .setNegativeButton("Cancel",null).create()
+        dialog.show()
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
+            cancel.set(true);dialog.setMessage("Cancelling...");it.isEnabled=false
+        }
+        lifecycleScope.launch{
+            try{
+                val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                val result=withContext(Dispatchers.IO){runCatching{
+                    var last=0L
+                    ModelDownloadCatalog.install(this@MainActivity,entry,{cancel.get() || job?.isActive==false}){done,total->
+                        if(done-last>=1048576 || done==total){
+                            last=done
+                            runOnUiThread{if(dialog.isShowing && !cancel.get())dialog.setMessage(if(total>0) "Downloading: "+(done*100/total)+"%" else "Downloaded "+(done/1048576)+" MiB")}
+                        }
+                    }
+                }}
+                status.text=result.fold({entry.title+" installed and verified."},{it.message ?: "Download failed"})
+            }finally{advancedBusy=false;dialog.dismiss()}
+        }
     }
     private fun showAdvancedModels(){
         if(separating || advancedBusy){status.text="Wait for current processing.";return}
