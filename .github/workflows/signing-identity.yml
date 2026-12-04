@@ -1,0 +1,52 @@
+name: Prepare Android signing identity
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: pip install google-api-python-client google-auth
+      - name: Create or recover private signing key
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          MSP_KEYSTORE_PASSWORD: ${{ secrets.MSP_KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          test "${#MSP_KEYSTORE_PASSWORD}" -ge 20
+          umask 077
+          export KEY_PATH="$RUNNER_TEMP/musicstudio-signing.p12"
+          python - <<'PY'
+          import os,subprocess,hashlib
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          path=os.environ['KEY_PATH']
+          name='Music Studio Pro private signing identity.p12'
+          files=drive.files().list(q="name = '"+name+"' and 'root' in parents and trashed = false",fields='files(id,sha256Checksum),nextPageToken').execute()
+          assert not files.get('nextPageToken') and len(files['files'])<=1
+          if files['files']:
+              f=files['files'][0]
+              data=drive.files().get_media(fileId=f['id']).execute()
+              assert hashlib.sha256(data).hexdigest()==f['sha256Checksum']
+              with open(path,'wb') as out: out.write(data)
+          else:
+              subprocess.run(['keytool','-genkeypair','-storetype','PKCS12','-keystore',path,'-storepass:env','MSP_KEYSTORE_PASSWORD','-keypass:env','MSP_KEYSTORE_PASSWORD','-alias','musicstudio','-keyalg','RSA','-keysize','3072','-validity','10000','-dname','CN=Music Studio Pro'],check=True)
+              with open(path,'rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+              uploaded=drive.files().create(body={'name':name},media_body=MediaFileUpload(path,mimetype='application/octet-stream'),fields='id,sha256Checksum').execute()
+              assert uploaded['sha256Checksum']==digest
+          PY
+          keytool -list -v -keystore "$KEY_PATH" -storepass:env MSP_KEYSTORE_PASSWORD -alias musicstudio | grep -E 'SHA1:|SHA256:'
+          echo 'Android package: com.musicstudiopro'
+      - name: Remove runner key copy
+        if: always()
+        run: rm -f "$RUNNER_TEMP/musicstudio-signing.p12"
