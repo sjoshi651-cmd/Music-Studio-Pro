@@ -7,10 +7,24 @@ import java.io.File
 
 /** Private optional model storage. Expected digest must come from a trusted catalog. */
 class RoformerModelStore(private val context:Context) {
-    private val root=File(context.filesDir,"ai-models/roformer")
+    private val internalRoot=File(context.filesDir,"ai-models/roformer")
+    private fun sdRoots():List<File> = context.getExternalFilesDirs(null).filterNotNull()
+        .filter { android.os.Environment.isExternalStorageRemovable(it) &&
+            android.os.Environment.getExternalStorageState(it)==android.os.Environment.MEDIA_MOUNTED }
+        .map { File(it,"ai-models/roformer") }
+    fun sdAvailable():Boolean = sdRoots().isNotEmpty()
+    fun preferSd():Boolean = context.getSharedPreferences("model-storage",Context.MODE_PRIVATE).getBoolean("sd",false)
+    fun setPreferSd(value:Boolean) {
+        require(!value || sdAvailable()) {"No writable removable SD card"}
+        context.getSharedPreferences("model-storage",Context.MODE_PRIVATE).edit().putBoolean("sd",value).apply()
+    }
+    private fun destinationRoot():File = if(preferSd()) sdRoots().firstOrNull()
+        ?: error("Selected SD card is unavailable") else internalRoot
+    private fun roots():List<File> = listOf(internalRoot)+sdRoots()
     @Synchronized fun install(modelUri:Uri,manifestUri:Uri,expectedSha:String):RoformerEngine.Model {
         require(expectedSha.matches(Regex("[0-9a-f]{64}")))
-        root.mkdirs()
+        val root=destinationRoot()
+        check(root.isDirectory || root.mkdirs()) {"Cannot create model storage"}
         val tmp=kotlin.io.path.createTempDirectory(root.toPath(),"install-").toFile()
         try {
             val manifest=File(tmp,"manifest.json")
@@ -19,11 +33,15 @@ class RoformerModelStore(private val context:Context) {
                 context.contentResolver.openInputStream(uri)!!.use { input ->
                     file.outputStream().buffered().use { out ->
                         val b=ByteArray(65536);var total=0L
-                        while(true){val n=input.read(b);if(n<0)break;total+=n;require(total<=limit);out.write(b,0,n)}
+                        while(true){val n=input.read(b);if(n<0)break;total+=n;require(total<=limit);require(root.usableSpace>=n.toLong()) {"Insufficient model storage"};out.write(b,0,n)}
                     }
                 }
             }
             copy(manifestUri,manifest,65536)
+            installed().firstOrNull { it.sha==expectedSha }?.let { existing ->
+                ModelManager.verifyDigest(existing.file,expectedSha)
+                return existing
+            }
             copy(modelUri,model,800L*1024*1024)
             val m=RoformerEngine.Model.read(model,manifest)
             require(m.sha==expectedSha && !m.diagnostic)
@@ -48,7 +66,7 @@ class RoformerModelStore(private val context:Context) {
             return installed
         }finally{tmp.deleteRecursively()}
     }
-    fun installed():List<RoformerEngine.Model> = root.listFiles().orEmpty().filter{it.isDirectory && !it.name.startsWith("install-")}.mapNotNull { dir ->
+    fun installed():List<RoformerEngine.Model> = roots().flatMap { it.listFiles().orEmpty().toList() }.filter{it.isDirectory && !it.name.startsWith("install-")}.mapNotNull { dir ->
         runCatching { RoformerEngine.Model.read(File(dir,"model.onnx"),File(dir,"manifest.json")).also { require(!it.diagnostic);require(dir.name==it.target+"-"+it.sha) } }.getOrNull()
-    }
+    }.distinctBy { it.sha }
 }
