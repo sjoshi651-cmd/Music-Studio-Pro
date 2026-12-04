@@ -224,12 +224,12 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(TextView(this).apply { text = "Music Studio Pro"; textSize = 28f })
         root.addView(TextView(this).apply {
-            text = "Start here / यहाँ से शुरू करें\n1. Import audio — गाना चुनें।\n2. Inspect — BPM और key देखें।\n3. Identify — instruments पहचानें।\n4. Separate — अलग tracks बनाएं।"
+            text = "Start here\n1. Import audio — select a song.\n2. Inspect — check BPM and key.\n3. Identify — detect instruments.\n4. Separate — create individual tracks."
             textSize = 16f
             setPadding(0,16,0,16)
         })
         root.addView(Button(this).apply {
-            text = "Step-by-step help / उपयोग कैसे करें"
+            text = "Step-by-step help"
             setOnClickListener { showUsageGuide() }
         })
         root.addView(Button(this).apply {
@@ -315,21 +315,21 @@ class MainActivity : AppCompatActivity() {
             textSize=16f
             setPadding(24,16,24,24)
             text=listOf(
-                "पहली बार / First use",
-                "1. Import audio: फोन से गाना चुनें। Play / pause original से सुनें।",
-                "2. Inspect audio: BPM और key की जानकारी देखें।",
-                "3. Identify instruments: पहचान पूरी होने दें। दिखाई गई confidence scores अनुमान हैं।",
-                "4. Separate stems: अलग tracks बनाएं। चार stems वाला model पहले से उपलब्ध है। नीचे बने tracks को अलग सुन सकते हैं।",
+                "First use",
+                "1. Import audio: select a song from your phone. Use Play / pause original to listen.",
+                "2. Inspect audio: check BPM and key.",
+                "3. Identify instruments: wait for detection. Confidence scores are estimates.",
+                "4. Separate stems: create separate tracks using the bundled four-stem model. Listen to each track below.",
                 "Advanced separation (optional)",
-                "5. Download AI models खोलें। Model storage से Internal storage या SD card चुनें।",
-                "6. HTDemucs 6-stem डाउनलोड करें। Drums को अलग-अलग करने के लिए DrumSep भी डाउनलोड करें।",
-                "7. BS-RoFormer के लिए Download AI models > Google Drive > Authorize / refresh चुनें। अनुमति मिलने के बाद फिर Google Drive > Browse / download models खोलें।",
-                "8. जरूरी models चुनकर Download selected दबाएं। Download all missing से सभी बाकी models डाउनलोड होंगे। Pause के बाद Resume करें; वही storage रखें।",
-                "9. Advanced Model Manager में installed models चुनें और Apply दबाएं। DrumSep केवल drums पर और BS-RoFormer केवल other stem पर चलता है। Group और individual overlap से बचें।",
-                "10. फिर Step 4 दबाएं और processing पूरी होने दें।",
-                "Instrument Library: SF2 soundpacks import या download करने के लिए।",
-                "Internet केवल optional model/soundpack downloads के लिए है। Audio processing offline है।",
-                "इस development build में instrument replacement और final export अभी उपलब्ध नहीं हैं।"
+                "5. Open Download AI models. Use Model storage to choose internal storage or SD card.",
+                "6. Download HTDemucs 6-stem. Download DrumSep for individual drum separation.",
+                "7. For BS-RoFormer, open Download AI models > Google Drive > Authorize / refresh. After authorization, reopen Google Drive > Browse / download models.",
+                "8. Select models and tap Download selected, or Download all missing. To resume paused downloads, keep the same storage location.",
+                "9. Open Advanced Model Manager, select installed models and tap Apply. DrumSep processes drums only; BS-RoFormer processes the other stem only. Avoid overlapping group and individual models.",
+                "10. Run Step 4 again and wait for processing to finish.",
+                "Instrument Library: import or download SF2 soundpacks.",
+                "Internet is needed only for optional downloads. Audio processing stays offline.",
+                "Instrument replacement and final export are not yet available in this development build."
             ).joinToString("\n\n")
         }
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Music Studio Pro — Step-by-step guide")
