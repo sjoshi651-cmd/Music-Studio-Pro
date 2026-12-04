@@ -27,6 +27,48 @@ class MainActivity : AppCompatActivity() {
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
     private var advancedBusy=false
+    private var driveToken:String?=null
+    private val driveAuthorization=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
+        advancedBusy=false
+        if(result.resultCode!=android.app.Activity.RESULT_OK){status.text="Google Drive authorization cancelled";return@registerForActivityResult}
+        try{
+            val authorization=com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this)
+                .getAuthorizationResultFromIntent(result.data)
+            acceptDriveAuthorization(authorization)
+        }catch(e:Exception){status.text="Google Drive authorization failed: "+(e.message ?: "Unknown error")}
+    }
+    private fun acceptDriveAuthorization(result:com.google.android.gms.auth.api.identity.AuthorizationResult){
+        driveToken=result.accessToken
+        status.text=if(driveToken.isNullOrBlank()) "Google Drive did not grant access" else "Google Drive authorized for this session. Audio remains offline."
+    }
+    private fun authorizeDrive(){
+        if(separating || advancedBusy)return
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Connect private Google Drive")
+            .setMessage("Optional access for downloading AI models only. Google may ask you to select your account and approve access to files used by this app. No audio is uploaded. You can use all installed models without signing in.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Authorize"){_,_->
+                advancedBusy=true
+                val request=com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+                    .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope("https://www.googleapis.com/auth/drive.file")))
+                    .build()
+                com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(request)
+                    .addOnSuccessListener(this){result->
+                        try{
+                            if(result.hasResolution()){
+                                val pending=result.pendingIntent ?: error("Missing authorization resolution")
+                                driveAuthorization.launch(androidx.activity.result.IntentSenderRequest.Builder(pending.intentSender).build())
+                            }else{advancedBusy=false;acceptDriveAuthorization(result)}
+                        }catch(e:Exception){advancedBusy=false;status.text=e.message ?: "Authorization failed"}
+                    }.addOnFailureListener(this){e->advancedBusy=false;status.text="Google authorization failed: "+(e.message ?: "Unknown error")}
+            }.show()
+    }
+    private fun showDriveConnection(){
+        if(separating || advancedBusy)return
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Private Google Drive")
+            .setMessage(if(driveToken.isNullOrBlank()) "Not authorized. Connect only when downloading optional models." else "Session authorization available. Access may expire; authorize again if needed.")
+            .setPositiveButton("Authorize / refresh"){_,_->authorizeDrive()}
+            .setNeutralButton("Clear session"){_,_->driveToken=null;status.text="Local Drive session cleared; installed models remain available."}
+            .setNegativeButton("Close",null).show()
+    }
     private var pendingRoformer:Uri?=null
     private var pendingManifest:Uri?=null
     private var useDrum=false
@@ -229,7 +271,7 @@ class MainActivity : AppCompatActivity() {
                 androidx.appcompat.app.AlertDialog.Builder(this).setTitle(entry.title)
                     .setMessage("Download model weights only over HTTPS. Audio stays on this device. Checksum and runtime compatibility are verified before installation.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Download / verify"){_,_->downloadModel(entry)}.show()
-            }.setNeutralButton("Model storage"){_,_->showModelStorage()}.setNegativeButton("Close",null).show()
+            }.setNeutralButton("Model storage"){_,_->showModelStorage()}.setPositiveButton("Google Drive"){_,_->showDriveConnection()}.setNegativeButton("Close",null).show()
     }
     private fun downloadModel(entry:ModelDownloadCatalog.Entry){
         if(separating || advancedBusy)return
