@@ -1,0 +1,36 @@
+name: Google Drive Connection Test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify OAuth and Drive API without exposing credentials
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.parse, urllib.error
+          names = ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REFRESH_TOKEN']
+          if not all(os.environ.get(n) for n in names):
+              raise SystemExit('Required repository secret missing')
+          data = urllib.parse.urlencode(dict(client_id=os.environ[names[0]],client_secret=os.environ[names[1]],refresh_token=os.environ[names[2]],grant_type='refresh_token')).encode()
+          try:
+              with urllib.request.urlopen('https://oauth2.googleapis.com/token',data=data,timeout=30) as r:
+                  token = json.load(r)['access_token']
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f'OAuth token exchange failed: HTTP {e.code}')
+          print('OAuth token exchange successful')
+          req = urllib.request.Request('https://www.googleapis.com/drive/v3/files?pageSize=1&fields=nextPageToken',headers={'Authorization':'Bearer '+token})
+          try:
+              with urllib.request.urlopen(req,timeout=30) as r:
+                  json.load(r)
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f'Drive API request failed: HTTP {e.code}')
+          print('Drive API connection successful; no files changed')
+          PY
