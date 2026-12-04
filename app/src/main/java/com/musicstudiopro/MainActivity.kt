@@ -76,16 +76,94 @@ class MainActivity : AppCompatActivity() {
         runCatching { p.seekTo(position.coerceIn(0, p.duration).toLong(), MediaPlayer.SEEK_CLOSEST) }
             .onFailure { status.text = it.message ?: "Seek failed" }
     }
-    private fun addStemPreview(file: File) {
+    private var groupJob: kotlinx.coroutines.Job? = null
+    private var groupEpoch = 0
+    private var groupPanel: LinearLayout? = null
+    private var groupButton: Button? = null
+    private fun invalidateGroup() {
+        groupEpoch++
+        groupJob?.cancel()
+        groupJob = null
+        groupButton?.isEnabled = true
+        if (activeStem?.parentFile?.name == "stem-group-mixes") releasePlayback()
+        groupPanel?.removeAllViews()
+    }
+    private fun targetFor(label: String, names: Set<String>): String? {
+        val key = label.lowercase(java.util.Locale.ROOT).trim().replace(Regex("[ _]+"), "-")
+        val aliases = mapOf("drum" to "drums", "drum-kit" to "drums", "bass-guitar" to "bass",
+            "snare-drum" to "snare", "bass-drum" to "kick", "cymbal" to "cymbals", "synthesizer" to "synth")
+        return names.firstOrNull { it.replace('_','-') == (aliases[key] ?: key) }
+    }
+    private fun renderGroup(inputs: List<File>, cancelled: () -> Boolean): File {
+        val dir = File(cacheDir, "group-pcm-" + java.util.UUID.randomUUID())
+        check(dir.mkdirs())
+        try {
+            val frames = (inputs.first().length() - 44) / 4
+            require(frames > 0)
+            val tracks = inputs.mapIndexed { index, source ->
+                require(source.length() == 44 + frames * 4)
+                val pcm = File(dir, "$index.pcm")
+                java.io.RandomAccessFile(source, "r").use { input ->
+                    val header = ByteArray(44)
+                    input.readFully(header)
+                    val h = java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    require(String(header,0,4,Charsets.US_ASCII) == "RIFF" &&
+                        String(header,8,8,Charsets.US_ASCII) == "WAVEfmt " &&
+                        h.getInt(16) == 16 && h.getShort(20).toInt() == 1 &&
+                        h.getShort(22).toInt() == 2 && h.getInt(24) == 44100 &&
+                        h.getShort(34).toInt() == 16 && String(header,36,4,Charsets.US_ASCII) == "data")
+                    pcm.outputStream().buffered().use { out ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            if (cancelled()) throw java.util.concurrent.CancellationException()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer,0,n)
+                        }
+                    }
+                }
+                com.musicstudiopro.replacement.PcmMixRenderer.Track(pcm)
+            }
+            return com.musicstudiopro.replacement.FullTrackRenderer(File(cacheDir,"stem-group-mixes"))
+                .render(tracks,44100,frames,cancelled)
+        } finally { dir.deleteRecursively() }
+    }
+    private fun addGroupPreview(files: Map<String, File>) {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val button = Button(this).apply { text = "Play selected instruments" }
+        groupPanel = panel
+        groupButton = button
+        stems.addView(button)
+        stems.addView(panel)
+        button.setOnClickListener {
+            val inputs = selectedStems.mapNotNull { files[it] }
+            if (inputs.isEmpty()) { status.text = "Tick one or more stems first."; return@setOnClickListener }
+            invalidateGroup()
+            releasePlayback()
+            val epoch = groupEpoch
+            button.isEnabled = false
+            status.text = "Preparing synchronized preview..."
+            groupJob = lifecycleScope.launch {
+                val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                val result = withContext(Dispatchers.IO) { runCatching { renderGroup(inputs) { job?.isActive == false } } }
+                if (epoch == groupEpoch) {
+                    button.isEnabled = true
+                    result.onSuccess { addStemPreview(it, panel, true); status.text = "Selected instruments ready" }
+                        .onFailure { status.text = it.message ?: "Group preview failed" }
+                }
+            }
+        }
+    }
+    private fun addStemPreview(file: File, parent: LinearLayout = stems, startNow: Boolean = false) {
         val toggle = Button(this).apply { text = "Play" }
         val seek = SeekBar(this).apply { isEnabled = false; max = 0 }
         val time = TextView(this).apply { text = "00:00 / 00:00" }
         val back = Button(this).apply { text = "-10 sec"; isEnabled = false }
         val forward = Button(this).apply { text = "+10 sec"; isEnabled = false }
         val controls = StemControls(toggle, seek, time, back, forward)
-        stems.addView(time)
-        stems.addView(seek)
-        stems.addView(LinearLayout(this).apply {
+        parent.addView(time)
+        parent.addView(seek)
+        parent.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             for (button in listOf(back, toggle, forward))
                 addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -101,6 +179,7 @@ class MainActivity : AppCompatActivity() {
                     refreshStemControls()
                 }.onFailure { releasePlayback(); status.text = it.message ?: "Playback failed" }
             } else {
+                if (parent === stems) invalidateGroup()
                 releasePlayback()
                 playingStem = true
                 activeStem = file
@@ -145,6 +224,7 @@ class MainActivity : AppCompatActivity() {
                 if (activeStem == file) { draggingStem = false; seekStem(bar.progress) }
             }
         })
+        if (startNow) toggle.performClick()
     }
     private var selected: Uri? = null
     private lateinit var status: TextView
@@ -329,6 +409,7 @@ class MainActivity : AppCompatActivity() {
     }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            invalidateGroup()
             releasePlayback()
             selected = uri
             selectedStems.clear()
@@ -609,6 +690,7 @@ class MainActivity : AppCompatActivity() {
     private fun separateAudio() {
         val uri=selected ?: return
         if(separating || advancedBusy) return
+        val instrumentSelection = selectedInstruments.toSet()
         val requested=chosenRoformer.toSet()
         val drumsRequested=useDrum
         separating=true
@@ -636,14 +718,24 @@ class MainActivity : AppCompatActivity() {
             }
             if(selected==uri) {
                 result.onSuccess { output ->
+                    invalidateGroup()
                     if (playingStem) releasePlayback()
                     stems.removeAllViews()
                     selectedStems.clear()
-                    status.text=output.files.size.toString()+" stems ready. Select stems for future processing."
+                    val mapped = instrumentSelection.mapNotNull { targetFor(it, output.files.keys) }.toSet()
+                    val missing = instrumentSelection.filter { targetFor(it, output.files.keys) == null }
+                    selectedStems.addAll(mapped)
+                    status.text = output.files.size.toString() + " stems ready. " + mapped.size + " selected from identification." +
+                        (if (missing.isEmpty()) "" else "\nNo individual stem available: " + missing.joinToString())
+                    addGroupPreview(output.files)
                     for((name,file) in output.files) {
                         stems.addView(CheckBox(this@MainActivity).apply {
                             text=name
-                            setOnCheckedChangeListener { _,checked -> if(checked) selectedStems.add(name) else selectedStems.remove(name) }
+                            isChecked = name in selectedStems
+                            setOnCheckedChangeListener { _,checked ->
+                                invalidateGroup()
+                                if(checked) selectedStems.add(name) else selectedStems.remove(name)
+                            }
                         })
                         addStemPreview(file)
                     }
@@ -678,6 +770,7 @@ class MainActivity : AppCompatActivity() {
     private fun preview() {
         val uri = selected ?: return
         try {
+            invalidateGroup()
             if(playingStem) releasePlayback()
             val existing = player
             if (existing != null) {
@@ -737,6 +830,7 @@ class MainActivity : AppCompatActivity() {
         playbackHandler.post(playbackTick)
     }
     override fun onStop() {
+        if (groupJob?.isActive == true) invalidateGroup()
         autoStart = false
         playbackHandler.removeCallbacks(playbackTick)
         runCatching { if (playbackReady && player?.isPlaying == true) player?.pause() }
@@ -745,6 +839,7 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onDestroy() {
         playbackHandler.removeCallbacks(playbackTick)
+        invalidateGroup()
         releasePlayback()
         super.onDestroy()
     }
