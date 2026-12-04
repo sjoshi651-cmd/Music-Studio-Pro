@@ -36,7 +36,20 @@ externalNativeBuild {
     }
     sourceSets.getByName("main").jniLibs.srcDir("src/main/cpp/fluidsynth/dependencies")
 
+    val signingPath = System.getenv("MSP_KEYSTORE_PATH")
+    if (!signingPath.isNullOrBlank()) {
+        signingConfigs.create("personal") {
+            storeFile = file(signingPath)
+            storePassword = System.getenv("MSP_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("MSP_KEY_ALIAS") ?: "musicstudio"
+            keyPassword = System.getenv("MSP_KEY_PASSWORD")
+        }
+    }
     buildTypes {
+        if (!signingPath.isNullOrBlank()) {
+            getByName("debug").signingConfig = signingConfigs.getByName("personal")
+            getByName("release").signingConfig = signingConfigs.getByName("personal")
+        }
         release {
             isMinifyEnabled = false
         }
