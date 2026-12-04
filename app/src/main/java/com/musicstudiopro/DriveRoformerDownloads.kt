@@ -44,6 +44,9 @@ object DriveRoformerDownloads {
                 if(report)progress(file.length(),file.length())
                 return
             }
+            if(file.length()>limit || (expected!=null && file.length()>=expected)){
+                check(file.delete()){"Cannot reset invalid download"}
+            }
             val offset=file.length()
             require(offset<=limit)
             val c=URL("https://www.googleapis.com/drive/v3/files/"+id+"?alt=media").openConnection() as HttpsURLConnection
@@ -60,7 +63,11 @@ object DriveRoformerDownloads {
                     start=m.groupValues[1].toLong();total=m.groupValues[3].toLong()
                     require(start==offset && m.groupValues[2].toLong()==total-1)
                 }else if(code==200){start=0;total=c.contentLengthLong}
-                else if(code==401 || code==403)error("Google Drive authorization required or access denied")
+                else if(code==416 && offset>0){
+                    check(file.delete()){"Cannot reset invalid partial download"}
+                    error("Saved range expired; resume to restart this file")
+                }
+                else if(code==401 || code==403 || code==404)error("Google Drive access unavailable. Reauthorize the correct account; per-file permission may be required.")
                 else error("Drive HTTP "+code)
                 require(total in 1..limit && start<=total && (expected==null || total==expected))
                 require(dir.usableSpace>=total-start)
