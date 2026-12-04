@@ -62,6 +62,20 @@ class MainActivity : AppCompatActivity() {
                     }.addOnFailureListener(this){e->advancedBusy=false;status.text="Google authorization failed: "+(e.message ?: "Unknown error")}
             }.show()
     }
+    private fun driveQueue()=getSharedPreferences("drive-download-queue",MODE_PRIVATE)
+    private fun savedDriveEntries():List<DriveRoformerDownloads.Entry>{
+        val pending=driveQueue().getString("pending","").orEmpty().split(",").filter{it.isNotBlank()}
+        val entries=assets.open("private-model-catalog.json").bufferedReader().use{DriveRoformerDownloads.parseCatalog(it.readText())}.associateBy{it.sha}
+        return pending.mapNotNull{entries[it]}
+    }
+    private fun resumeDriveQueue(){
+        if(separating || advancedBusy)return
+        val entries=runCatching{savedDriveEntries()}.getOrElse{status.text="Private catalog unavailable";return}
+        if(entries.isEmpty()){showDriveModels();return}
+        val token=driveToken
+        if(token.isNullOrBlank()){authorizeDrive();return}
+        downloadDriveModels(entries,token)
+    }
     private fun showDriveModels(){
         if(separating || advancedBusy)return
         val token=driveToken
@@ -70,7 +84,8 @@ class MainActivity : AppCompatActivity() {
             assets.open("private-model-catalog.json").bufferedReader().use{DriveRoformerDownloads.parseCatalog(it.readText())}
         }.getOrElse{status.text="Private catalog unavailable: run catalog sync and rebuild APK";return}
         val installed=RoformerModelStore(this).installed().map{it.sha}.toSet()
-        val selected=BooleanArray(entries.size)
+        val pending=driveQueue().getString("pending","").orEmpty().split(",").toSet()
+        val selected=BooleanArray(entries.size){entries[it].sha in pending && entries[it].sha !in installed}
         val labels=entries.map{it.target+" — "+if(it.sha in installed) "installed" else (it.bytes/1048576).toString()+" MiB"}.toTypedArray()
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Private Drive models (53)")
             .setMultiChoiceItems(labels,selected){_,i,checked->selected[i]=checked}
@@ -80,6 +95,8 @@ class MainActivity : AppCompatActivity() {
     }
     private fun downloadDriveModels(entries:List<DriveRoformerDownloads.Entry>,token:String){
         if(separating || advancedBusy || entries.isEmpty())return
+        val queue=entries.distinctBy{it.sha}
+        check(driveQueue().edit().putString("pending",queue.joinToString(","){it.sha}).commit())
         advancedBusy=true
         val pause=java.util.concurrent.atomic.AtomicBoolean(false)
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(32,24,32,24)}
@@ -97,7 +114,7 @@ class MainActivity : AppCompatActivity() {
             try{
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val result=withContext(Dispatchers.IO){runCatching{
-                    for((index,entry) in entries.withIndex()){
+                    for((index,entry) in queue.withIndex()){
                         if(pause.get() || job?.isActive==false)throw ModelDownloadCatalog.Paused()
                         var last=-1
                         DriveRoformerDownloads.install(this@MainActivity,entry,token,{pause.get() || job?.isActive==false}){done,total->
@@ -110,6 +127,7 @@ class MainActivity : AppCompatActivity() {
                             }}
                         }
                         completed++
+                        check(driveQueue().edit().putString("pending",queue.drop(completed).joinToString(","){it.sha}).commit())
                     }
                 }}
                 status.text=result.fold({"Installed / verified "+completed+" models."},{ "Completed "+completed+"/"+entries.size+": "+(it.message ?: "Download interrupted")})
@@ -117,7 +135,7 @@ class MainActivity : AppCompatActivity() {
                     dialog.dismiss()
                     androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Downloads incomplete")
                         .setMessage(status.text.toString()+"\nResume on the same storage volume. Reauthorize if access expired.")
-                        .setPositiveButton("Resume"){_,_->downloadDriveModels(entries.drop(completed),token)}
+                        .setPositiveButton("Resume"){_,_->resumeDriveQueue()}
                         .setNeutralButton("Authorize"){_,_->authorizeDrive()}
                         .setNegativeButton("Later",null).show()
                 }
@@ -130,7 +148,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(if(driveToken.isNullOrBlank()) "Not authorized. Connect only when downloading optional models." else "Session authorization available. Access may expire; authorize again if needed.")
             .setPositiveButton("Browse / download models"){_,_->showDriveModels()}
             .setNeutralButton("Authorize / refresh"){_,_->authorizeDrive()}
-            .setNegativeButton("Close",null).show()
+            .setNegativeButton(if(driveQueue().getString("pending","").isNullOrBlank()) "Close" else "Resume saved queue"){_,_->if(!driveQueue().getString("pending","").isNullOrBlank())resumeDriveQueue()}.show()
     }
     private var pendingRoformer:Uri?=null
     private var pendingManifest:Uri?=null
