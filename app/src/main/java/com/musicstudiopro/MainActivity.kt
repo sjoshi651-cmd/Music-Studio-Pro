@@ -193,17 +193,23 @@ class MainActivity : AppCompatActivity() {
     private fun showModelCopy(){
         if(separating || advancedBusy)return
         val store=RoformerModelStore(this)
-        val models=store.installed().sortedBy{it.target}
-        if(models.isEmpty()){status.text="No installed BS-RoFormer models";return}
+        val manager=ModelManager(this)
+        val actions=mutableListOf<Pair<String,()->File>>()
+        for(model in store.installed().sortedBy{it.target}){
+            actions.add(model.target to {store.copyToSelectedStorage(model.sha).file})
+        }
+        if(manager.installed.isFile)actions.add("HTDemucs 6-stem" to {manager.copyToSelectedStorage(false)})
+        if(manager.drumInstalled.isFile)actions.add("DrumSep" to {manager.copyToSelectedStorage(true)})
+        if(actions.isEmpty()){status.text="No installed optional AI models";return}
         val destination=if(store.preferSd()) "SD card" else "internal storage"
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Copy to "+destination)
-            .setItems(models.map{it.target}.toTypedArray()){_,index->
+            .setItems(actions.map{it.first}.toTypedArray()){_,index->
                 if(separating || advancedBusy)return@setItems
                 advancedBusy=true
                 lifecycleScope.launch {
                     try{
-                        status.text="Copying "+models[index].target+"..."
-                        val result=withContext(Dispatchers.IO){runCatching{store.copyToSelectedStorage(models[index].sha)}}
+                        status.text="Copying "+actions[index].first+"..."
+                        val result=withContext(Dispatchers.IO){runCatching{actions[index].second()}}
                         status.text=result.fold({"Verified copy ready; original retained."},{it.message ?: "Copy failed"})
                     }finally{advancedBusy=false}
                 }
