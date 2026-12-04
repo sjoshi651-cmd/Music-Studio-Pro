@@ -316,7 +316,34 @@ jobs:
               print("Native APK packaging verified")
           PY
 
+      - name: Save signed APK to private Drive
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, hashlib
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          apk=pathlib.Path('app/build/outputs/apk/debug/app-debug.apk')
+          with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          name='Music-Studio-Pro-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
+          result=None
+          while result is None:
+              status,result=req.next_chunk(num_retries=5)
+              if status: print('APK upload:',int(status.progress()*100),'%',flush=True)
+          assert int(result['size'])==apk.stat().st_size and result['sha256Checksum']==digest
+          print('Private APK verified:',name,digest)
+          print('Private Drive link: https://drive.google.com/file/d/'+result['id']+'/view')
+          PY
+
       - name: Upload APK
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Music-Studio-Pro-APK
@@ -385,6 +412,7 @@ jobs:
 
       - name: Upload runtime test reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: FluidSynth-runtime-test-reports
