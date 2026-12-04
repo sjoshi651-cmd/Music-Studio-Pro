@@ -1,0 +1,86 @@
+name: Transfer BS-RoFormer models to private Drive
+on:
+  workflow_dispatch:
+    inputs:
+      production_run:
+        type: string
+        default: '47087195291'
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DRIVE_FOLDER: '1G-tVcKMAd9r8F2B9lUcO6vak5ldnc4Id'
+    steps:
+      - name: Check authorization
+        env:
+          DRIVE_OAUTH: ${{ secrets.DRIVE_OAUTH }}
+        run: |
+          test -n "$DRIVE_OAUTH" || { echo "::error::DRIVE_OAUTH repository secret is required"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bs-roformer-production-*
+          path: incoming
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.production_run }}
+      - run: pip install google-api-python-client google-auth
+      - name: Verify and transfer
+        env:
+          DRIVE_OAUTH: ${{ secrets.DRIVE_OAUTH }}
+        run: |
+          python - <<'PY'
+          import os,json,pathlib,hashlib
+          from google.oauth2.credentials import Credentials
+          from google.auth.transport.requests import Request
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          c=Credentials.from_authorized_user_info(json.loads(os.environ['DRIVE_OAUTH']))
+          c.refresh(Request())
+          api=build('drive','v3',credentials=c,cache_discovery=False)
+          folder=os.environ['DRIVE_FOLDER']
+          meta=api.files().get(fileId=folder,fields='id,mimeType,capabilities(canAddChildren)').execute()
+          assert meta['mimeType']=='application/vnd.google-apps.folder' and meta['capabilities']['canAddChildren']
+          def private(fid):
+              p=api.permissions().list(fileId=fid,fields='nextPageToken,permissions(type,role)').execute()
+              assert not p.get('nextPageToken') and all(x['type']=='user' and x['role']=='owner' for x in p['permissions']), 'Non-owner permission detected'
+          private(folder)
+          targets=set("accordion acoustic-guitar back-vocal banjo bass bassoon bells bowed_strings brass cello clarinet congas digital-piano dobro double-bass drums electric-guitar flute french-horn glockenspiel guitar harmonica harp harpsichord hh keys kick lead-vocal mandolin marimba oboe organ percussion piano saxophone sitar snare strings synth tambourine timpani toms triangle trombone trumpet tuba ukulele viola violin vocal wind-chimes wind woodwind".split())
+          entries=[]
+          def put(path,name,mime):
+              with path.open('rb') as f: md5=hashlib.file_digest(f,'md5').hexdigest()
+              q=f"'{folder}' in parents and trashed=false and name='{name}'"
+              found=api.files().list(q=q,fields='nextPageToken,files(id,name,md5Checksum,size,webViewLink)').execute()
+              assert not found.get('nextPageToken')
+              matches=found['files']
+              if matches:
+                  assert len(matches)==1 and matches[0].get('md5Checksum')==md5, 'Existing file differs; refusing overwrite'
+                  item=matches[0]
+              else:
+                  req=api.files().create(body={'name':name,'parents':[folder]},media_body=MediaFileUpload(str(path),mimetype=mime,resumable=True,chunksize=8*1024*1024),fields='id,md5Checksum,size,webViewLink')
+                  item=None
+                  while item is None: _,item=req.next_chunk(num_retries=5)
+              assert item.get('md5Checksum')==md5 and int(item['size'])==path.stat().st_size
+              private(item['id'])
+              return item['id']
+          for target in sorted(targets):
+              d=pathlib.Path('incoming')/('bs-roformer-production-'+target)
+              model=d/(target+'-production.onnx')
+              manifest=d/'model-manifest.json'
+              m=json.loads(manifest.read_text())
+              assert m['target']==target and m['diagnostic_only'] is False and m['source_revision']=='0677941f9cdfd891a6bc3336229244e197035327'
+              assert m['mask_error']<.001 and m['waveform_error']<.001 and model.stat().st_size==m['onnx_bytes']
+              with model.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==m['onnx_sha256']
+              mid=put(model,target+'-production.onnx','application/octet-stream')
+              jid=put(manifest,target+'-manifest.json','application/json')
+              entries.append(dict(target=target,sha256=m['onnx_sha256'],bytes=m['onnx_bytes'],model_drive_id=mid,manifest_drive_id=jid))
+              print('Verified private transfer:',target,flush=True)
+          assert len(entries)==53
+          catalog=pathlib.Path('roformer-drive-catalog.json')
+          catalog.write_text(json.dumps(dict(version=1,entries=entries),indent=2))
+          put(catalog,catalog.name,'application/json')
+          print('All 53 models and manifests transferred and verified.')
+          PY
