@@ -26,6 +26,36 @@ class MainActivity : AppCompatActivity() {
     private val selectedStems = linkedSetOf<String>()
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
+    private var advancedBusy=false
+    private var pendingRoformer:Uri?=null
+    private var pendingManifest:Uri?=null
+    private var useDrum=false
+    private val chosenRoformer=linkedSetOf<String>()
+    private val roformerPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){ uri ->
+        pendingRoformer=uri
+        if(uri!=null) manifestPicker.launch(arrayOf("*/*"))
+    }
+    private val manifestPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){ uri ->
+        pendingManifest=uri
+        val model=pendingRoformer
+        if(uri!=null && model!=null){
+            val digest=EditText(this).apply{hint="Trusted catalog SHA-256";setSingleLine(true)}
+            androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Verify production model")
+                .setMessage("Enter the independently trusted SHA-256, not a digest copied from an untrusted manifest.")
+                .setView(digest).setNegativeButton("Cancel",null)
+                .setPositiveButton("Install"){_,_->
+                    val sha=digest.text.toString().trim().lowercase()
+                    advancedBusy=true
+                    status.text="Verifying production model..."
+                    lifecycleScope.launch{
+                        try{
+                            val result=withContext(Dispatchers.IO){runCatching{RoformerModelStore(this@MainActivity).install(model,uri,sha)}}
+                            status.text=result.fold({"Installed "+it.target+"; select it in Advanced Model Manager."},{it.message ?: "Installation failed"})
+                        }finally{advancedBusy=false;pendingRoformer=null;pendingManifest=null}
+                    }
+                }.show()
+        }
+    }
     private val drumPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) lifecycleScope.launch {
             status.text="Verifying DrumSep model..."
@@ -121,6 +151,10 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Close",null).show()
             }
         })
+        root.addView(Button(this).apply{
+            text="Advanced Model Manager"
+            setOnClickListener{showAdvancedModels()}
+        })
         stems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(stems)
         root.addView(Button(this).apply {
@@ -132,9 +166,51 @@ class MainActivity : AppCompatActivity() {
         })
         setContentView(ScrollView(this).apply { addView(root) })
     }
+    private fun showAdvancedModels(){
+        if(separating || advancedBusy){status.text="Wait for current processing.";return}
+        val manager=ModelManager(this)
+        val installed=RoformerModelStore(this).installed().sortedBy{it.target}
+        val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,16,24,16)}
+        layout.addView(TextView(this).apply{text="Six-stem: "+if(manager.installed.isFile) "installed" else "required for refinement"})
+        val drum=CheckBox(this).apply{text="DrumSep — drums only";isEnabled=manager.drumInstalled.isFile;isChecked=useDrum && isEnabled}
+        layout.addView(drum)
+        layout.addView(TextView(this).apply{text="BS-RoFormer — other stem only. Select verified installed models. Group and individual overlaps are blocked. Runtime quality remains experimental."})
+        val boxes=installed.map{m->
+            CheckBox(this).apply{
+                text=m.target+" ("+(m.file.length()/1048576)+" MiB)"
+                isEnabled=m.target in AdvancedStemPipeline.individualOther || m.target in AdvancedStemPipeline.groupOther
+                isChecked=isEnabled && m.sha in chosenRoformer
+                layout.addView(this)
+            }
+        }
+        layout.addView(TextView(this).apply{text="Installed: "+installed.size+"/53. Missing models remain optional; direct-stem and drum-family models are preserved but not used on other."})
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Advanced offline models")
+            .setView(ScrollView(this).apply{addView(layout)})
+            .setNeutralButton("Import production model"){_,_->roformerPicker.launch(arrayOf("*/*"))}
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Apply",null).create().apply{
+                setOnShowListener{
+                    getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                        val chosen=installed.filterIndexed{i,_->boxes[i].isChecked}
+                        runCatching{
+                            require(manager.installed.isFile || (!drum.isChecked && chosen.isEmpty())){"Install six-stem model first"}
+                            AdvancedStemPipeline.validateTargets(chosen.map{it.target})
+                        }.onSuccess{
+                            useDrum=drum.isChecked
+                            chosenRoformer.clear();chosenRoformer.addAll(chosen.map{it.sha})
+                            status.text="Advanced selection saved: "+chosen.size+" other models."
+                            dismiss()
+                        }.onFailure{Toast.makeText(this@MainActivity,it.message ?: "Invalid selection",Toast.LENGTH_LONG).show()}
+                    }
+                }
+                show()
+            }
+    }
     private fun separateAudio() {
         val uri=selected ?: return
-        if(separating) return
+        if(separating || advancedBusy) return
+        val requested=chosenRoformer.toSet()
+        val drumsRequested=useDrum
         separating=true
         separate.isEnabled=false
         status.text="Separating audio offline..."
@@ -149,7 +225,13 @@ class MainActivity : AppCompatActivity() {
                         cancelled={job?.isActive==false},progress={done,total ->
                             runOnUiThread { if(selected==uri) status.text="Separating: "+(done*100/total)+"%" }
                         },optionalModel=model,sourceNames=if(model!=null) ModelManager.sources else StemSeparator.names)
-                    base
+                    if(drumsRequested || requested.isNotEmpty()){
+                        require(model!=null){"Six-stem model required"}
+                        val models=RoformerModelStore(this@MainActivity).installed().filter{it.sha in requested}
+                        require(models.size==requested.size){"Selected model missing"}
+                        val refined=AdvancedStemPipeline().refine(base.files,java.io.File(filesDir,"stems/refined-"+java.util.UUID.randomUUID()),if(drumsRequested) manager.drumInstalled else null,models,cancelled={job?.isActive==false},progress={name,done,total->runOnUiThread{if(selected==uri) status.text="Refining $name: $done/$total"}})
+                        StemSeparator.Output(base.frames,refined.active)
+                    }else base
                 }
             }
             if(selected==uri) {
