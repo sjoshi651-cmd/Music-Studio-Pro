@@ -9,8 +9,19 @@ import java.security.MessageDigest
 import org.json.JSONObject
 
 /** Catalog must be bundled or obtained from an independently trusted source. */
-class SoundPackManager(context: Context) {
-    private val directory = File(context.filesDir, "soundpacks").apply { mkdirs() }
+class SoundPackManager(private val context: Context) {
+    private val internal = File(context.filesDir, "soundpacks")
+    private fun sdDirectories() = context.getExternalFilesDirs(null).filterNotNull()
+        .filter { android.os.Environment.isExternalStorageRemovable(it) &&
+            android.os.Environment.getExternalStorageState(it)==android.os.Environment.MEDIA_MOUNTED }
+        .map { File(it,"soundpacks") }
+    private fun directories() = listOf(internal)+sdDirectories()
+    private fun destination():File {
+        val dir=if(com.musicstudiopro.RoformerModelStore(context).preferSd())
+            sdDirectories().firstOrNull() ?: error("Selected SD card unavailable") else internal
+        check(dir.isDirectory || dir.mkdirs())
+        return dir
+    }
     data class Pack(val id: String, val version: Int, val url: String,
                     val sha256: String, val bytes: Long, val license: String)
     fun parseCatalog(json: String): List<Pack> {
@@ -21,7 +32,7 @@ class SoundPackManager(context: Context) {
                 p.getString("sha256"), p.getLong("bytes"), p.getString("license"))
         }
     }
-    fun installed(): List<File> = directory.listFiles().orEmpty()
+    fun installed(): List<File> = directories().flatMap { it.listFiles().orEmpty().toList() }
         .filter { it.isFile && it.extension == "sf2" }.sortedBy { it.name }
 
     /** Blocking IO: invoke from a worker thread, after explicit user approval. */
@@ -48,8 +59,10 @@ class SoundPackManager(context: Context) {
         return save(input, "local-" + id, null, null)
     }
     private fun save(input: InputStream, name: String, expected: Long?, hash: String?): File {
+        val directory=destination()
         val target = File(directory, name + ".sf2")
-        check(!target.exists()) { "Sound pack already exists" }
+        check(directories().none { File(it,target.name).exists() }) { "Sound pack already exists" }
+        require(expected == null || directory.usableSpace >= expected) { "Insufficient storage" }
         val temp = File.createTempFile("pack-", ".part", directory)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -61,6 +74,7 @@ class SoundPackManager(context: Context) {
                     if (n < 0) break
                     total += n
                     require(total <= (expected ?: MAX_BYTES)) { "Sound pack too large" }
+                    require(directory.usableSpace >= n.toLong()) { "Insufficient storage" }
                     digest.update(buffer, 0, n)
                     out.write(buffer, 0, n)
                 }
