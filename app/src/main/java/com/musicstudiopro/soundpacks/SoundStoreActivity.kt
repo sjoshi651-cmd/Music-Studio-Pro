@@ -30,6 +30,21 @@ class SoundStoreActivity : AppCompatActivity() {
             text = "Import SF2 from device or Drive"
             setOnClickListener { if (!busy) picker.launch(arrayOf("*/*")) }
         })
+        root.addView(Button(this).apply {
+            text = "SoundFont storage location"
+            setOnClickListener {
+                if (!busy) {
+                    val store=com.musicstudiopro.RoformerModelStore(this@SoundStoreActivity)
+                    androidx.appcompat.app.AlertDialog.Builder(this@SoundStoreActivity)
+                        .setTitle("Download / import storage")
+                        .setSingleChoiceItems(arrayOf("Internal storage","SD card"+if(store.sdAvailable()) "" else " (unavailable)"),if(store.preferSd()) 1 else 0){dialog,index->
+                            runCatching { store.setPreferSd(index==1) }
+                                .onSuccess { status.text="Storage preference saved for optional AI models and SF2";dialog.dismiss();refresh() }
+                                .onFailure { status.text=it.message ?: "Storage unavailable" }
+                        }.setNegativeButton("Close",null).show()
+                }
+            }
+        })
         val id = field("Pack ID")
         val version = field("Version number")
         val url = field("Direct HTTPS download URL")
@@ -62,7 +77,7 @@ class SoundStoreActivity : AppCompatActivity() {
         root.addView(this)
     }
     private fun refresh() {
-        listing.text = "Installed sound packs:\n" + manager.installed().joinToString("\n") { it.name }
+        listing.text = "Installed sound packs:\n" + manager.installed().joinToString("\n") { it.name + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }
     }
     private fun work(action: () -> java.io.File) {
         if (busy) return
