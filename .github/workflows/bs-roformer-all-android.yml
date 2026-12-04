@@ -3,6 +3,11 @@ name: All 53 Android production parity
 on:
   workflow_dispatch:
     inputs:
+      test_scope:
+        description: Select remaining nine models or all 53
+        type: choice
+        options: [remaining, all]
+        default: remaining
       roformer_reference_run:
         description: Successful production workflow run containing PyTorch fixtures
         required: true
@@ -19,7 +24,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        target: [accordion, acoustic-guitar, back-vocal, banjo, bass, bassoon, bells, bowed_strings, brass, cello, clarinet, congas, digital-piano, dobro, double-bass, drums, electric-guitar, flute, french-horn, glockenspiel, guitar, harmonica, harp, harpsichord, hh, keys, kick, lead-vocal, mandolin, marimba, oboe, organ, percussion, piano, saxophone, sitar, snare, strings, synth, tambourine, timpani, toms, triangle, trombone, trumpet, tuba, ukulele, viola, violin, vocal, wind-chimes, wind, woodwind]
+        target: ${{ fromJSON(inputs.test_scope == 'remaining' && '["dobro","keys","mandolin","oboe","snare","tambourine","violin","vocal","wind-chimes"]' || '["accordion","acoustic-guitar","back-vocal","banjo","bass","bassoon","bells","bowed_strings","brass","cello","clarinet","congas","digital-piano","dobro","double-bass","drums","electric-guitar","flute","french-horn","glockenspiel","guitar","harmonica","harp","harpsichord","hh","keys","kick","lead-vocal","mandolin","marimba","oboe","organ","percussion","piano","saxophone","sitar","snare","strings","synth","tambourine","timpani","toms","triangle","trombone","trumpet","tuba","ukulele","viola","violin","vocal","wind-chimes","wind","woodwind"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
@@ -48,7 +53,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install gdown onnx onnxruntime
+          pip install gdown onnx onnxruntime google-api-python-client google-auth
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -306,7 +311,9 @@ jobs:
             test "$(grep -c 'relative L2=' parity-errors.txt)" -ge 3
 
       - name: Upload runtime test reports
+        id: reports_artifact
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: android-production-parity-${{ matrix.target }}
@@ -316,3 +323,34 @@ jobs:
             parity-errors.txt
           if-no-files-found: warn
 
+
+      - name: Save parity reports to private Drive on upload failure
+        if: always() && steps.reports_artifact.outcome == 'failure'
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, hashlib, zipfile
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          archive=pathlib.Path(os.environ['RUNNER_TEMP'])/'parity.zip'
+          files=[p for root in ['app/build/reports/androidTests','app/build/outputs/androidTest-results'] for p in pathlib.Path(root).rglob('*') if p.is_file()]
+          if pathlib.Path('parity-errors.txt').is_file(): files.append(pathlib.Path('parity-errors.txt'))
+          if not files: raise SystemExit('No parity reports generated')
+          with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+              for p in files: z.write(p,str(p))
+          with archive.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          name='android-production-parity-'+os.environ['TARGET']+'-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.zip'
+          req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(archive),mimetype='application/zip',resumable=True),fields='id,size,sha256Checksum')
+          result=None
+          while result is None: _,result=req.next_chunk(num_retries=5)
+          assert int(result['size'])==archive.stat().st_size and result['sha256Checksum']==digest
+          print('Private parity report verified:',name,digest)
+          print('Private reports link: https://drive.google.com/file/d/'+result['id']+'/view')
+          PY
