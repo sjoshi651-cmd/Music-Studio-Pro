@@ -178,6 +178,17 @@ class MainActivity : AppCompatActivity() {
         })
         setContentView(ScrollView(this).apply { addView(root) })
     }
+    private fun showModelStorage(){
+        if(separating || advancedBusy){status.text="Wait for current processing.";return}
+        val store=RoformerModelStore(this)
+        val labels=arrayOf("Internal storage","Removable SD card"+if(store.sdAvailable()) "" else " (unavailable)")
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("BS-RoFormer model storage")
+            .setSingleChoiceItems(labels,if(store.preferSd()) 1 else 0){dialog,index->
+                runCatching { store.setPreferSd(index==1) }
+                    .onSuccess { status.text="Storage selected. Existing models remain in their original locations.";dialog.dismiss() }
+                    .onFailure { status.text=it.message ?: "Storage unavailable" }
+            }.setNegativeButton("Close",null).show()
+    }
     private fun showDownloadCatalog(){
         if(separating || advancedBusy){status.text="Wait for current processing.";return}
         val manager=ModelManager(this)
@@ -192,7 +203,7 @@ class MainActivity : AppCompatActivity() {
                 androidx.appcompat.app.AlertDialog.Builder(this).setTitle(entry.title)
                     .setMessage("Download model weights only over HTTPS. Audio stays on this device. Checksum and runtime compatibility are verified before installation.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Download / verify"){_,_->downloadModel(entry)}.show()
-            }.setNegativeButton("Close",null).show()
+            }.setNeutralButton("Model storage"){_,_->showModelStorage()}.setNegativeButton("Close",null).show()
     }
     private fun downloadModel(entry:ModelDownloadCatalog.Entry){
         if(separating || advancedBusy)return
