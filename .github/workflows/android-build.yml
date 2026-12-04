@@ -342,15 +342,6 @@ jobs:
           print('Private Drive link: https://drive.google.com/file/d/'+result['id']+'/view')
           PY
 
-      - name: Upload APK
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: Music-Studio-Pro-APK
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Reclaim build intermediates before emulator
         run: |
           gradle --stop
@@ -410,15 +401,36 @@ jobs:
           disable-animations: true
           script: bash .github/scripts/android-runtime-diagnostics.sh
 
-      - name: Upload runtime test reports
+      - name: Save runtime test reports to private Drive
         if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: FluidSynth-runtime-test-reports
-          path: |
-            app/build/reports/androidTests/
-            app/build/outputs/androidTest-results/
-            runtime-diagnostics/
-          if-no-files-found: warn
-
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, hashlib, zipfile
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          roots=['app/build/reports/androidTests','app/build/outputs/androidTest-results','runtime-diagnostics']
+          files=[p for root in roots for p in pathlib.Path(root).rglob('*') if p.is_file()]
+          if not files:
+              print('No runtime reports generated')
+              raise SystemExit(0)
+          archive=pathlib.Path(os.environ['RUNNER_TEMP'])/'runtime-reports.zip'
+          with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+              for p in files: z.write(p,str(p))
+          with archive.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          name='Music-Studio-Pro-runtime-reports-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.zip'
+          req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(archive),mimetype='application/zip',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum')
+          result=None
+          while result is None:
+              status,result=req.next_chunk(num_retries=5)
+          assert int(result['size'])==archive.stat().st_size and result['sha256Checksum']==digest
+          print('Private runtime reports verified:',name,digest)
+          print('Private reports link: https://drive.google.com/file/d/'+result['id']+'/view')
+          archive.unlink()
+          PY
