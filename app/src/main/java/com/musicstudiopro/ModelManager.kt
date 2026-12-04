@@ -71,6 +71,25 @@ class ModelManager(private val context:Context) {
         } finally {tmp.delete()}
     }
     val installed:File get()=locate("htdemucs_6s.onnx")
+    @Synchronized fun copyToSelectedStorage(drum:Boolean):File {
+        val source=if(drum) drumInstalled else installed
+        val sha=if(drum) DrumSepEngine.SHA else SHA
+        require(source.isFile) {"Model unavailable"}
+        verifyDigest(source,sha)
+        val directory=destination()
+        check(directory.isDirectory || directory.mkdirs())
+        val target=File(directory,source.name)
+        if(target.exists()){verifyDigest(target,sha);return target}
+        require(directory.usableSpace>=source.length()) {"Insufficient storage"}
+        val tmp=File.createTempFile("model-copy-",".part",directory)
+        try {
+            source.inputStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
+            require(tmp.length()==source.length())
+            verifyDigest(tmp,sha)
+            check(!target.exists() && tmp.renameTo(target))
+            return target
+        } finally { tmp.delete() }
+    }
     fun importModel(uri:Uri):File {
         return context.contentResolver.openInputStream(uri)!!.use { install(it) }
     }
