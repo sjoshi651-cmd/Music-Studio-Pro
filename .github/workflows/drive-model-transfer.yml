@@ -1,0 +1,91 @@
+name: Private Drive Model Transfer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Install Drive client
+        run: pip install google-api-python-client google-auth requests
+      - name: Transfer verified model artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,json,hashlib,pathlib,tempfile,zipfile,requests
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          gh=requests.Session()
+          gh.headers.update({'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+          r=gh.get('https://api.github.com/repos/'+os.environ['REPO']+'/actions/runs/47087195291/artifacts',params={'per_page':100},timeout=60)
+          r.raise_for_status()
+          artifacts=[a for a in r.json()['artifacts'] if a['name'].startswith('bs-roformer-production-') and not a['expired']]
+          assert len(artifacts)==53 and len({a['name'] for a in artifacts})==53
+          def find(q):
+              return drive.files().list(q=q+' and trashed = false',fields='nextPageToken,files(id,name,size,sha256Checksum)',pageSize=100).execute(num_retries=3)['files']
+          folder_name='Music Studio Pro - BS-RoFormer Production 47087195291'
+          folders=find("name = '"+folder_name+"' and mimeType = 'application/vnd.google-apps.folder' and 'root' in parents")
+          assert len(folders)<=1
+          folder=folders[0]['id'] if folders else drive.files().create(body={'name':folder_name,'mimeType':'application/vnd.google-apps.folder'},fields='id').execute(num_retries=3)['id']
+          def upload(path,digest):
+              existing=find("'"+folder+"' in parents and name = '"+path.name+"'")
+              if existing:
+                  assert len(existing)==1 and existing[0].get('sha256Checksum')==digest and int(existing[0]['size'])==path.stat().st_size, 'Existing file mismatch; no overwrite'
+                  return existing[0]['id']
+              req=drive.files().create(body={'name':path.name,'parents':[folder]},media_body=MediaFileUpload(str(path),mimetype='application/octet-stream',resumable=True,chunksize=8*1024*1024),fields='id,size,sha256Checksum')
+              result=None
+              while result is None:
+                  _,result=req.next_chunk(num_retries=5)
+              assert result.get('sha256Checksum')==digest and int(result['size'])==path.stat().st_size
+              return result['id']
+          def sha(path):
+              with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          catalog=[]
+          for a in sorted(artifacts,key=lambda a:a['name']):
+              target=a['name'].removeprefix('bs-roformer-production-')
+              assert all(c.isalnum() or c in '-_' for c in target)
+              with tempfile.TemporaryDirectory() as tmp:
+                  p=pathlib.Path(tmp)
+                  archive=p/'artifact.zip'
+                  with gh.get(a['archive_download_url'],stream=True,timeout=(30,120)) as response:
+                      response.raise_for_status()
+                      with archive.open('wb') as f:
+                          for chunk in response.iter_content(1024*1024): f.write(chunk)
+                  assert a.get('digest')=='sha256:'+sha(archive)
+                  model=p/(target+'-production.onnx')
+                  manifest=p/(target+'-manifest.json')
+                  with zipfile.ZipFile(archive) as z:
+                      model.write_bytes(z.read(model.name))
+                      manifest.write_bytes(z.read('model-manifest.json'))
+                  m=json.loads(manifest.read_text())
+                  assert m['target']==target and m['diagnostic_only'] is False
+                  assert m['source_revision']=='0677941f9cdfd891a6bc3336229244e197035327'
+                  assert m['mask_error']<0.001 and m['waveform_error']<0.001
+                  assert m['onnx_bytes']==model.stat().st_size and m['onnx_sha256']==sha(model)
+                  mid=upload(model,m['onnx_sha256'])
+                  md=sha(manifest)
+                  jid=upload(manifest,md)
+                  catalog.append({'target':target,'model_file_id':mid,'manifest_file_id':jid,'manifest_sha256':md,'onnx_sha256':m['onnx_sha256'],'onnx_bytes':m['onnx_bytes']})
+                  print(f'Verified private transfer {len(catalog)}/53: {target}',flush=True)
+          out=pathlib.Path('private-model-catalog.json')
+          out.write_text(json.dumps({'source_run':47087195291,'folder_id':folder,'models':catalog},indent=2))
+          upload(out,sha(out))
+          print('All 53 models and manifests verified; private catalog saved',flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-drive-model-catalog
+          path: private-model-catalog.json
+          if-no-files-found: error
+          retention-days: 30
