@@ -234,27 +234,44 @@ class MainActivity : AppCompatActivity() {
     private fun downloadModel(entry:ModelDownloadCatalog.Entry){
         if(separating || advancedBusy)return
         advancedBusy=true
-        val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
+        val pause=java.util.concurrent.atomic.AtomicBoolean(false)
+        val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(32,24,32,24)}
+        val message=TextView(this).apply{text="Connecting / checking saved download..."}
+        val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;isIndeterminate=true}
+        layout.addView(message);layout.addView(bar)
         val dialog=androidx.appcompat.app.AlertDialog.Builder(this).setTitle(entry.title)
-            .setMessage("Connecting...").setCancelable(false)
-            .setNegativeButton("Cancel",null).create()
+            .setView(layout).setCancelable(false).setNegativeButton("Pause",null).create()
         dialog.show()
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
-            cancel.set(true);dialog.setMessage("Cancelling...");it.isEnabled=false
+            pause.set(true);message.text="Pausing...";it.isEnabled=false
         }
         lifecycleScope.launch{
             try{
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val result=withContext(Dispatchers.IO){runCatching{
-                    var last=0L
-                    ModelDownloadCatalog.install(this@MainActivity,entry,{cancel.get() || job?.isActive==false}){done,total->
-                        if(done-last>=1048576 || done==total){
-                            last=done
-                            runOnUiThread{if(dialog.isShowing && !cancel.get())dialog.setMessage(if(total>0) "Downloading: "+(done*100/total)+"%" else "Downloaded "+(done/1048576)+" MiB")}
+                    var last=-1
+                    ModelDownloadCatalog.install(this@MainActivity,entry,{pause.get() || job?.isActive==false}){done,total->
+                        val percent=(done*100/total).toInt()
+                        if(percent!=last){
+                            last=percent
+                            runOnUiThread{
+                                if(dialog.isShowing && !pause.get()){
+                                    bar.isIndeterminate=false;bar.progress=percent
+                                    message.text=if(percent==100) "100% downloaded — verifying / installing..." else
+                                        "Downloading: "+percent+"% ("+(done/1048576)+" / "+(total/1048576)+" MiB)"
+                                }
+                            }
                         }
                     }
                 }}
-                status.text=result.fold({entry.title+" installed and verified."},{it.message ?: "Download failed"})
+                status.text=result.fold({entry.title+" installed and verified."},{it.message ?: "Download failed; retry to resume"})
+                if(result.isFailure && !isFinishing){
+                    dialog.dismiss()
+                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Download incomplete").setMessage(status.text.toString()+"\nResume using the same storage location.")
+                        .setPositiveButton("Resume"){_,_->downloadModel(entry)}
+                        .setNegativeButton("Later",null).show()
+                }
             }finally{advancedBusy=false;dialog.dismiss()}
         }
     }
