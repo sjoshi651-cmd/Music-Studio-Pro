@@ -411,6 +411,9 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             invalidateGroup()
             releasePlayback()
+            importGeneration++
+            baseCache = null
+            refinedCache = null
             selected = uri
             selectedStems.clear()
             stems.removeAllViews()
@@ -687,12 +690,27 @@ class MainActivity : AppCompatActivity() {
                 show()
             }
     }
+    // Session-only cache: importing any audio invalidates it, even if the URI is unchanged.
+    private var importGeneration = 0L
+    private data class BaseCache(val generation: Long, val six: Boolean, val output: StemSeparator.Output)
+    private data class RefinedCache(val generation: Long, val six: Boolean, val drum: Boolean,
+        val models: Set<String>, val output: StemSeparator.Output)
+    private var baseCache: BaseCache? = null
+    private var refinedCache: RefinedCache? = null
+    private fun validCached(output: StemSeparator.Output): Boolean =
+        output.frames > 0 && output.files.isNotEmpty() &&
+            output.files.values.all { it.isFile && it.length() == 44 + output.frames * 4 }
     private fun separateAudio() {
         val uri=selected ?: return
         if(separating || advancedBusy) return
         val instrumentSelection = selectedInstruments.toSet()
-        val requested=chosenRoformer.toSet()
-        val drumsRequested=useDrum
+        val generation = importGeneration
+        val previousBase = baseCache
+        val previousRefined = refinedCache
+        val configured = chosenRoformer.toSet()
+        val configuredDrums = useDrum
+        var completedBase: BaseCache? = null
+        var completedRefined: RefinedCache? = null
         separating=true
         separate.isEnabled=false
         status.text="Separating audio offline..."
@@ -703,20 +721,47 @@ class MainActivity : AppCompatActivity() {
                     val manager=ModelManager(this@MainActivity)
                     val model=manager.installed.takeIf { it.isFile }
                     if(model!=null) ModelManager.verifyDigest(model,ModelManager.SHA)
-                    val base=StemSeparator(this@MainActivity).separate(uri,java.io.File(filesDir,"stems/"+java.util.UUID.randomUUID()),
-                        cancelled={job?.isActive==false},progress={done,total ->
-                            runOnUiThread { if(selected==uri) status.text="Separating: "+(done*100/total)+"%" }
-                        },optionalModel=model,sourceNames=if(model!=null) ModelManager.sources else StemSeparator.names)
-                    if(drumsRequested || requested.isNotEmpty()){
-                        require(model!=null){"Six-stem model required"}
-                        val models=RoformerModelStore(this@MainActivity).installed().filter{it.sha in requested}
-                        require(models.size==requested.size){"Selected model missing"}
-                        val refined=AdvancedStemPipeline().refine(base.files,java.io.File(filesDir,"stems/refined-"+java.util.UUID.randomUUID()),if(drumsRequested) manager.drumInstalled else null,models,cancelled={job?.isActive==false},progress={name,done,total->runOnUiThread{if(selected==uri) status.text="Refining $name: $done/$total"}})
-                        StemSeparator.Output(base.frames,refined.active)
-                    }else base
+                    val six = model != null
+                    val installed = RoformerModelStore(this@MainActivity).installed()
+                    val eligible = AdvancedStemPipeline.individualOther + AdvancedStemPipeline.groupOther
+                    val targets = instrumentSelection.mapNotNull { targetFor(it, eligible) }.toSet()
+                    val automatic = installed.filter { it.target in targets }.distinctBy { it.target }
+                    // Explicitly enabled models remain enabled; selected instruments add compatible installed targets.
+                    val models = installed.filter { it.sha in configured }.toMutableList()
+                    require(models.size == configured.size) { "Selected model missing" }
+                    for (candidate in automatic) {
+                        if (models.any { it.target == candidate.target }) continue
+                        if (runCatching { AdvancedStemPipeline.validateTargets(models.map { it.target } + candidate.target) }.isSuccess)
+                            models.add(candidate)
+                    }
+                    val drumTargets = setOf("kick","snare","cymbals","toms")
+                    val drumsRequested = configuredDrums || (manager.drumInstalled.isFile &&
+                        instrumentSelection.any { targetFor(it, drumTargets) != null })
+                    val requested = models.map { it.sha }.toSet()
+                    val base = previousBase?.takeIf { it.generation == generation && it.six == six && validCached(it.output) }?.output
+                        ?: StemSeparator(this@MainActivity).separate(uri, File(filesDir,"stems/"+java.util.UUID.randomUUID()),
+                            cancelled={job?.isActive==false},progress={done,total ->
+                                runOnUiThread { if(importGeneration==generation) status.text="Separating: "+(done*100/total)+"%" }
+                            },optionalModel=model,sourceNames=if(six) ModelManager.sources else StemSeparator.names)
+                    completedBase = BaseCache(generation,six,base)
+                    val output = if(drumsRequested || requested.isNotEmpty()){
+                        require(six){"Six-stem model required for advanced separation"}
+                        val cached = previousRefined?.takeIf { it.generation == generation && it.six == six &&
+                            it.drum == drumsRequested && it.models == requested && validCached(it.output) }
+                        cached?.output ?: run {
+                            val refined=AdvancedStemPipeline().refine(base.files,File(filesDir,"stems/refined-"+java.util.UUID.randomUUID()),
+                                if(drumsRequested) manager.drumInstalled else null,models,cancelled={job?.isActive==false},
+                                progress={name,done,total->runOnUiThread{if(importGeneration==generation) status.text="Refining $name: $done/$total"}})
+                            StemSeparator.Output(base.frames,refined.active)
+                        }
+                    } else base
+                    completedRefined = RefinedCache(generation,six,drumsRequested,requested,output)
+                    output
                 }
             }
-            if(selected==uri) {
+            if(importGeneration==generation) {
+                completedBase?.let { baseCache = it }
+                completedRefined?.let { refinedCache = it }
                 result.onSuccess { output ->
                     invalidateGroup()
                     if (playingStem) releasePlayback()
