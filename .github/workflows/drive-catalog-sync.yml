@@ -1,0 +1,48 @@
+name: Sync private Drive model catalog
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install google-api-python-client google-auth
+      - name: Read existing private catalog
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,json,pathlib,hashlib
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          def find(q):
+              return drive.files().list(q=q+' and trashed = false',fields='files(id,name,sha256Checksum),nextPageToken',pageSize=100).execute()['files']
+          folders=find("name = 'Music Studio Pro - BS-RoFormer Production 47087195291' and 'root' in parents and mimeType = 'application/vnd.google-apps.folder'")
+          assert len(folders)==1
+          folder=folders[0]['id']
+          files=find("'"+folder+"' in parents and name = 'private-model-catalog.json'")
+          assert len(files)==1
+          data=drive.files().get_media(fileId=files[0]['id']).execute()
+          assert hashlib.sha256(data).hexdigest()==files[0]['sha256Checksum']
+          catalog=json.loads(data)
+          assert catalog['source_run']==47087195291 and catalog['folder_id']==folder
+          assert len(catalog['models'])==len({m['target'] for m in catalog['models']})==53
+          path=pathlib.Path('app/src/main/assets/private-model-catalog.json')
+          path.parent.mkdir(parents=True,exist_ok=True)
+          path.write_bytes(data)
+          PY
+      - name: Commit catalog only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/private-model-catalog.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync verified private Drive model catalog"
+            git push
+          fi
