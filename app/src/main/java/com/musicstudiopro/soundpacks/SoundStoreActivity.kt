@@ -45,6 +45,20 @@ class SoundStoreActivity : AppCompatActivity() {
                 }
             }
         })
+        root.addView(Button(this).apply {
+            text = "Copy installed SoundFont to selected storage"
+            setOnClickListener {
+                if (!busy) {
+                    val packs=manager.installed()
+                    if(packs.isEmpty()) status.text="No installed SoundFonts"
+                    else androidx.appcompat.app.AlertDialog.Builder(this@SoundStoreActivity)
+                        .setTitle("Select SoundFont to copy (original retained)")
+                        .setItems(packs.map { it.name + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }.toTypedArray()){_,index->
+                            work { manager.copyToSelectedStorage(packs[index]) }
+                        }.setNegativeButton("Cancel",null).show()
+                }
+            }
+        })
         val id = field("Pack ID")
         val version = field("Version number")
         val url = field("Direct HTTPS download URL")
