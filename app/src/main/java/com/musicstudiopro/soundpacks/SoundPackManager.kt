@@ -58,6 +58,36 @@ class SoundPackManager(private val context: Context) {
         require(id.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
         return save(input, "local-" + id, null, null)
     }
+    @Synchronized fun copyToSelectedStorage(source:File):File {
+        require(installed().any { it.canonicalFile==source.canonicalFile })
+        require(source.length() in 12L..MAX_BYTES)
+        fun digest(file:File):String {
+            val md=MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer=ByteArray(65536)
+                while(true){val n=input.read(buffer);if(n<0)break;md.update(buffer,0,n)}
+            }
+            return md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
+        val hash=digest(source)
+        val directory=destination()
+        val target=File(directory,source.name)
+        if(target.exists()){
+            require(target.length()==source.length() && digest(target)==hash) {"Conflicting destination file"}
+            return target
+        }
+        require(directory.usableSpace>=source.length()) {"Insufficient storage"}
+        val temp=File.createTempFile("pack-copy-",".part",directory)
+        try {
+            source.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+            require(temp.length()==source.length() && digest(temp)==hash) {"Copy verification failed"}
+            val header=ByteArray(12)
+            java.io.DataInputStream(temp.inputStream()).use { it.readFully(header) }
+            require(String(header,0,4,Charsets.US_ASCII)=="RIFF" && String(header,8,4,Charsets.US_ASCII)=="sfbk")
+            check(!target.exists() && temp.renameTo(target))
+            return target
+        } finally { temp.delete() }
+    }
     private fun save(input: InputStream, name: String, expected: Long?, hash: String?): File {
         val directory=destination()
         val target = File(directory, name + ".sf2")
