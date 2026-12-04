@@ -1,0 +1,145 @@
+package com.musicstudiopro
+
+import android.content.Context
+import android.net.Uri
+import ai.onnxruntime.*
+import java.io.File
+import java.nio.FloatBuffer
+import kotlin.math.*
+
+/** Streaming transcription. Model frame probabilities are estimates, not ground truth. */
+class BasicPitchEngine(private val context: Context) {
+    data class Note(val start: Double, val end: Double, val pitch: Int, val velocity: Int, val bends: List<Int>)
+    companion object {
+        const val RATE = 22050
+        const val WINDOW = 43844
+        const val HOP = 256
+        const val ROWS = 172
+        const val OVERLAP = 30
+        const val STRIDE = WINDOW - OVERLAP * HOP
+    }
+    fun transcribe(uri: Uri, cancelled: () -> Boolean = { false },
+                   progress: (Long) -> Unit = {}): List<Note> {
+        val env = OrtEnvironment.getEnvironment()
+        val model = File(context.cacheDir, "basic-pitch-nmp.onnx")
+        if (!model.isFile) {
+            val tmp = File.createTempFile("pitch-", ".part", context.cacheDir)
+            try {
+                context.assets.open("models/nmp.onnx").use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                check(tmp.renameTo(model))
+            } finally { tmp.delete() }
+        }
+        val decoder = NoteDecoder()
+        val window = FloatArray(WINDOW)
+        var used = OVERLAP * HOP / 2
+        var samples = 0L
+        var frame = 0L
+        var phase = 0L
+        var sum = 0.0
+        var count = 0
+        var sourceRate = 0
+        OrtSession.SessionOptions().use { options ->
+            options.setIntraOpNumThreads(2)
+            env.createSession(model.absolutePath, options).use { session ->
+                val input = session.inputNames.single()
+                fun infer(final: Boolean) {
+                    if (cancelled()) throw java.util.concurrent.CancellationException()
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(window), longArrayOf(1,WINDOW.toLong(),1)).use { tensor ->
+                        session.run(mapOf(input to tensor)).use { result ->
+                            fun rows(name: String, width: Int): Array<FloatArray> {
+                                val value = result.get(name).get().value as Array<*>
+                                val batch = value.single() as Array<*>
+                                require(batch.size == ROWS)
+                                return Array(ROWS) { i -> (batch[i] as FloatArray).also { require(it.size == width && it.all { v -> v.isFinite() }) } }
+                            }
+                            val contour = rows("StatefulPartitionedCall:0",264)
+                            val notes = rows("StatefulPartitionedCall:1",88)
+                            val onsets = rows("StatefulPartitionedCall:2",88)
+                            for (i in OVERLAP/2 until ROWS-OVERLAP/2) {
+                                if (final && frame * HOP >= samples) break
+                                decoder.accept(frame++, notes[i], onsets[i], contour[i])
+                            }
+                        }
+                    }
+                    progress(samples)
+                }
+                fun append(v: Float) {
+                    window[used++] = v
+                    samples++
+                    if (used == WINDOW) {
+                        infer(false)
+                        window.copyInto(window,0,STRIDE,WINDOW)
+                        used = WINDOW - STRIDE
+                    }
+                }
+                AudioDecoder.decode(context,uri,cancelled) { pcm, rate, channels ->
+                    require(rate >= RATE) { "Basic Pitch currently requires input at least 22050 Hz" }
+                    if (sourceRate == 0) sourceRate = rate
+                    require(sourceRate == rate)
+                    for (i in pcm.indices step channels) {
+                        var mono = 0.0
+                        for (c in 0 until channels) mono += pcm[i+c]
+                        sum += mono/channels
+                        count++
+                        phase += RATE
+                        if (phase >= rate) {
+                            phase -= rate
+                            append((sum/count).toFloat())
+                            sum = 0.0
+                            count = 0
+                        }
+                    }
+                }
+                if (count > 0) append((sum/count).toFloat())
+                while (frame * HOP < samples) {
+                    window.fill(0f,used)
+                    infer(true)
+                    window.copyInto(window,0,STRIDE,WINDOW)
+                    used = WINDOW - STRIDE
+                }
+            }
+        }
+        return decoder.finish(samples.toDouble()/RATE)
+    }
+
+    /** Independent per-pitch state permits overlapping notes and repeated onsets. */
+    class NoteDecoder {
+        private data class Active(val start: Long, var peak: Float, val bends: MutableList<Int>, var quiet: Int = 0)
+        private val active = arrayOfNulls<Active>(88)
+        private val notes = mutableListOf<Note>()
+        private var lastFrame = 0L
+        private fun close(p: Int, end: Long) {
+            val a = active[p] ?: return
+            active[p] = null
+            if (end-a.start < 5) return
+            notes.add(Note(a.start*HOP.toDouble()/RATE,end*HOP.toDouble()/RATE,p+21,
+                (a.peak*127).roundToInt().coerceIn(1,127),a.bends.take((end-a.start).toInt())))
+        }
+        fun accept(frame: Long, note: FloatArray, onset: FloatArray, contour: FloatArray) {
+            require(note.size==88 && onset.size==88 && contour.size==264)
+            lastFrame = frame
+            for (p in 0 until 88) {
+                var a = active[p]
+                if (a != null && onset[p]>=0.5f && frame-a.start>=5 && a.quiet>0) {
+                    close(p,frame-a.quiet); a=null
+                }
+                if (a==null && (onset[p]>=0.5f || note[p]>=0.5f)) {
+                    a=Active(frame,note[p],mutableListOf()); active[p]=a
+                }
+                if (a!=null) {
+                    a.peak=max(a.peak,note[p])
+                    a.quiet=if(note[p]<0.3f) a.quiet+1 else 0
+                    val center=p*3
+                    val best=(max(0,center-3)..min(263,center+3)).maxByOrNull { contour[it] } ?: center
+                    a.bends.add(if(contour[best]>=0.3f) (best-center)*100/3 else 0)
+                    if(a.quiet>=4) close(p,frame-a.quiet+1)
+                }
+            }
+        }
+        fun finish(duration: Double): List<Note> {
+            for(p in 0 until 88) close(p,lastFrame+1)
+            return notes.mapNotNull { n -> if(n.start>=duration) null else n.copy(end=min(n.end,duration)) }
+                .sortedWith(compareBy<Note>{it.start}.thenBy{it.pitch})
+        }
+    }
+}
