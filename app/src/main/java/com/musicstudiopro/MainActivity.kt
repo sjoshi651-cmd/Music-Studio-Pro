@@ -16,6 +16,136 @@ import kotlinx.coroutines.withContext
 class MainActivity : AppCompatActivity() {
     private var player: MediaPlayer? = null
     private var playingStem = false
+    private var activeStem: File? = null
+    private var playbackReady = false
+    private var autoStart = true
+    private var draggingStem = false
+    private var stemControls: StemControls? = null
+    private val playbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private data class StemControls(val toggle: Button, val seek: SeekBar, val time: TextView,
+        val back: Button, val forward: Button)
+    private val playbackTick = object : Runnable {
+        override fun run() {
+            refreshStemControls()
+            playbackHandler.postDelayed(this, 250)
+        }
+    }
+    private fun clock(ms: Int): String {
+        val seconds = ms.coerceAtLeast(0) / 1000
+        return java.lang.String.format(java.util.Locale.US, "%02d:%02d", seconds / 60, seconds % 60)
+    }
+    private fun refreshStemControls() {
+        val controls = stemControls ?: return
+        val p = player ?: return
+        if (!playingStem || !playbackReady) return
+        runCatching {
+            val duration = p.duration.coerceAtLeast(0)
+            val position = p.currentPosition.coerceIn(0, duration)
+            controls.seek.max = duration
+            if (!draggingStem) {
+                controls.seek.progress = position
+                controls.time.text = clock(position) + " / " + clock(duration)
+            }
+            controls.toggle.text = if (p.isPlaying) "Pause" else "Play"
+        }
+    }
+    private fun releasePlayback() {
+        val previous = player
+        player = null
+        runCatching { previous?.release() }
+        stemControls?.let {
+            it.toggle.text = "Play"
+            it.toggle.isEnabled = true
+            it.seek.isEnabled = false
+            it.seek.progress = 0
+            it.time.text = "00:00 / 00:00"
+            it.back.isEnabled = false
+            it.forward.isEnabled = false
+        }
+        stemControls = null
+        activeStem = null
+        playingStem = false
+        playbackReady = false
+        draggingStem = false
+        autoStart = true
+        if (::play.isInitialized) play.isEnabled = selected != null
+    }
+    private fun seekStem(position: Int) {
+        val p = player ?: return
+        if (!playingStem || !playbackReady) return
+        runCatching { p.seekTo(position.coerceIn(0, p.duration).toLong(), MediaPlayer.SEEK_CLOSEST) }
+            .onFailure { status.text = it.message ?: "Seek failed" }
+    }
+    private fun addStemPreview(file: File) {
+        val toggle = Button(this).apply { text = "Play" }
+        val seek = SeekBar(this).apply { isEnabled = false; max = 0 }
+        val time = TextView(this).apply { text = "00:00 / 00:00" }
+        val back = Button(this).apply { text = "-10 sec"; isEnabled = false }
+        val forward = Button(this).apply { text = "+10 sec"; isEnabled = false }
+        val controls = StemControls(toggle, seek, time, back, forward)
+        stems.addView(time)
+        stems.addView(seek)
+        stems.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for (button in listOf(back, toggle, forward))
+                addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        toggle.setOnClickListener {
+            if (activeStem == file && player != null) {
+                if (playbackReady) runCatching {
+                    val p = player ?: return@runCatching
+                    if (p.isPlaying) p.pause() else {
+                        if (p.currentPosition >= p.duration) p.seekTo(0)
+                        p.start()
+                    }
+                    refreshStemControls()
+                }.onFailure { releasePlayback(); status.text = it.message ?: "Playback failed" }
+            } else {
+                releasePlayback()
+                playingStem = true
+                activeStem = file
+                stemControls = controls
+                toggle.text = "Loading..."
+                toggle.isEnabled = false
+                runCatching {
+                    val next = MediaPlayer()
+                    player = next
+                    next.setDataSource(file.absolutePath)
+                    next.setOnPreparedListener {
+                        if (player === it) {
+                            playbackReady = true
+                            toggle.isEnabled = true
+                            seek.isEnabled = true
+                            back.isEnabled = true
+                            forward.isEnabled = true
+                            if (autoStart) it.start()
+                            refreshStemControls()
+                        }
+                    }
+                    next.setOnCompletionListener { if (player === it) refreshStemControls() }
+                    next.setOnErrorListener { p, _, _ ->
+                        if (player === p) { releasePlayback(); status.text = "Stem preview failed" }
+                        true
+                    }
+                    next.prepareAsync()
+                }.onFailure { releasePlayback(); status.text = it.message ?: "Stem preview failed" }
+            }
+        }
+        back.setOnClickListener { if (activeStem == file && playbackReady) player?.let { seekStem(it.currentPosition - 10000) } }
+        forward.setOnClickListener { if (activeStem == file && playbackReady) player?.let { seekStem(it.currentPosition + 10000) } }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(bar: SeekBar) { if (activeStem == file) draggingStem = true }
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (fromUser && activeStem == file) {
+                    time.text = clock(progress) + " / " + clock(bar.max)
+                    if (!draggingStem) seekStem(progress)
+                }
+            }
+            override fun onStopTrackingTouch(bar: SeekBar) {
+                if (activeStem == file) { draggingStem = false; seekStem(bar.progress) }
+            }
+        })
+    }
     private var selected: Uri? = null
     private lateinit var status: TextView
     private lateinit var play: Button
@@ -199,8 +329,7 @@ class MainActivity : AppCompatActivity() {
     }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            player?.release()
-            player = null
+            releasePlayback()
             selected = uri
             selectedStems.clear()
             stems.removeAllViews()
@@ -507,6 +636,7 @@ class MainActivity : AppCompatActivity() {
             }
             if(selected==uri) {
                 result.onSuccess { output ->
+                    if (playingStem) releasePlayback()
                     stems.removeAllViews()
                     selectedStems.clear()
                     status.text=output.files.size.toString()+" stems ready. Select stems for future processing."
@@ -515,20 +645,7 @@ class MainActivity : AppCompatActivity() {
                             text=name
                             setOnCheckedChangeListener { _,checked -> if(checked) selectedStems.add(name) else selectedStems.remove(name) }
                         })
-                        stems.addView(Button(this@MainActivity).apply {
-                            text="Preview "+name
-                            setOnClickListener {
-                                runCatching {
-                                    player?.release(); player=null
-                                    val next=MediaPlayer()
-                                    player=next
-                                    playingStem=true
-                                    next.setDataSource(file.absolutePath)
-                                    next.setOnPreparedListener { if(player===it) it.start() }
-                                    next.prepareAsync()
-                                }.onFailure { status.text=it.message ?: "Stem preview failed" }
-                            }
-                        })
+                        addStemPreview(file)
                     }
                 }.onFailure { status.text=it.message ?: "Separation failed" }
             }
@@ -561,7 +678,7 @@ class MainActivity : AppCompatActivity() {
     private fun preview() {
         val uri = selected ?: return
         try {
-            if(playingStem) { player?.release(); player=null; playingStem=false }
+            if(playingStem) releasePlayback()
             val existing = player
             if (existing != null) {
                 if (existing.isPlaying) existing.pause() else existing.start()
@@ -571,7 +688,7 @@ class MainActivity : AppCompatActivity() {
             player = next
             next.setDataSource(this, uri)
             play.isEnabled = false
-            next.setOnPreparedListener { if (player === it) { play.isEnabled = true; it.start() } }
+            next.setOnPreparedListener { if (player === it) { playbackReady = true; play.isEnabled = true; if (autoStart) it.start() } }
             next.setOnErrorListener { _, _, _ ->
                 player?.release()
                 player = null
@@ -614,13 +731,21 @@ class MainActivity : AppCompatActivity() {
             inspect.isEnabled = selected != null
         }
     }
+    override fun onStart() {
+        super.onStart()
+        playbackHandler.removeCallbacks(playbackTick)
+        playbackHandler.post(playbackTick)
+    }
     override fun onStop() {
-        runCatching { if (player?.isPlaying == true) player?.pause() }
+        autoStart = false
+        playbackHandler.removeCallbacks(playbackTick)
+        runCatching { if (playbackReady && player?.isPlaying == true) player?.pause() }
+        refreshStemControls()
         super.onStop()
     }
     override fun onDestroy() {
-        player?.release()
-        player = null
+        playbackHandler.removeCallbacks(playbackTick)
+        releasePlayback()
         super.onDestroy()
     }
 }
