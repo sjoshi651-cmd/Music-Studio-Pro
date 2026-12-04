@@ -187,7 +187,27 @@ class MainActivity : AppCompatActivity() {
                 runCatching { store.setPreferSd(index==1) }
                     .onSuccess { status.text="Storage selected. Existing models remain in their original locations.";dialog.dismiss() }
                     .onFailure { status.text=it.message ?: "Storage unavailable" }
-            }.setNegativeButton("Close",null).show()
+            }.setNeutralButton("Copy installed model"){_,_->showModelCopy()}
+            .setNegativeButton("Close",null).show()
+    }
+    private fun showModelCopy(){
+        if(separating || advancedBusy)return
+        val store=RoformerModelStore(this)
+        val models=store.installed().sortedBy{it.target}
+        if(models.isEmpty()){status.text="No installed BS-RoFormer models";return}
+        val destination=if(store.preferSd()) "SD card" else "internal storage"
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Copy to "+destination)
+            .setItems(models.map{it.target}.toTypedArray()){_,index->
+                if(separating || advancedBusy)return@setItems
+                advancedBusy=true
+                lifecycleScope.launch {
+                    try{
+                        status.text="Copying "+models[index].target+"..."
+                        val result=withContext(Dispatchers.IO){runCatching{store.copyToSelectedStorage(models[index].sha)}}
+                        status.text=result.fold({"Verified copy ready; original retained."},{it.message ?: "Copy failed"})
+                    }finally{advancedBusy=false}
+                }
+            }.setNegativeButton("Cancel",null).show()
     }
     private fun showDownloadCatalog(){
         if(separating || advancedBusy){status.text="Wait for current processing.";return}
