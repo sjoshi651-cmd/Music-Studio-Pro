@@ -13,11 +13,32 @@ object ReplacementPresetCatalog {
         val bpmHint get() = IndianSoundCatalog.bpmHint(preset.name)
     }
     data class Result(val entries: List<Entry>, val rejected: List<String>)
+    private fun reserved(file: File): Boolean = file.name.matches(Regex("(?i)(?:local-)?SSCANINDIA(?:-[0-9]+)?\\.sf2"))
+    private fun fingerprint(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
     fun discover(files: List<File>): Result {
         val entries = mutableListOf<Entry>()
         val rejected = mutableListOf<String>()
+        // Identify byte-identical copies even when their filenames differ.
+        val reservedFiles = files.filter { reserved(it) }
+        val reservedSizes = reservedFiles.map { it.length() }.toSet()
+        val reservedHashes = reservedFiles.mapNotNull { runCatching { fingerprint(it) }.getOrNull() }.toSet()
         for (file in files.distinctBy { it.absolutePath }) {
-            if (file.name.matches(Regex("(?i)(?:local-)?SSCANINDIA(?:-[0-9]+)?\\.sf2"))) continue
+            if (reserved(file)) continue
+            if (file.length() in reservedSizes) {
+                val hash = runCatching { fingerprint(file) }.getOrNull()
+                if (hash == null || hash in reservedHashes || reservedHashes.isEmpty()) continue
+            }
             try {
                 val presets = SoundFontPresets.read(file)
                 require(presets.isNotEmpty())
