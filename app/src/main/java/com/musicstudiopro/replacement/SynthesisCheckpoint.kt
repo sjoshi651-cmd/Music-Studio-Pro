@@ -24,7 +24,9 @@ class SynthesisCheckpoint(private val directory: File) {
             return md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         }
         fun key(): String {
-            val identity = "pcm-v1:44100:2:16:$frames:${choice.preset.bank}:${choice.preset.program}:${digest(midi)}:${digest(choice.soundFont)}"
+            val soundFontDigest = digest(choice.soundFont)
+            ReplacementSoundFontPolicy.requireAllowed(choice.soundFont, cancelled, soundFontDigest)
+            val identity = "pcm-v1:44100:2:16:$frames:${choice.preset.bank}:${choice.preset.program}:${digest(midi)}:${soundFontDigest}"
             return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it.toInt() and 255) }
         }
