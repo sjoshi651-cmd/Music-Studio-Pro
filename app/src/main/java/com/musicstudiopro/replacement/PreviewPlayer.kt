@@ -27,7 +27,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
             if (!prepared || !p.isPlaying) return
             val pos = p.currentPosition
             val delta = pos - lastPosition
-            if (delta in 1..500) playedMs += delta
+            if (mode == Mode.REPLACEMENT && delta in 1..500) playedMs += delta
             lastPosition = pos
             if (mode == Mode.REPLACEMENT && !heard && playedMs >= minOf(1000, p.duration.coerceAtLeast(1))) {
                 heard = true
@@ -67,6 +67,14 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
             p.setOnCompletionListener {
                 if (player === p) {
                     handler.removeCallbacks(tick)
+                    if (mode == Mode.REPLACEMENT && !heard) {
+                        val remaining = p.duration - lastPosition
+                        if (remaining in 1..500) playedMs += remaining
+                        if (playedMs >= minOf(1000, p.duration.coerceAtLeast(1))) {
+                            heard = true
+                            ticket?.let(onHeard)
+                        }
+                    }
                     loop?.let { range -> p.seekTo(range.first); lastPosition = range.first; p.start(); handler.post(tick) }
                 }
             }
