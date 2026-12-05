@@ -57,6 +57,22 @@ class ReplacementHistoryRegressionTest {
         } finally { file.delete() }
     }
 
+    @Test fun confirmationPreservesRedoAndUndo() {
+        val session = ReplacementSession(listOf("bass"))
+        session.select("bass", a)
+        session.select("bass", b)
+        assertTrue(session.undo())
+        assertTrue(session.previewCompleted(session.previewTicket("bass")))
+        session.confirm("bass")
+        assertTrue(session.readyForFinalMix())
+        assertTrue(session.redo())
+        assertEquals(b, session.snapshot().single().instrument)
+        assertFalse(session.readyForFinalMix())
+        assertTrue(session.undo())
+        assertEquals(a, session.snapshot().single().instrument)
+        assertFalse(session.readyForFinalMix())
+    }
+
     @Test fun restoredReplacementRequiresNewPreview() {
         val session = ReplacementSession(listOf("bass"))
         session.select("bass", a)
