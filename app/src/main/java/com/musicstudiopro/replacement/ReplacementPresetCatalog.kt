@@ -31,8 +31,9 @@ object ReplacementPresetCatalog {
         val rejected = mutableListOf<String>()
         // Identify byte-identical copies even when their filenames differ.
         val reservedFiles = files.filter { reserved(it) }
-        val reservedSizes = reservedFiles.map { it.length() }.toSet()
-        val reservedHashes = reservedFiles.mapNotNull { runCatching { fingerprint(it) }.getOrNull() }.toSet()
+        val reservedSizes = reservedFiles.map { it.length() }.toSet() + 256616602L
+        val reservedHashes = reservedFiles.mapNotNull { runCatching { fingerprint(it) }.getOrNull() }.toSet() +
+            "50297f0182d4b67f27069ef477986b4fbc9c35a44ed4a358216512ff7e96d42d"
         for (file in files.distinctBy { it.absolutePath }) {
             if (reserved(file)) continue
             if (file.length() in reservedSizes) {
