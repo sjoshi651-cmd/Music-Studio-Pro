@@ -12,11 +12,11 @@ struct Utf {
  Utf(JNIEnv* e,jstring s):e(e),s(s),p(s?e->GetStringUTFChars(s,nullptr):nullptr){}
  ~Utf(){if(p)e->ReleaseStringUTFChars(s,p);}
 };
-struct Playback { fluid_synth_t* synth; int program; };
+struct Playback { fluid_synth_t* synth; int program; int bank; };
 static int playbackEvent(void* data, fluid_midi_event_t* event) {
  auto* p=static_cast<Playback*>(data);
  int type=fluid_midi_event_get_type(event);
- if(p->program>=0 && fluid_midi_event_get_channel(event)!=9 &&
+ if(p->program>=0 && (p->bank==128 ? fluid_midi_event_get_channel(event)==9 : fluid_midi_event_get_channel(event)!=9) &&
     (type==0xc0 || (type==0xb0 && (fluid_midi_event_get_control(event)==0 || fluid_midi_event_get_control(event)==32)))) return FLUID_OK;
  return fluid_synth_handle_midi_event(p->synth,event);
 }
@@ -41,16 +41,16 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_musicstudiopro_FluidSynthEngine_rend
  int id=fluid_synth_sfload(synth.get(),a.p,1);
  if(id<0)return -4;
  // Basic Pitch uses independent melodic channels for simultaneous pitch bends.
- // Preserve GM percussion channel 10 (zero-based 9).
+ // Select drum kits on channel 10 only; melodic presets preserve channel 10.
  if(program>=0){
    for(int channel=0;channel<16;++channel){
-     if(channel==9)continue;
+     if(bank==128 ? channel!=9 : channel==9)continue;
      if(fluid_synth_program_select(synth.get(),channel,id,bank,program)!=FLUID_OK)return -5;
    }
  }
  std::unique_ptr<fluid_player_t,decltype(&delete_fluid_player)> player(new_fluid_player(synth.get()),delete_fluid_player);
  if(!player)return -6;
- Playback playback{synth.get(),program};
+ Playback playback{synth.get(),program,bank};
  if(fluid_player_set_playback_callback(player.get(),playbackEvent,&playback)!=FLUID_OK ||
     fluid_player_add(player.get(),b.p)!=FLUID_OK||fluid_player_play(player.get())!=FLUID_OK)return -6;
  std::unique_ptr<FILE,decltype(&fclose)> file(fopen(c.p,"wb"),fclose);
