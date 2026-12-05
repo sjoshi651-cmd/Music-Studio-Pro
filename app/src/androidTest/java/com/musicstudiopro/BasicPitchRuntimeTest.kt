@@ -59,4 +59,33 @@ class BasicPitchRuntimeTest {
             assertTrue(notes.all{it.start>=0 && it.end<=3.001 && it.end>it.start})
         } finally { wav.delete() }
     }
+    @Test fun resamplingPreservesDurationAndTone() {
+        for(rate in listOf(8000,16000,22050,44100,48000,96000)) {
+            val samples=ArrayList<Float>()
+            val resampler=BasicPitchEngine.Resampler(rate){samples.add(it)}
+            repeat(rate){i->resampler.accept((0.5*sin(2*PI*440*i/rate)).toFloat())}
+            resampler.finish()
+            assertEquals(22050,samples.size)
+            var error=0.0
+            var signal=0.0
+            for(i in 100 until samples.size-100){
+                val expected=0.5*sin(2*PI*440*i/22050)
+                error+=(samples[i]-expected).pow(2)
+                signal+=expected.pow(2)
+            }
+            assertTrue("Tone distortion at $rate Hz",error/signal<0.001)
+        }
+    }
+    @Test fun resamplingRejectsAliasing() {
+        var power=0.0
+        var count=0
+        val resampler=BasicPitchEngine.Resampler(48000){v->
+            if(count in 100..21949) power+=v*v
+            count++
+        }
+        repeat(48000){i->resampler.accept(sin(2*PI*18000*i/48000).toFloat())}
+        resampler.finish()
+        assertEquals(22050,count)
+        assertTrue(power/21850<0.001)
+    }
 }
