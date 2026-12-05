@@ -14,6 +14,22 @@ class ReplacementSession(trackIds: List<String>) {
     private val undo = mutableListOf<List<Track>>()
     private val redo = mutableListOf<List<Track>>()
     init { require(trackIds.isNotEmpty() && trackIds.distinct().size == trackIds.size && trackIds.none { it.isBlank() }) }
+    data class History(val current: List<Track>, val undo: List<List<Track>>, val redo: List<List<Track>>)
+    fun history(): History = History(snapshot(), undo.map { it.toList() }, redo.map { it.toList() })
+    fun restoreHistory(history: History) {
+        val ids = tracks.map { it.id }
+        val all = listOf(history.current) + history.undo + history.redo
+        require(all.all { state -> state.map { it.id } == ids }) { "Track layout changed" }
+        fun clean(state: List<Track>) = state.map {
+            it.copy(revision = ++revision, previewed = false,
+                confirmed = it.confirmed && it.instrument == null)
+        }
+        tracks = clean(history.current)
+        undo.clear()
+        undo.addAll(history.undo.map { clean(it) })
+        redo.clear()
+        redo.addAll(history.redo.map { clean(it) })
+    }
     fun snapshot(): List<Track> = tracks.toList()
     private fun track(id: String): Track = tracks.first { it.id == id }
     private fun replace(value: Track) { tracks = tracks.map { if (it.id == value.id) value else it } }
