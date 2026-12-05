@@ -29,13 +29,13 @@ class InstrumentSynthesis(private val context: Context) {
         return (bundled + SoundPackManager(context).installed()).filter { it.isFile &&
             it.name.endsWith(".sf2",true) }.distinctBy { it.canonicalPath }
     }
-    fun presets(file: File): List<SoundFontPresets.Preset> =
-        SoundFontPresets.read(file).filter { it.bank != 128 }
+    fun presets(file: File, percussion: Boolean = false): List<SoundFontPresets.Preset> =
+        SoundFontPresets.read(file).filter { (it.bank == 128) == percussion }
     @Synchronized
     fun render(choice: Choice, midi: File, output: File, frames: Long,
                cancelled: () -> Boolean = { false }): File {
         require(frames in 1..(Long.MAX_VALUE/8-441000))
-        require(choice.preset in presets(choice.soundFont))
+        require(choice.preset in presets(choice.soundFont, choice.preset.bank == 128))
         require(!output.exists())
         val parent = requireNotNull(output.absoluteFile.parentFile)
         check(parent.isDirectory || parent.mkdirs())
