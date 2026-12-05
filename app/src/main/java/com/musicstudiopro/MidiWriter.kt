@@ -7,7 +7,7 @@ import kotlin.math.roundToLong
 
 object MidiWriter {
     private data class Event(val tick: Long, val order: Int, val bytes: ByteArray)
-    fun write(notes: List<BasicPitchEngine.Note>, output: File, bpm: Double = 120.0) {
+    fun write(notes: List<BasicPitchEngine.Note>, output: File, bpm: Double = 120.0, key: String? = null) {
         require(bpm.isFinite() && bpm in 20.0..300.0)
         val ppq = 960
         val tempo = (60000000.0/bpm).roundToLong()
@@ -17,6 +17,14 @@ object MidiWriter {
             events.add(Event(t,order,ByteArray(bytes.size){bytes[it].toByte()}))
         }
         event(0,0,0xff,0x51,3,(tempo shr 16).toInt(),(tempo shr 8).toInt(),tempo.toInt())
+        val match = key?.trim()?.let { Regex("^([A-G][#b]?)\\s+(major|minor)$", RegexOption.IGNORE_CASE).matchEntire(it) }
+        if (match != null) {
+            val minor = match.groupValues[2].equals("minor",true)
+            val names = if (minor) listOf("Ab","Eb","Bb","F","C","G","D","A","E","B","F#","C#","G#","D#","A#")
+                else listOf("Cb","Gb","Db","Ab","Eb","Bb","F","C","G","D","A","E","B","F#","C#")
+            val index = names.indexOfFirst { it.equals(match.groupValues[1],true) }
+            if (index >= 0) event(0,0,0xff,0x59,2,index-7,if(minor) 1 else 0)
+        }
         val channels = (0..15).filter { it != 9 }
         val ends = LongArray(16)
         // Channel 0 is reserved for overflow notes without bends.
