@@ -17,7 +17,7 @@ object ReplacementPresetCatalog {
         val entries = mutableListOf<Entry>()
         val rejected = mutableListOf<String>()
         for (file in files.distinctBy { it.absolutePath }) {
-            if (file.name.equals("SSCANINDIA.sf2", ignoreCase = true)) continue
+            if (file.name.matches(Regex("(?i)(?:local-)?SSCANINDIA(?:-[0-9]+)?\\.sf2"))) continue
             try {
                 val presets = SoundFontPresets.read(file)
                 require(presets.isNotEmpty())
