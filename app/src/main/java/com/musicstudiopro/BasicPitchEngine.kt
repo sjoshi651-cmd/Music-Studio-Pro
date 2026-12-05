@@ -51,17 +51,18 @@ class BasicPitchEngine(private val context: Context) {
         val journal = checkpoint?.let { RandomAccessFile(it,"rw") }
         try {
         val header = 36L
-        val record = (ROWS-OVERLAP).toLong()*440*4
+        val payloadSize = (ROWS-OVERLAP)*440*4
+        val record = payloadSize.toLong()+4
         if (journal != null) {
             if (journal.length() >= header) {
                 journal.seek(0)
                 val magic = journal.readInt()
                 val hash = ByteArray(32)
                 journal.readFully(hash)
-                if (magic != 0x42503101 || !hash.contentEquals(identity!!)) journal.setLength(0)
+                if (magic != 0x42503102 || !hash.contentEquals(identity!!)) journal.setLength(0)
             } else journal.setLength(0)
             if (journal.length()==0L) {
-                journal.writeInt(0x42503101); journal.write(identity!!)
+                journal.writeInt(0x42503102); journal.write(identity!!)
             }
             journal.setLength(header+(journal.length()-header)/record*record)
         }
@@ -84,17 +85,31 @@ class BasicPitchEngine(private val context: Context) {
                     val offset = header + windowIndex * record
                     if (!final && journal != null && journal.length() >= offset + record) {
                         journal.seek(offset)
-                        repeat(ROWS-OVERLAP) {
-                            val notes = FloatArray(88) { journal.readFloat() }
-                            val onsets = FloatArray(88) { journal.readFloat() }
-                            val contour = FloatArray(264) { journal.readFloat() }
-                            decoder.accept(frame++,notes,onsets,contour)
+                        val bytes = ByteArray(payloadSize)
+                        journal.readFully(bytes)
+                        val expected = journal.readInt()
+                        val crc = java.util.zip.CRC32().apply { update(bytes) }.value.toInt()
+                        if (crc == expected) {
+                            val data = java.nio.ByteBuffer.wrap(bytes)
+                            repeat(ROWS-OVERLAP) {
+                                val notes = FloatArray(88) { data.float }
+                                val onsets = FloatArray(88) { data.float }
+                                val contour = FloatArray(264) { data.float }
+                                decoder.accept(frame++,notes,onsets,contour)
+                            }
+                            windowIndex++
+                            progress(samples)
+                            return
                         }
-                        windowIndex++
-                        progress(samples)
-                        return
+                        journal.setLength(offset)
                     }
-                    if (!final) journal?.seek(offset)
+                    val payload = if (!final && journal != null) {
+                        check(checkpoint!!.parentFile!!.usableSpace >= record + 16L*1024*1024) {
+                            "Not enough storage for MIDI checkpoint. Free space and resume."
+                        }
+                        journal.seek(offset)
+                        java.nio.ByteBuffer.allocate(payloadSize)
+                    } else null
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(window), longArrayOf(1,WINDOW.toLong(),1)).use { tensor ->
                         session.run(mapOf(input to tensor)).use { result ->
                             fun rows(name: String, width: Int): Array<FloatArray> {
@@ -109,15 +124,22 @@ class BasicPitchEngine(private val context: Context) {
                             for (i in OVERLAP/2 until ROWS-OVERLAP/2) {
                                 if (final && frame * HOP >= samples) break
                                 decoder.accept(frame++, notes[i], onsets[i], contour[i])
-                                if (!final && journal != null) {
-                                    for (v in notes[i]) journal.writeFloat(v)
-                                    for (v in onsets[i]) journal.writeFloat(v)
-                                    for (v in contour[i]) journal.writeFloat(v)
+                                if (payload != null) {
+                                    for (v in notes[i]) payload.putFloat(v)
+                                    for (v in onsets[i]) payload.putFloat(v)
+                                    for (v in contour[i]) payload.putFloat(v)
                                 }
                             }
                         }
                     }
-                    if (!final) { journal?.fd?.sync(); windowIndex++ }
+                    if (payload != null && journal != null) {
+                        check(payload.position()==payloadSize)
+                        val bytes = payload.array()
+                        journal.write(bytes)
+                        journal.writeInt(java.util.zip.CRC32().apply { update(bytes) }.value.toInt())
+                        journal.fd.sync()
+                    }
+                    if (!final) windowIndex++
                     progress(samples)
                 }
                 fun append(v: Float) {
