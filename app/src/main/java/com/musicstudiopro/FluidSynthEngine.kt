@@ -6,11 +6,11 @@ class FluidSynthEngine {
     companion object {
         init { System.loadLibrary("musicstudio_synth") }
     }
-    private external fun renderNative(sf: String, midi: String, out: String, rate: Int, maxFrames: Long, bank: Int, program: Int): Long
+    private external fun renderNative(sf: String, midi: String, out: String, rate: Int, maxFrames: Long, bank: Int, program: Int, cancelled: () -> Boolean): Long
 
     @Synchronized
     fun render(soundFont: File, midi: File, output: File, sampleRate: Int = 44100,
-               maxFrames: Long = sampleRate.toLong() * 3600, bank: Int = 0, program: Int = -1): Long {
+               maxFrames: Long = sampleRate.toLong() * 3600, bank: Int = 0, program: Int = -1, cancelled: () -> Boolean = { false }): Long {
         require(soundFont.isFile && soundFont.length() in 12L..838860800L)
         require(midi.isFile && midi.length() > 0)
         require(sampleRate in 8000..96000 && maxFrames > 0)
@@ -20,7 +20,9 @@ class FluidSynthEngine {
         require(parent.isDirectory || parent.mkdirs())
         val tmp = File.createTempFile("synth-", ".pcm", parent)
         try {
-            val frames = renderNative(soundFont.absolutePath, midi.absolutePath, tmp.absolutePath, sampleRate, maxFrames, bank, program)
+            if(cancelled()) throw java.util.concurrent.CancellationException()
+            val frames = renderNative(soundFont.absolutePath, midi.absolutePath, tmp.absolutePath, sampleRate, maxFrames, bank, program, cancelled)
+            if(frames == -10L || cancelled()) throw java.util.concurrent.CancellationException()
             check(frames > 0 && tmp.length() == frames * 4) { "FluidSynth render failed: $frames" }
             java.nio.file.Files.move(tmp.toPath(), output.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             return frames
