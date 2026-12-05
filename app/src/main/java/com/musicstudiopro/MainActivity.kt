@@ -896,7 +896,8 @@ class MainActivity : AppCompatActivity() {
                                                         val dir = File(filesDir, "replacement-midi/"+hash)
                                                         check(dir.isDirectory || dir.mkdirs())
                                                         val dest = File(dir, "track.mid")
-                                                        if (!dest.isFile || dest.length() <= 22) {
+                                                        if (!MidiCacheValidation.complete(dest)) {
+                                                            if (dest.exists()) check(dest.delete())
                                                             val transcription = BasicPitchEngine(this@MainActivity).transcribe(Uri.fromFile(source), {job?.isActive==false}, File(dir,"pitch-checkpoint")) {}
                                                             MidiWriter.write(transcription, dest, bpm, key)
                                                         }
@@ -1013,30 +1014,7 @@ class MainActivity : AppCompatActivity() {
                 .joinToString("") { "%02x".format(it.toInt() and 255) }
             if (digest !in directories) return null
             val candidate = File(root, "$digest/$name.mid")
-            if (!candidate.isFile || candidate.length() <= 22) return null
-            return runCatching {
-                java.io.DataInputStream(candidate.inputStream().buffered()).use { input ->
-                    require(input.readInt() == 0x4d546864)
-                    require(input.readInt() == 6)
-                    input.readUnsignedShort()
-                    val tracks = input.readUnsignedShort()
-                    require(tracks > 0)
-                    input.readUnsignedShort()
-                    repeat(tracks) {
-                        require(input.readInt() == 0x4d54726b)
-                        val size = input.readInt()
-                        require(size >= 4 && size.toLong() <= candidate.length())
-                        var remaining = size
-                        while (remaining > 0) {
-                            val skipped = input.skipBytes(remaining)
-                            require(skipped > 0)
-                            remaining -= skipped
-                        }
-                    }
-                    require(input.read() == -1)
-                }
-                candidate
-            }.getOrNull()
+            return candidate.takeIf { MidiCacheValidation.complete(it) }
         }
         lookup(listOf(target))?.let { return it }
         lookup(entries.indices.toList())?.let { return it }
@@ -1089,7 +1067,8 @@ class MainActivity : AppCompatActivity() {
                                     val (name,file) = entry
                                     if (paused.get()) break
                                     val destination = File(directory,name+".mid")
-                                    if (destination.isFile && destination.length()>22) continue
+                                    if (MidiCacheValidation.complete(destination)) continue
+                                    if (destination.exists()) check(destination.delete())
                                     val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false || paused.get()},File(directory,name+".pitch-checkpoint")) { samples ->
                                         runOnUiThread { if(importGeneration==generation) dialog.setMessage(
                                             "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
