@@ -16,7 +16,7 @@ struct Playback { fluid_synth_t* synth; int program; };
 static int playbackEvent(void* data, fluid_midi_event_t* event) {
  auto* p=static_cast<Playback*>(data);
  int type=fluid_midi_event_get_type(event);
- if(p->program>=0 && fluid_midi_event_get_channel(event)==0 &&
+ if(p->program>=0 && fluid_midi_event_get_channel(event)!=9 &&
     (type==0xc0 || (type==0xb0 && (fluid_midi_event_get_control(event)==0 || fluid_midi_event_get_control(event)==32)))) return FLUID_OK;
  return fluid_synth_handle_midi_event(p->synth,event);
 }
@@ -32,7 +32,14 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_musicstudiopro_FluidSynthEngine_rend
  if(!synth)return -3;
  int id=fluid_synth_sfload(synth.get(),a.p,1);
  if(id<0)return -4;
- if(program>=0 && fluid_synth_program_select(synth.get(),0,id,bank,program)!=FLUID_OK)return -5;
+ // Basic Pitch uses independent melodic channels for simultaneous pitch bends.
+ // Preserve GM percussion channel 10 (zero-based 9).
+ if(program>=0){
+   for(int channel=0;channel<16;++channel){
+     if(channel==9)continue;
+     if(fluid_synth_program_select(synth.get(),channel,id,bank,program)!=FLUID_OK)return -5;
+   }
+ }
  std::unique_ptr<fluid_player_t,decltype(&delete_fluid_player)> player(new_fluid_player(synth.get()),delete_fluid_player);
  if(!player)return -6;
  Playback playback{synth.get(),program};
