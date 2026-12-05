@@ -59,6 +59,42 @@ class BasicPitchRuntimeTest {
             assertTrue(notes.all{it.start>=0 && it.end<=3.001 && it.end>it.start})
         } finally { wav.delete() }
     }
+    @Test fun checkpointResumeAndCorruptionRecovery() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"pitch-resume-"+java.util.UUID.randomUUID())
+        check(dir.mkdirs())
+        val wav=File(dir,"tone.wav")
+        val checkpoint=File(dir,"tone.pitch-checkpoint")
+        val rate=22050
+        val frames=rate*6
+        try {
+            DataOutputStream(wav.outputStream().buffered()).use { out ->
+                fun le32(v:Int)=out.writeInt(Integer.reverseBytes(v))
+                fun le16(v:Int)=out.writeShort(java.lang.Short.reverseBytes(v.toShort()).toInt())
+                out.writeBytes("RIFF");le32(36+frames*2);out.writeBytes("WAVEfmt ");le32(16)
+                le16(1);le16(1);le32(rate);le32(rate*2);le16(2);le16(16)
+                out.writeBytes("data");le32(frames*2)
+                repeat(frames){i->le16((10000*sin(2*PI*440*i/rate)).toInt())}
+            }
+            val engine=BasicPitchEngine(context)
+            val baseline=engine.transcribe(Uri.fromFile(wav))
+            assertTrue(baseline.isNotEmpty())
+            var pause=false
+            try {
+                engine.transcribe(Uri.fromFile(wav),{pause},checkpoint){pause=true}
+                fail("Expected cancellation")
+            } catch (_:java.util.concurrent.CancellationException) {}
+            assertTrue(checkpoint.length()>36)
+            assertEquals(baseline,engine.transcribe(Uri.fromFile(wav),checkpoint=checkpoint))
+            java.io.RandomAccessFile(checkpoint,"rw").use { f ->
+                f.seek(40)
+                val old=f.readUnsignedByte()
+                f.seek(40)
+                f.writeByte(old xor 1)
+            }
+            assertEquals(baseline,engine.transcribe(Uri.fromFile(wav),checkpoint=checkpoint))
+        } finally { dir.deleteRecursively() }
+    }
     @Test fun resamplingPreservesDurationAndTone() {
         for(rate in listOf(8000,16000,22050,44100,48000,96000)) {
             val samples=ArrayList<Float>()
