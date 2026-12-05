@@ -9,7 +9,7 @@ object ReplacementPresetCatalog {
     data class Entry(val file: File, val preset: SoundFontPresets.Preset,
                      val categories: List<String>) {
         val kind get() = IndianSoundCatalog.playbackKind(preset.name, preset.bank)
-        val percussion: Boolean get() = kind == IndianSoundCatalog.PlaybackKind.GM_DRUM_KIT
+        val percussion: Boolean get() = preset.bank == 128
         val bpmHint get() = IndianSoundCatalog.bpmHint(preset.name)
     }
     data class Result(val entries: List<Entry>, val rejected: List<String>)
@@ -17,6 +17,7 @@ object ReplacementPresetCatalog {
         val entries = mutableListOf<Entry>()
         val rejected = mutableListOf<String>()
         for (file in files.distinctBy { it.absolutePath }) {
+            if (file.name.equals("SSCANINDIA.sf2", ignoreCase = true)) continue
             try {
                 val presets = SoundFontPresets.read(file)
                 require(presets.isNotEmpty())
@@ -31,7 +32,7 @@ object ReplacementPresetCatalog {
             .thenBy { it.file.name }.thenBy { it.preset.bank }.thenBy { it.preset.program }), rejected)
     }
     fun choices(result: Result, percussion: Boolean, query: String = ""): List<Entry> =
-        result.entries.filter { entry -> (if (percussion) entry.percussion else entry.kind == IndianSoundCatalog.PlaybackKind.MELODIC) &&
+        result.entries.filter { entry -> (if (percussion) entry.percussion else entry.preset.bank != 128) &&
             (query.isBlank() || entry.preset.name.contains(query, true) ||
                 entry.categories.any { it.contains(query, true) } ||
                 IndianSoundCatalog.matches(entry.preset.name, query)) }
