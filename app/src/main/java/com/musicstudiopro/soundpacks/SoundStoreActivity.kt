@@ -17,8 +17,11 @@ class SoundStoreActivity : AppCompatActivity() {
     private var busy = false
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) work {
+            val displayName = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
             val input = contentResolver.openInputStream(uri) ?: error("Cannot open file")
-            input.use { manager.importLocal(it, java.util.UUID.randomUUID().toString()) }
+            input.use { manager.importLocal(it, if (displayName.equals("SSCANINDIA.sf2", ignoreCase = true)) "SSCANINDIA" else java.util.UUID.randomUUID().toString()) }
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
