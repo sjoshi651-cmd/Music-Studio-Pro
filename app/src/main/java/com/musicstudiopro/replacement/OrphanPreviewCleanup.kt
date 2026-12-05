@@ -13,8 +13,9 @@ object OrphanPreviewCleanup {
         val uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
         val work = Regex("(replacement-work|preview-midi)-$uuid")
         val preview = Regex("preview-[0-9]+\\.wav")
-        for (entry in cache.listFiles().orEmpty()) {
-            if (entry == pending || entry.canonicalFile != entry.absoluteFile) continue
+        val root = cache.canonicalFile
+        for (entry in root.listFiles().orEmpty()) {
+            if (entry == pending?.canonicalFile || entry.canonicalFile != entry.absoluteFile) continue
             if (entry.lastModified() <= 0 || now-entry.lastModified() < 24L*60*60*1000) continue
             if (entry.isFile && preview.matches(entry.name)) entry.delete()
             else if (entry.isDirectory && work.matches(entry.name)) {
