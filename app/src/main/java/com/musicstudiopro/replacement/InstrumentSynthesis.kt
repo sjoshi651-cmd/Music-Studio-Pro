@@ -44,7 +44,7 @@ class InstrumentSynthesis(private val context: Context) {
         try {
             if(cancelled()) throw java.util.concurrent.CancellationException()
             FluidSynthEngine().render(choice.soundFont,midi,tmp,44100,frames+441000,
-                choice.preset.bank,choice.preset.program)
+                choice.preset.bank,choice.preset.program,cancelled)
             if(cancelled()) throw java.util.concurrent.CancellationException()
             // Pad short renders with silence; trim tails beyond original song duration.
             RandomAccessFile(tmp,"rw").use { it.setLength(frames*4); it.fd.sync() }
