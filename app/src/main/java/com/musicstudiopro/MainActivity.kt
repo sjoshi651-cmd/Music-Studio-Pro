@@ -718,6 +718,7 @@ class MainActivity : AppCompatActivity() {
         val generation = importGeneration
         val historyStore = com.musicstudiopro.replacement.ReplacementHistoryStore(File(filesDir, "replacement-history"))
         var historyKey: String? = null
+        var playbackPanel: com.musicstudiopro.replacement.FullMixPlaybackPanel? = null
         var saveJob: kotlinx.coroutines.Job? = null
         fun persist() {
             val key = historyKey ?: return
@@ -774,6 +775,7 @@ class MainActivity : AppCompatActivity() {
                         val summary = TextView(this@MainActivity)
                         panel.addView(summary)
                         fun refresh() {
+                            playbackPanel?.let { it.close(); panel.removeView(it.view) }; playbackPanel = null
                             summary.text = session.snapshot().joinToString("\n") { track ->
                                 val label = track.instrument?.let { instrument ->
                                     runCatching { controller.resolve(instrument).preset.name }.getOrDefault("Unavailable preset")
@@ -797,6 +799,65 @@ class MainActivity : AppCompatActivity() {
                         panel.addView(Button(this@MainActivity).apply {
                             text = "Redo selection"
                             setOnClickListener { controller.redo(); refresh(); persist() }
+                        })
+                        panel.addView(Button(this@MainActivity).apply {
+                            text = "7. Render full A/B preview"
+                            setOnClickListener {
+                                if (advancedBusy || separating || generation != importGeneration) return@setOnClickListener
+                                playbackPanel?.let { it.close(); panel.removeView(it.view) }; playbackPanel = null
+                                val frames = (files.values.first().length()-44)/4
+                                val preview = com.musicstudiopro.replacement.FullMixPreview(session, frames*1000/44100)
+                                val request = preview.request()
+                                val choices = runCatching { request.tracks.mapNotNull { t ->
+                                    t.instrument?.let { t.id to controller.resolve(it) }
+                                }.toMap() }.getOrElse { status.text = it.message; return@setOnClickListener }
+                                val bpm = estimatedBpm ?: 120.0
+                                val key = estimatedKey
+                                advancedBusy = true
+                                lifecycleScope.launch {
+                                    try {
+                                        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                                        val result = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val midi = mutableMapOf<String, File>()
+                                                val notes = mutableMapOf<String, Int>()
+                                                for ((name, choice) in choices) {
+                                                    val source = files.getValue(name)
+                                                    if (choice.preset.bank == 128) {
+                                                        notes[name] = com.musicstudiopro.replacement.PercussionTargets.choices(name).first().note
+                                                    } else {
+                                                        val identity = listOf(name, source.absolutePath, source.length(), source.lastModified(), bpm, key, "v2").joinToString("|")
+                                                        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+                                                        val dir = File(filesDir, "replacement-midi/"+hash)
+                                                        check(dir.isDirectory || dir.mkdirs())
+                                                        val dest = File(dir, "track.mid")
+                                                        if (!dest.isFile || dest.length() <= 22) {
+                                                            val transcription = BasicPitchEngine(this@MainActivity).transcribe(Uri.fromFile(source), {job?.isActive==false}, File(dir,"pitch-checkpoint")) {}
+                                                            MidiWriter.write(transcription, dest, bpm, key)
+                                                        }
+                                                        midi[name] = dest
+                                                    }
+                                                }
+                                                com.musicstudiopro.replacement.ReplacementPreviewRenderer(this@MainActivity).render(files, request, choices, midi, notes, {job?.isActive==false}) { p ->
+                                                    runOnUiThread { if(generation == importGeneration) status.text = "Rendering preview: "+(p*100).toInt()+"%" }
+                                                }
+                                            }
+                                        }
+                                        if (generation != importGeneration || !panel.isAttachedToWindow) return@launch
+                                        result.onSuccess { audio ->
+                                            runCatching {
+                                                releasePlayback()
+                                                val controls = com.musicstudiopro.replacement.FullMixPlaybackPanel(this@MainActivity, preview, request, audio, { persist() }, { file ->
+                                                    status.text = "Confirmed WAV ready: "+file.absolutePath
+                                                })
+                                                playbackPanel = controls
+                                                panel.addView(controls.view)
+                                                status.text = "A/B preview ready"
+                                            }.onFailure { status.text = it.message ?: "Preview expired" }
+                                        }.onFailure { status.text = it.message ?: "Rendering failed" }
+                                    } finally { advancedBusy = false }
+                                }
+                            }
                         })
                         refresh()
                         status.text = if (catalog.entries.isEmpty()) "Import an SF2 sound pack first."
