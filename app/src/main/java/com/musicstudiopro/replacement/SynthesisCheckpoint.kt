@@ -32,7 +32,10 @@ class SynthesisCheckpoint(private val directory: File) {
         check(directory.isDirectory || directory.mkdirs())
         val identity = key()
         val target = File(directory, "$identity.pcm")
-        if (target.isFile && target.length() == frames*4) return@synchronized target
+        if (target.isFile && target.length() == frames*4) {
+            target.setLastModified(System.currentTimeMillis())
+            return@synchronized target
+        }
         check(!target.exists() || target.delete())
         try {
             synthesis.render(choice, midi, target, frames, cancelled)
@@ -45,5 +48,21 @@ class SynthesisCheckpoint(private val directory: File) {
             throw e
         }
     }
-    companion object { private val lock = Any() }
+    /** Run only while holding the shared mix lock, before acquiring any PCM inputs. */
+    fun prune(maxBytes: Long = 512L * 1024 * 1024) = synchronized(lock) {
+        require(maxBytes >= 0)
+        val entries = directory.listFiles().orEmpty().filter {
+            it.isFile && it.name.matches(Regex("[0-9a-f]{64}\\.pcm"))
+        }.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+        var total = entries.sumOf { it.length() }
+        for (entry in entries) {
+            if (total <= maxBytes && directory.usableSpace >= 128L * 1024 * 1024) break
+            val bytes = entry.length()
+            if (entry.delete()) total -= bytes
+        }
+    }
+    companion object {
+        private val lock = Any()
+        internal val mixLock = Any()
+    }
 }
