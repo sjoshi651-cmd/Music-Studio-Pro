@@ -73,7 +73,7 @@ class BasicPitchEngine(private val context: Context) {
                     }
                 }
                 AudioDecoder.decode(context,uri,cancelled) { pcm, rate, channels ->
-                    require(rate >= RATE) { "Basic Pitch currently requires input at least 22050 Hz" }
+                    require(rate > 0 && channels > 0)
                     if (sourceRate == 0) sourceRate = rate
                     require(sourceRate == rate)
                     for (i in pcm.indices step channels) {
@@ -83,8 +83,11 @@ class BasicPitchEngine(private val context: Context) {
                         count++
                         phase += RATE
                         if (phase >= rate) {
-                            phase -= rate
-                            append((sum/count).toFloat())
+                            val value = (sum/count).toFloat()
+                            while (phase >= rate) {
+                                phase -= rate
+                                append(value)
+                            }
                             sum = 0.0
                             count = 0
                         }
