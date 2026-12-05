@@ -12,7 +12,7 @@ class FullMixPlaybackPanel(
     context: Context,
     private val preview: FullMixPreview,
     private val request: FullMixPreview.Request,
-    audio: ReplacementPreviewRenderer.PairAudio,
+    private val audio: ReplacementPreviewRenderer.PairAudio,
     private val onConfirmed: () -> Unit,
     private val onExport: (File) -> Unit
 ) : AutoCloseable {
@@ -66,8 +66,11 @@ class FullMixPlaybackPanel(
         status.text = "Listen to A or B."
     }
     override fun close() {
+        if (closed) return
         closed = true
         player.close()
+        // Original is preview-only; modified may still be needed by the document picker.
+        audio.original.delete()
         confirm.isEnabled = false
         export.isEnabled = false
     }
