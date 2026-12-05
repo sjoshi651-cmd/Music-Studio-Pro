@@ -10,6 +10,13 @@ object PreviewFileOwnership {
         require(file.isFile)
         exports[file] = (exports[file] ?: 0) + 1
     }
+    @Synchronized fun restoreExport(file: File) {
+        require(file.isFile)
+        if (!exports.containsKey(file)) {
+            exports[file] = 1
+            closed.add(file)
+        }
+    }
     @Synchronized fun closePreview(file: File) {
         if (exports.containsKey(file)) closed.add(file) else file.delete()
     }
