@@ -863,6 +863,14 @@ class MainActivity : AppCompatActivity() {
                                                     if (choice.preset.bank == 128) {
                                                         notes[name] = com.musicstudiopro.replacement.PercussionTargets.choices(name).first().note
                                                     } else {
+                                                        // Reuse completed Step 5 single-stem batches before transcribing.
+                                                        val batchIdentity = name + ":" + source.absolutePath + ":" + source.length() + ":" + source.lastModified() + "|$bpm|$key|v2"
+                                                        val batchHash = java.security.MessageDigest.getInstance("SHA-256").digest(batchIdentity.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+                                                        val existing = File(filesDir, "midi/$batchHash/$name.mid")
+                                                        if (existing.isFile && existing.length() > 22) {
+                                                            midi[name] = existing
+                                                            continue
+                                                        }
                                                         val identity = listOf(name, source.absolutePath, source.length(), source.lastModified(), bpm, key, "v2").joinToString("|")
                                                         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
                                                         val dir = File(filesDir, "replacement-midi/"+hash)
