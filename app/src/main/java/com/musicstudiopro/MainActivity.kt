@@ -26,7 +26,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val result = withContext(Dispatchers.IO) {
                             runCatching {
-                                require(source.isFile && source.length() > 44) { "Rendered WAV is missing" }
+                                com.musicstudiopro.replacement.ExportWavValidation.validate(source)
                                 val output = requireNotNull(contentResolver.openOutputStream(uri, "wt"))
                                 output.use { out -> source.inputStream().buffered().use { it.copyTo(out) } }
                             }
@@ -41,7 +41,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun exportConfirmedWav(file: File) {
         check(pendingWavExport == null) { "An export is already pending" }
-        require(file.isFile && file.length() > 44)
+        com.musicstudiopro.replacement.ExportWavValidation.validate(file)
         com.musicstudiopro.replacement.PreviewFileOwnership.retain(file)
         pendingWavExport = file
         try {
@@ -468,6 +468,13 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingWavExport = savedInstanceState?.getString("pending-wav-export")?.let { name ->
+            if (name.startsWith("preview-") && name.endsWith(".wav") && File(name).name == name) {
+                File(cacheDir, name).takeIf { it.isFile }?.also {
+                    com.musicstudiopro.replacement.PreviewFileOwnership.restoreExport(it)
+                }
+            } else null
+        }
         val prefs=getSharedPreferences("advanced-models",MODE_PRIVATE)
         useDrum=prefs.getBoolean("drums",false)
         chosenRoformer.addAll(prefs.getStringSet("models",emptySet()).orEmpty())
@@ -806,13 +813,19 @@ class MainActivity : AppCompatActivity() {
                             }
                             val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
                             Triple(com.musicstudiopro.replacement.ReplacementPresetCatalog.discover(fonts),
-                                key, historyStore.load(key))
+                                key, runCatching { historyStore.load(key) })
                         }
                     }
                     if (generation != importGeneration || !panel.isAttachedToWindow) return@launch
                     result.onSuccess { (catalog, key, saved) ->
                         if (historyKey == null) {
-                            saved?.let { session.restoreHistory(it) }
+                            saved.fold({ history ->
+                                if (history != null) runCatching { session.restoreHistory(history) }.onFailure {
+                                    android.widget.Toast.makeText(this@MainActivity, "Saved selection history could not be restored", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }, {
+                                android.widget.Toast.makeText(this@MainActivity, "Saved selection history is unreadable", android.widget.Toast.LENGTH_LONG).show()
+                            })
                             historyKey = key
                         }
                         val controller = com.musicstudiopro.replacement.ReplacementSelectionController(session, catalog)
@@ -1286,7 +1299,12 @@ class MainActivity : AppCompatActivity() {
         refreshStemControls()
         super.onStop()
     }
+    override fun onSaveInstanceState(outState: Bundle) {
+        pendingWavExport?.let { outState.putString("pending-wav-export", it.name) }
+        super.onSaveInstanceState(outState)
+    }
     override fun onDestroy() {
+        if (isFinishing) pendingWavExport?.let { com.musicstudiopro.replacement.PreviewFileOwnership.release(it) }
         playbackHandler.removeCallbacks(playbackTick)
         invalidateGroup()
         releasePlayback()
