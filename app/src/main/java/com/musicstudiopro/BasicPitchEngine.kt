@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import ai.onnxruntime.*
 import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.nio.FloatBuffer
 import kotlin.math.*
 
@@ -19,7 +21,7 @@ class BasicPitchEngine(private val context: Context) {
         const val STRIDE = WINDOW - OVERLAP * HOP
     }
     fun transcribe(uri: Uri, cancelled: () -> Boolean = { false },
-                   progress: (Long) -> Unit = {}): List<Note> {
+                   checkpoint: File? = null, progress: (Long) -> Unit = {}): List<Note> {
         val env = OrtEnvironment.getEnvironment()
         val model = File(context.cacheDir, "basic-pitch-nmp.onnx")
         if (!model.isFile) {
@@ -29,6 +31,41 @@ class BasicPitchEngine(private val context: Context) {
                 check(tmp.renameTo(model))
             } finally { tmp.delete() }
         }
+        // Journal stores complete inference windows, not partial decoder state.
+        // Replaying probabilities reconstructs notes spanning a checkpoint exactly.
+        val identity = if (checkpoint != null) {
+            val source = File(requireNotNull(uri.path))
+            require(uri.scheme == "file" && source.isFile)
+            val digest = MessageDigest.getInstance("SHA-256")
+            for (file in listOf(source,model)) file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    if (cancelled()) throw java.util.concurrent.CancellationException()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer,0,n)
+                }
+            }
+            digest.digest()
+        } else null
+        val journal = checkpoint?.let { RandomAccessFile(it,"rw") }
+        try {
+        val header = 36L
+        val record = (ROWS-OVERLAP).toLong()*440*4
+        if (journal != null) {
+            if (journal.length() >= header) {
+                journal.seek(0)
+                val magic = journal.readInt()
+                val hash = ByteArray(32)
+                journal.readFully(hash)
+                if (magic != 0x42503101 || !hash.contentEquals(identity!!)) journal.setLength(0)
+            } else journal.setLength(0)
+            if (journal.length()==0L) {
+                journal.writeInt(0x42503101); journal.write(identity!!)
+            }
+            journal.setLength(header+(journal.length()-header)/record*record)
+        }
+        var windowIndex = 0L
         val decoder = NoteDecoder()
         val window = FloatArray(WINDOW)
         var used = OVERLAP * HOP / 2
@@ -44,6 +81,20 @@ class BasicPitchEngine(private val context: Context) {
                 val input = session.inputNames.single()
                 fun infer(final: Boolean) {
                     if (cancelled()) throw java.util.concurrent.CancellationException()
+                    val offset = header + windowIndex * record
+                    if (!final && journal != null && journal.length() >= offset + record) {
+                        journal.seek(offset)
+                        repeat(ROWS-OVERLAP) {
+                            val notes = FloatArray(88) { journal.readFloat() }
+                            val onsets = FloatArray(88) { journal.readFloat() }
+                            val contour = FloatArray(264) { journal.readFloat() }
+                            decoder.accept(frame++,notes,onsets,contour)
+                        }
+                        windowIndex++
+                        progress(samples)
+                        return
+                    }
+                    if (!final) journal?.seek(offset)
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(window), longArrayOf(1,WINDOW.toLong(),1)).use { tensor ->
                         session.run(mapOf(input to tensor)).use { result ->
                             fun rows(name: String, width: Int): Array<FloatArray> {
@@ -58,9 +109,15 @@ class BasicPitchEngine(private val context: Context) {
                             for (i in OVERLAP/2 until ROWS-OVERLAP/2) {
                                 if (final && frame * HOP >= samples) break
                                 decoder.accept(frame++, notes[i], onsets[i], contour[i])
+                                if (!final && journal != null) {
+                                    for (v in notes[i]) journal.writeFloat(v)
+                                    for (v in onsets[i]) journal.writeFloat(v)
+                                    for (v in contour[i]) journal.writeFloat(v)
+                                }
                             }
                         }
                     }
+                    if (!final) { journal?.fd?.sync(); windowIndex++ }
                     progress(samples)
                 }
                 fun append(v: Float) {
@@ -103,6 +160,7 @@ class BasicPitchEngine(private val context: Context) {
             }
         }
         return decoder.finish(samples.toDouble()/RATE)
+        } finally { journal?.close() }
     }
 
     /** Independent per-pitch state permits overlapping notes and repeated onsets. */
