@@ -18,27 +18,37 @@ class MainActivity : AppCompatActivity() {
     private val createWavDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
         val source = pendingWavExport
         pendingWavExport = null
-        if (uri != null && source != null) {
-            lifecycleScope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        require(source.isFile && source.length() > 44) { "Rendered WAV is missing" }
-                        val output = requireNotNull(contentResolver.openOutputStream(uri, "wt"))
-                        output.use { out -> source.inputStream().buffered().use { it.copyTo(out) } }
+        if (source != null) {
+            if (uri == null) {
+                com.musicstudiopro.replacement.PreviewFileOwnership.release(source)
+            } else {
+                lifecycleScope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                require(source.isFile && source.length() > 44) { "Rendered WAV is missing" }
+                                val output = requireNotNull(contentResolver.openOutputStream(uri, "wt"))
+                                output.use { out -> source.inputStream().buffered().use { it.copyTo(out) } }
+                            }
+                        }
+                        status.text = result.fold({ "Final WAV saved successfully" }, { "WAV export failed: "+it.message })
+                    } finally {
+                        com.musicstudiopro.replacement.PreviewFileOwnership.release(source)
                     }
                 }
-                status.text = result.fold({ "Final WAV saved successfully" }, { "WAV export failed: "+it.message })
             }
         }
     }
     private fun exportConfirmedWav(file: File) {
         check(pendingWavExport == null) { "An export is already pending" }
         require(file.isFile && file.length() > 44)
+        com.musicstudiopro.replacement.PreviewFileOwnership.retain(file)
         pendingWavExport = file
         try {
             createWavDocument.launch("Music-Studio-Pro-"+System.currentTimeMillis()+".wav")
         } catch (e: Exception) {
             pendingWavExport = null
+            com.musicstudiopro.replacement.PreviewFileOwnership.release(file)
             throw e
         }
     }
