@@ -517,6 +517,10 @@ class MainActivity : AppCompatActivity() {
         stems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(stems)
         root.addView(Button(this).apply {
+            text = "Resume saved MIDI conversion"
+            setOnClickListener { resumeMidiBatch() }
+        })
+        root.addView(Button(this).apply {
             text = "Instrument Library"
             setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
         })
@@ -712,9 +716,44 @@ class MainActivity : AppCompatActivity() {
                 if (separating || advancedBusy || midiJob?.isActive == true) return@setOnClickListener
                 val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
                 if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
+                startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey)
+            }
+        })
+    }
+    private fun resumeMidiBatch() {
+        if (separating || advancedBusy || midiJob?.isActive == true) return
+        try {
+            val saved = getSharedPreferences("midi-recovery",MODE_PRIVATE).getString("pending",null)
+                ?: error("No pending MIDI conversion.")
+            val obj = org.json.JSONObject(saved)
+            val entries = obj.getJSONArray("stems")
+            val chosen = (0 until entries.length()).map { i ->
+                val entry = entries.getJSONObject(i)
+                val name = entry.getString("name")
+                val file = File(entry.getString("path")).canonicalFile
+                require(name.matches(Regex("[a-zA-Z0-9_-]+")))
+                require(file.path.startsWith(File(filesDir,"stems").canonicalPath+File.separator))
+                require(file.isFile && file.length()==entry.getLong("bytes") &&
+                    file.lastModified()==entry.getLong("modified")) { "Saved stem missing or changed: $name" }
+                name to file
+            }
+            require(chosen.isNotEmpty())
+            startMidiBatch(chosen,obj.getDouble("bpm"),obj.optString("key").takeIf{it.isNotEmpty()})
+        } catch (e: Exception) { status.text=e.message ?: "Cannot recover MIDI session" }
+    }
+    private fun startMidiBatch(chosen: List<Pair<String,File>>, bpm: Double, key: String?) {
                 val generation = importGeneration
-                val bpm = estimatedBpm ?: 120.0
-                val key = estimatedKey
+                val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
+                val entries = org.json.JSONArray()
+                for ((name,file) in chosen) {
+                    entries.put(org.json.JSONObject().put("name",name).put("path",file.absolutePath)
+                        .put("bytes",file.length()).put("modified",file.lastModified()))
+                }
+                val pending = org.json.JSONObject().put("stems",entries).put("bpm",bpm).put("key",key ?: "")
+                if (!recovery.edit().putString("pending",pending.toString()).commit()) {
+                    status.text="Could not save MIDI recovery session."
+                    return
+                }
                 // Stable batch identity includes immutable session stem paths and metadata.
                 val identity = chosen.sortedBy { it.first }.joinToString("|") {
                     it.first + ":" + it.second.absolutePath + ":" + it.second.length() + ":" + it.second.lastModified()
@@ -724,7 +763,6 @@ class MainActivity : AppCompatActivity() {
                 val directory = File(filesDir,"midi/"+digest)
                 val paused = java.util.concurrent.atomic.AtomicBoolean(false)
                 advancedBusy = true
-                isEnabled = false
                 val dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Offline audio to MIDI")
                     .setMessage("Converting selected stems. Audio stays on this device.")
@@ -749,21 +787,20 @@ class MainActivity : AppCompatActivity() {
                                     }
                                     if(job?.isActive==false) throw java.util.concurrent.CancellationException()
                                     MidiWriter.write(notes,destination,bpm,key)
+                                    // Keep checkpoints until explicit cleanup; never remove original stems.
                                 }
                                 directory
                             }
                         }
+                        if(result.isSuccess && !paused.get()) recovery.edit().remove("pending").commit()
                         if(importGeneration==generation) status.text = result.fold(
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else "MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else it.message ?: "MIDI conversion failed"})
                     } finally {
                         dialog.dismiss()
                         advancedBusy = false
-                        isEnabled = true
                     }
                 }
-            }
-        })
     }
     private fun separateAudio() {
         val uri=selected ?: return
