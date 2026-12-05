@@ -863,11 +863,8 @@ class MainActivity : AppCompatActivity() {
                                                     if (choice.preset.bank == 128) {
                                                         notes[name] = com.musicstudiopro.replacement.PercussionTargets.choices(name).first().note
                                                     } else {
-                                                        // Reuse completed Step 5 single-stem batches before transcribing.
-                                                        val batchIdentity = name + ":" + source.absolutePath + ":" + source.length() + ":" + source.lastModified() + "|$bpm|$key|v2"
-                                                        val batchHash = java.security.MessageDigest.getInstance("SHA-256").digest(batchIdentity.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
-                                                        val existing = File(filesDir, "midi/$batchHash/$name.mid")
-                                                        if (existing.isFile && existing.length() > 22) {
+                                                        val existing = completedBatchMidi(files, name, bpm, key)
+                                                        if (existing != null) {
                                                             midi[name] = existing
                                                             continue
                                                         }
@@ -978,6 +975,58 @@ class MainActivity : AppCompatActivity() {
             startMidiBatch(chosen,obj.getDouble("bpm"),obj.optString("key").takeIf{it.isNotEmpty()})
         } catch (e: Exception) { status.text=e.message ?: "Cannot recover MIDI session" }
     }
+    // Match the exact legacy Step 5 batch identity for any subset of current stems.
+    private fun completedBatchMidi(files: Map<String, File>, name: String, bpm: Double, key: String?): File? {
+        val root = File(filesDir, "midi")
+        val entries = files.toSortedMap().entries.toList()
+        val target = entries.indexOfFirst { it.key == name }
+        if (target < 0) return null
+        val directories = root.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.toHashSet()
+        if (directories.isEmpty()) return null
+        val parts = entries.map { (n, f) -> "$n:${f.absolutePath}:${f.length()}:${f.lastModified()}" }
+        fun lookup(indices: List<Int>): File? {
+            val identity = indices.sorted().joinToString("|") { parts[it] } + "|$bpm|$key|v2"
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            if (digest !in directories) return null
+            val candidate = File(root, "$digest/$name.mid")
+            if (!candidate.isFile || candidate.length() <= 22) return null
+            return runCatching {
+                java.io.DataInputStream(candidate.inputStream().buffered()).use { input ->
+                    require(input.readInt() == 0x4d546864)
+                    require(input.readInt() == 6)
+                    input.readUnsignedShort()
+                    val tracks = input.readUnsignedShort()
+                    require(tracks > 0)
+                    input.readUnsignedShort()
+                    repeat(tracks) {
+                        require(input.readInt() == 0x4d54726b)
+                        val size = input.readInt()
+                        require(size >= 4 && size.toLong() <= candidate.length())
+                        var remaining = size
+                        while (remaining > 0) {
+                            val skipped = input.skipBytes(remaining)
+                            require(skipped > 0)
+                            remaining -= skipped
+                        }
+                    }
+                    require(input.read() == -1)
+                }
+                candidate
+            }.getOrNull()
+        }
+        lookup(listOf(target))?.let { return it }
+        lookup(entries.indices.toList())?.let { return it }
+        // Bound legacy subset search to avoid exponential work on unusually large sessions.
+        if (entries.size > 12) return null
+        val others = entries.indices.filter { it != target }
+        for (mask in 1 until (1 shl others.size)) {
+            val subset = listOf(target) + others.filterIndexed { index, _ -> mask and (1 shl index) != 0 }
+            lookup(subset)?.let { return it }
+        }
+        return null
+    }
+
     private fun startMidiBatch(chosen: List<Pair<String,File>>, bpm: Double, key: String?) {
                 val generation = importGeneration
                 val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
