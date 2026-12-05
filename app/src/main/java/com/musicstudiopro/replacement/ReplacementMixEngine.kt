@@ -22,14 +22,15 @@ class ReplacementMixEngine(private val context: Context) {
         try {
             val tracks = ArrayList<PcmMixRenderer.Track>()
             val synthesis = InstrumentSynthesis(context)
+            val checkpoints = SynthesisCheckpoint(File(context.cacheDir,"replacement-checkpoints"))
             for ((index,entry) in source.entries.withIndex()) {
                 if(cancelled()) throw CancellationException()
                 val (name,wav)=entry
                 validate(wav,frames)
-                val pcm=File(work,"track-$index.pcm")
+                var pcm=File(work,"track-$index.pcm")
                 val replacement=choices[name]
                 if(replacement!=null) {
-                    synthesis.render(replacement.choice,replacement.midi,pcm,frames,cancelled)
+                    pcm = checkpoints.render(synthesis,replacement.choice,replacement.midi,frames,cancelled)
                 } else {
                     check(work.usableSpace>=frames*4+16L*1024*1024)
                     wav.inputStream().buffered().use { input ->
