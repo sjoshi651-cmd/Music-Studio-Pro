@@ -14,6 +14,34 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
+    private var pendingWavExport: File? = null
+    private val createWavDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
+        val source = pendingWavExport
+        pendingWavExport = null
+        if (uri != null && source != null) {
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        require(source.isFile && source.length() > 44) { "Rendered WAV is missing" }
+                        val output = requireNotNull(contentResolver.openOutputStream(uri, "wt"))
+                        output.use { out -> source.inputStream().buffered().use { it.copyTo(out) } }
+                    }
+                }
+                status.text = result.fold({ "Final WAV saved successfully" }, { "WAV export failed: "+it.message })
+            }
+        }
+    }
+    private fun exportConfirmedWav(file: File) {
+        check(pendingWavExport == null) { "An export is already pending" }
+        require(file.isFile && file.length() > 44)
+        pendingWavExport = file
+        try {
+            createWavDocument.launch("Music-Studio-Pro-"+System.currentTimeMillis()+".wav")
+        } catch (e: Exception) {
+            pendingWavExport = null
+            throw e
+        }
+    }
     private var player: MediaPlayer? = null
     private var playingStem = false
     private var activeStem: File? = null
@@ -736,6 +764,13 @@ class MainActivity : AppCompatActivity() {
         val open = Button(this).apply { text = "6. Select replacement instruments" }
         panel.addView(open)
         stems.addView(panel)
+        panel.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) {}
+            override fun onViewDetachedFromWindow(v: android.view.View) {
+                playbackPanel?.close()
+                playbackPanel = null
+            }
+        })
         open.setOnClickListener {
             if (separating || advancedBusy || generation != importGeneration) return@setOnClickListener
             open.isEnabled = false
@@ -848,7 +883,7 @@ class MainActivity : AppCompatActivity() {
                                             runCatching {
                                                 releasePlayback()
                                                 val controls = com.musicstudiopro.replacement.FullMixPlaybackPanel(this@MainActivity, preview, request, audio, { persist() }, { file ->
-                                                    status.text = "Confirmed WAV ready: "+file.absolutePath
+                                                    exportConfirmedWav(file)
                                                 })
                                                 playbackPanel = controls
                                                 panel.addView(controls.view)
