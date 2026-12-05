@@ -34,12 +34,12 @@ class InstrumentSynthesis(private val context: Context) {
     @Synchronized
     fun render(choice: Choice, midi: File, output: File, frames: Long,
                cancelled: () -> Boolean = { false }): File {
-        require(frames in 1..(Long.MAX_VALUE/4-441000))
+        require(frames in 1..(Long.MAX_VALUE/8-441000))
         require(choice.preset in presets(choice.soundFont))
         require(!output.exists())
         val parent = requireNotNull(output.absoluteFile.parentFile)
         check(parent.isDirectory || parent.mkdirs())
-        check(parent.usableSpace >= frames*4 + 441000L*4)
+        check(parent.usableSpace >= (frames+441000L)*4 + 16L*1024*1024) { "Insufficient storage for replacement synthesis" }
         val tmp = File.createTempFile("replacement-", ".pcm",parent)
         try {
             if(cancelled()) throw java.util.concurrent.CancellationException()
@@ -47,7 +47,22 @@ class InstrumentSynthesis(private val context: Context) {
                 choice.preset.bank,choice.preset.program,cancelled)
             if(cancelled()) throw java.util.concurrent.CancellationException()
             // Pad short renders with silence; trim tails beyond original song duration.
-            RandomAccessFile(tmp,"rw").use { it.setLength(frames*4); it.fd.sync() }
+            RandomAccessFile(tmp,"rw").use { pcm ->
+                require(pcm.length()%4==0L)
+                val target=frames*4
+                if(pcm.length()>target) pcm.setLength(target)
+                else if(pcm.length()<target) {
+                    pcm.seek(pcm.length())
+                    val silence=ByteArray(65536)
+                    while(pcm.filePointer<target) {
+                        if(cancelled()) throw java.util.concurrent.CancellationException()
+                        pcm.write(silence,0,minOf(silence.size.toLong(),target-pcm.filePointer).toInt())
+                    }
+                }
+                pcm.fd.sync()
+                check(pcm.length()==target)
+            }
+            if(cancelled()) throw java.util.concurrent.CancellationException()
             check(tmp.renameTo(output))
             return output
         } finally { tmp.delete() }
