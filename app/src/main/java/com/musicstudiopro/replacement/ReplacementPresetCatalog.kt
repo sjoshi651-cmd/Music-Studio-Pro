@@ -13,7 +13,7 @@ object ReplacementPresetCatalog {
         val bpmHint get() = IndianSoundCatalog.bpmHint(preset.name)
     }
     data class Result(val entries: List<Entry>, val rejected: List<String>)
-    private fun reserved(file: File): Boolean = file.name.matches(Regex("(?i)(?:local-)?SSCANINDIA(?:-[0-9]+)?\\.sf2"))
+    private fun reserved(file: File): Boolean = ReplacementSoundFontPolicy.reservedName(file)
     private fun fingerprint(file: File): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
@@ -31,9 +31,9 @@ object ReplacementPresetCatalog {
         val rejected = mutableListOf<String>()
         // Identify byte-identical copies even when their filenames differ.
         val reservedFiles = files.filter { reserved(it) }
-        val reservedSizes = reservedFiles.map { it.length() }.toSet() + 256616602L
+        val reservedSizes = reservedFiles.map { it.length() }.toSet() + ReplacementSoundFontPolicy.RESERVED_SIZE
         val reservedHashes = reservedFiles.mapNotNull { runCatching { fingerprint(it) }.getOrNull() }.toSet() +
-            "50297f0182d4b67f27069ef477986b4fbc9c35a44ed4a358216512ff7e96d42d"
+            ReplacementSoundFontPolicy.RESERVED_SHA256
         for (file in files.distinctBy { it.absolutePath }) {
             if (reserved(file)) continue
             if (file.length() in reservedSizes) {
