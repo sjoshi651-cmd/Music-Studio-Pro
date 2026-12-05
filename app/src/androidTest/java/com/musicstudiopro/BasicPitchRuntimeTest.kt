@@ -1,0 +1,62 @@
+package com.musicstudiopro
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.DataOutputStream
+import android.net.Uri
+import kotlin.math.*
+
+@RunWith(AndroidJUnit4::class)
+class BasicPitchRuntimeTest {
+    @Test fun overlappingNotesAndMidiMetadata() {
+        val decoder = BasicPitchEngine.NoteDecoder()
+        for (frame in 0L..30L) {
+            val n = FloatArray(88)
+            val o = FloatArray(88)
+            val c = FloatArray(264)
+            if(frame in 2L..20L) { n[39]=0.8f; c[117]=0.9f }
+            if(frame in 8L..25L) { n[46]=0.7f; c[138]=0.9f }
+            if(frame==2L) o[39]=0.9f
+            if(frame==8L) o[46]=0.9f
+            decoder.accept(frame,n,o,c)
+        }
+        val notes=decoder.finish(1.0)
+        assertEquals(listOf(60,67),notes.map{it.pitch})
+        assertTrue(notes[0].end>notes[1].start)
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val output=File(context.cacheDir,"test-"+java.util.UUID.randomUUID()+".mid")
+        try {
+            MidiWriter.write(notes,output,90.0,"C major")
+            val bytes=output.readBytes()
+            assertEquals("MThd",String(bytes,0,4,Charsets.US_ASCII))
+            assertTrue(bytes.asList().windowed(5).any{it==listOf(0xff.toByte(),0x59.toByte(),2.toByte(),0.toByte(),0.toByte())})
+        } finally { output.delete() }
+    }
+    @Test fun actualModelInference() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val wav=File(context.cacheDir,"pitch-"+java.util.UUID.randomUUID()+".wav")
+        val rate=22050
+        val frames=rate*3
+        try {
+            DataOutputStream(wav.outputStream().buffered()).use { out ->
+                fun le32(v:Int)=out.writeInt(Integer.reverseBytes(v))
+                fun le16(v:Int)=out.writeShort(java.lang.Short.reverseBytes(v.toShort()).toInt())
+                out.writeBytes("RIFF");le32(36+frames*2);out.writeBytes("WAVEfmt ");le32(16)
+                le16(1);le16(1);le32(rate);le32(rate*2);le16(2);le16(16)
+                out.writeBytes("data");le32(frames*2)
+                repeat(frames){i ->
+                    val t=i.toDouble()/rate
+                    val v=if(t in 0.2..2.6) (sin(2*PI*440*t)+0.3*sin(2*PI*880*t))*10000 else 0.0
+                    le16(v.toInt())
+                }
+            }
+            val notes=BasicPitchEngine(context).transcribe(Uri.fromFile(wav))
+            assertTrue("Expected A4 in transcription",notes.any{it.pitch==69 && it.end-it.start>0.2})
+            assertTrue(notes.all{it.start>=0 && it.end<=3.001 && it.end>it.start})
+        } finally { wav.delete() }
+    }
+}
