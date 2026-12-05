@@ -521,6 +521,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { resumeMidiBatch() }
         })
         root.addView(Button(this).apply {
+            text = "MIDI checkpoint storage"
+            setOnClickListener { showMidiCheckpointStorage() }
+        })
+        root.addView(Button(this).apply {
             text = "Instrument Library"
             setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
         })
@@ -719,6 +723,37 @@ class MainActivity : AppCompatActivity() {
                 startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey)
             }
         })
+    }
+    private fun showMidiCheckpointStorage() {
+        if (advancedBusy || separating || midiJob?.isActive == true) {
+            status.text = "Wait for current processing."
+            return
+        }
+        val root = File(filesDir,"midi")
+        val pending = getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")
+        val checkpoints = root.listFiles().orEmpty().filter { it.isDirectory &&
+            it.name.matches(Regex("[0-9a-f]{64}")) }.flatMap { dir ->
+            dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".pitch-checkpoint") &&
+                it.canonicalFile.parentFile == dir.canonicalFile }
+        }
+        val bytes = checkpoints.sumOf { it.length() }
+        val builder = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("MIDI checkpoint storage")
+            .setMessage("Saved inference checkpoints: "+checkpoints.size+"\nStorage: "+(bytes/1048576)+" MiB\n"+
+                if(pending) "A pending conversion exists. Resume it before clearing checkpoints."
+                else "Clearing checkpoints does not remove MIDI files, original audio, stems or AI models.")
+            .setNegativeButton("Close",null)
+        if(!pending && checkpoints.isNotEmpty()) builder.setPositiveButton("Clear checkpoints") { _,_ ->
+            if (advancedBusy || separating || midiJob?.isActive == true ||
+                getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
+                status.text="Cleanup unavailable during pending processing."
+            } else {
+                var removed=0
+                for(file in checkpoints) if(file.delete()) removed++
+                status.text="Removed $removed of ${checkpoints.size} temporary checkpoints."
+            }
+        }
+        builder.show()
     }
     private fun resumeMidiBatch() {
         if (separating || advancedBusy || midiJob?.isActive == true) return
