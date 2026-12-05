@@ -18,7 +18,7 @@ class BasicPitchEngine(private val context: Context) {
         const val HOP = 256
         const val ROWS = 172
         const val OVERLAP = 30
-        const val STRIDE = WINDOW - OVERLAP * HOP
+        const val STRIDE = (ROWS - OVERLAP) * HOP
     }
     fun transcribe(uri: Uri, cancelled: () -> Boolean = { false },
                    checkpoint: File? = null, progress: (Long) -> Unit = {}): List<Note> {
@@ -59,10 +59,10 @@ class BasicPitchEngine(private val context: Context) {
                 val magic = journal.readInt()
                 val hash = ByteArray(32)
                 journal.readFully(hash)
-                if (magic != 0x42503102 || !hash.contentEquals(identity!!)) journal.setLength(0)
+                if (magic != 0x42503103 || !hash.contentEquals(identity!!)) journal.setLength(0)
             } else journal.setLength(0)
             if (journal.length()==0L) {
-                journal.writeInt(0x42503102); journal.write(identity!!)
+                journal.writeInt(0x42503103); journal.write(identity!!)
             }
             journal.setLength(header+(journal.length()-header)/record*record)
         }
@@ -72,9 +72,7 @@ class BasicPitchEngine(private val context: Context) {
         var used = OVERLAP * HOP / 2
         var samples = 0L
         var frame = 0L
-        var phase = 0L
-        var sum = 0.0
-        var count = 0
+        var resampler: Resampler? = null
         var sourceRate = 0
         OrtSession.SessionOptions().use { options ->
             options.setIntraOpNumThreads(2)
@@ -153,26 +151,18 @@ class BasicPitchEngine(private val context: Context) {
                 }
                 AudioDecoder.decode(context,uri,cancelled) { pcm, rate, channels ->
                     require(rate > 0 && channels > 0)
-                    if (sourceRate == 0) sourceRate = rate
+                    if (sourceRate == 0) {
+                        sourceRate = rate
+                        resampler = Resampler(rate, ::append)
+                    }
                     require(sourceRate == rate)
                     for (i in pcm.indices step channels) {
                         var mono = 0.0
                         for (c in 0 until channels) mono += pcm[i+c]
-                        sum += mono/channels
-                        count++
-                        phase += RATE
-                        if (phase >= rate) {
-                            val value = (sum/count).toFloat()
-                            while (phase >= rate) {
-                                phase -= rate
-                                append(value)
-                            }
-                            sum = 0.0
-                            count = 0
-                        }
+                        resampler!!.accept((mono/channels).toFloat())
                     }
                 }
-                if (count > 0) append((sum/count).toFloat())
+                resampler?.finish()
                 while (frame * HOP < samples) {
                     window.fill(0f,used)
                     infer(true)
@@ -183,6 +173,49 @@ class BasicPitchEngine(private val context: Context) {
         }
         return decoder.finish(samples.toDouble()/RATE)
         } finally { journal?.close() }
+    }
+
+    /** Rational-clock windowed sinc resampler with bounded history and zero-phase alignment. */
+    class Resampler(private val rate: Int, private val emit: (Float)->Unit) {
+        private val radius = 32
+        private val ring = FloatArray(128)
+        private var count = 0L
+        private var output = 0L
+        private val cutoff = min(1.0,RATE.toDouble()/rate)*0.94
+        init { require(rate in 1000..384000) }
+        fun accept(value: Float) {
+            require(value.isFinite())
+            ring[(count%ring.size).toInt()] = value
+            count++
+            drain(false)
+        }
+        private fun drain(final: Boolean) {
+            while (true) {
+                val numerator = output*rate
+                val center = numerator/RATE
+                if (final) {
+                    if (numerator >= count*RATE) break
+                } else if (center+radius >= count) break
+                val fraction = (numerator%RATE).toDouble()/RATE
+                var sum = 0.0
+                var norm = 0.0
+                for (k in -radius+1..radius) {
+                    val distance = k-fraction
+                    val x = PI*cutoff*distance
+                    val sinc = if(abs(x)<1e-12) cutoff else cutoff*sin(x)/x
+                    val weight = sinc*(0.5+0.5*cos(PI*distance/radius))
+                    val index = center+k
+                    if(index in 0 until count) {
+                        check(count-index<=ring.size)
+                        sum += ring[(index%ring.size).toInt()]*weight
+                    }
+                    norm += weight
+                }
+                emit((sum/norm).toFloat().coerceIn(-1f,1f))
+                output++
+            }
+        }
+        fun finish() = drain(true)
     }
 
     /** Independent per-pitch state permits overlapping notes and repeated onsets. */
