@@ -69,8 +69,8 @@ class FullMixPlaybackPanel(
         if (closed) return
         closed = true
         player.close()
-        // Original is preview-only; modified may still be needed by the document picker.
-        audio.original.delete()
+        PreviewFileOwnership.closePreview(audio.original)
+        PreviewFileOwnership.closePreview(audio.modified)
         confirm.isEnabled = false
         export.isEnabled = false
     }
