@@ -11,7 +11,7 @@ class ReplacementMixEngine(private val context: Context) {
     @Synchronized
     fun render(originals: Map<String,File>, replacements: Map<String,Replacement>,
                frames: Long, cancelled: () -> Boolean = { false },
-               progress: (Double) -> Unit = {}): File {
+               progress: (Double) -> Unit = {}): File = synchronized(SynthesisCheckpoint.mixLock) {
         require(originals.isNotEmpty() && replacements.keys.all { it in originals })
         require(frames in 1..1073741814L)
         val source = originals.toSortedMap()
@@ -19,10 +19,11 @@ class ReplacementMixEngine(private val context: Context) {
         require(source.values.map { it.canonicalPath }.distinct().size == source.size)
         val work = File(context.cacheDir,"replacement-work-"+java.util.UUID.randomUUID())
         check(work.mkdirs())
+        val checkpoints = SynthesisCheckpoint(File(context.cacheDir,"replacement-checkpoints"))
         try {
+            checkpoints.prune()
             val tracks = ArrayList<PcmMixRenderer.Track>()
             val synthesis = InstrumentSynthesis(context)
-            val checkpoints = SynthesisCheckpoint(File(context.cacheDir,"replacement-checkpoints"))
             for ((index,entry) in source.entries.withIndex()) {
                 if(cancelled()) throw CancellationException()
                 val (name,wav)=entry
@@ -58,9 +59,12 @@ class ReplacementMixEngine(private val context: Context) {
                 progress(0.8*(index+1)/source.size)
             }
             check(work.usableSpace>=44+frames*4+16L*1024*1024)
-            return FullTrackRenderer(File(context.cacheDir,"replacement-full-mixes"))
+            FullTrackRenderer(File(context.cacheDir,"replacement-full-mixes"))
                 .render(tracks,44100,frames,cancelled){progress(0.8+0.2*it)}
-        } finally { work.deleteRecursively() }
+        } finally {
+            work.deleteRecursively()
+            runCatching { checkpoints.prune() }
+        }
     }
     private fun validate(file: File, frames: Long) {
         require(file.isFile && file.length()==44+frames*4)
