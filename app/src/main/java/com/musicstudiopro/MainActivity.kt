@@ -743,7 +743,7 @@ class MainActivity : AppCompatActivity() {
                                     if (paused.get()) break
                                     val destination = File(directory,name+".mid")
                                     if (destination.isFile && destination.length()>22) continue
-                                    val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false || paused.get()}) { samples ->
+                                    val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false || paused.get()},File(directory,name+".pitch-checkpoint")) { samples ->
                                         runOnUiThread { if(importGeneration==generation) dialog.setMessage(
                                             "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
                                     }
@@ -754,8 +754,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         if(importGeneration==generation) status.text = result.fold(
-                            {if(paused.get()) "Paused. Tap Step 5 again with the same selection to resume." else "MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
-                            {if(paused.get()) "Paused. Tap Step 5 again with the same selection to resume." else it.message ?: "MIDI conversion failed"})
+                            {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else "MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
+                            {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else it.message ?: "MIDI conversion failed"})
                     } finally {
                         dialog.dismiss()
                         advancedBusy = false
