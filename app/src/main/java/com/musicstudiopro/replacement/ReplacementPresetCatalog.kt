@@ -8,7 +8,9 @@ import java.io.File
 object ReplacementPresetCatalog {
     data class Entry(val file: File, val preset: SoundFontPresets.Preset,
                      val categories: List<String>) {
-        val percussion: Boolean get() = preset.bank == 128
+        val kind get() = IndianSoundCatalog.playbackKind(preset.name, preset.bank)
+        val percussion: Boolean get() = kind == IndianSoundCatalog.PlaybackKind.GM_DRUM_KIT
+        val bpmHint get() = IndianSoundCatalog.bpmHint(preset.name)
     }
     data class Result(val entries: List<Entry>, val rejected: List<String>)
     fun discover(files: List<File>): Result {
@@ -29,7 +31,7 @@ object ReplacementPresetCatalog {
             .thenBy { it.file.name }.thenBy { it.preset.bank }.thenBy { it.preset.program }), rejected)
     }
     fun choices(result: Result, percussion: Boolean, query: String = ""): List<Entry> =
-        result.entries.filter { entry -> entry.percussion == percussion &&
+        result.entries.filter { entry -> (if (percussion) entry.percussion else entry.kind == IndianSoundCatalog.PlaybackKind.MELODIC) &&
             (query.isBlank() || entry.preset.name.contains(query, true) ||
                 entry.categories.any { it.contains(query, true) } ||
                 IndianSoundCatalog.matches(entry.preset.name, query)) }
