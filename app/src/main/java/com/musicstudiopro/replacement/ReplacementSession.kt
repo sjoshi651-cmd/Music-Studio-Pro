@@ -56,7 +56,7 @@ class ReplacementSession(trackIds: List<String>) {
     fun confirm(id: String) {
         val current = track(id)
         require(current.instrument == null || current.previewed) { "Listen to replacement preview first" }
-        remember()
+        // Confirmation is not an instrument edit: preserve undo and redo history.
         replace(current.copy(confirmed = true))
     }
     private fun restore(saved: List<Track>) {
