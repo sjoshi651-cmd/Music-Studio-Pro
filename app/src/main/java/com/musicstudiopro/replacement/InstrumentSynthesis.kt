@@ -34,6 +34,7 @@ class InstrumentSynthesis(private val context: Context) {
     @Synchronized
     fun render(choice: Choice, midi: File, output: File, frames: Long,
                cancelled: () -> Boolean = { false }): File {
+        ReplacementSoundFontPolicy.requireAllowed(choice.soundFont, cancelled)
         require(frames in 1..(Long.MAX_VALUE/8-441000))
         require(choice.preset in presets(choice.soundFont, choice.preset.bank == 128))
         require(!output.exists())
