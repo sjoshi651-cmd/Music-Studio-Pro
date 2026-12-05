@@ -529,7 +529,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
         })
         root.addView(TextView(this).apply {
-            text = "Development build: instrument identification is experimental; stem separation is experimental; replacement is not yet enabled."
+            text = "Development build: instrument identification is experimental; stem separation is experimental; replacement selection is experimental; rendering is not yet enabled."
         })
         setContentView(ScrollView(this).apply { addView(root) })
     }
@@ -552,7 +552,7 @@ class MainActivity : AppCompatActivity() {
                 "10. Run Step 4 again and wait for processing to finish.",
                 "Instrument Library: import or download SF2 soundpacks.",
                 "Internet is needed only for optional downloads. Audio processing stays offline.",
-                "Instrument replacement and final export are not yet available in this development build."
+                "Instrument selection is available after separation; replacement rendering and final export are not yet available."
             ).joinToString("\n\n")
         }
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Music Studio Pro — Step-by-step guide")
@@ -713,6 +713,63 @@ class MainActivity : AppCompatActivity() {
     private var midiJob: kotlinx.coroutines.Job? = null
     private var estimatedBpm: Double? = null
     private var estimatedKey: String? = null
+    private fun addReplacementSelection(files: Map<String, File>) {
+        val session = com.musicstudiopro.replacement.ReplacementSession(files.keys.sorted())
+        val generation = importGeneration
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val open = Button(this).apply { text = "6. Select replacement instruments" }
+        panel.addView(open)
+        stems.addView(panel)
+        open.setOnClickListener {
+            if (separating || advancedBusy || generation != importGeneration) return@setOnClickListener
+            open.isEnabled = false
+            lifecycleScope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val fonts = com.musicstudiopro.replacement.InstrumentSynthesis(this@MainActivity).soundFonts()
+                            com.musicstudiopro.replacement.ReplacementPresetCatalog.discover(fonts)
+                        }
+                    }
+                    if (generation != importGeneration || !panel.isAttachedToWindow) return@launch
+                    result.onSuccess { catalog ->
+                        val controller = com.musicstudiopro.replacement.ReplacementSelectionController(session, catalog)
+                        while (panel.childCount > 1) panel.removeViewAt(1)
+                        val summary = TextView(this@MainActivity)
+                        panel.addView(summary)
+                        fun refresh() {
+                            summary.text = session.snapshot().joinToString("\n") { track ->
+                                val label = track.instrument?.let { instrument ->
+                                    runCatching { controller.resolve(instrument).preset.name }.getOrDefault("Unavailable preset")
+                                } ?: "Original"
+                                track.id + ": " + label
+                            }
+                        }
+                        for (name in files.keys.sorted()) {
+                            panel.addView(Button(this@MainActivity).apply {
+                                text = "Choose: " + name
+                                setOnClickListener {
+                                    val percussion = com.musicstudiopro.replacement.PercussionTargets.choices(name).isNotEmpty()
+                                    controller.show(this@MainActivity, name, percussion) { refresh() }
+                                }
+                            })
+                        }
+                        panel.addView(Button(this@MainActivity).apply {
+                            text = "Undo selection"
+                            setOnClickListener { controller.undo(); refresh() }
+                        })
+                        panel.addView(Button(this@MainActivity).apply {
+                            text = "Redo selection"
+                            setOnClickListener { controller.redo(); refresh() }
+                        })
+                        refresh()
+                        status.text = if (catalog.entries.isEmpty()) "Import an SF2 sound pack first."
+                            else "Replacement selection ready. Rendering integration pending."
+                    }.onFailure { status.text = it.message ?: "Preset discovery failed" }
+                } finally { open.isEnabled = true }
+            }
+        }
+    }
     private fun addMidiConversion(files: Map<String, File>) {
         stems.addView(Button(this).apply {
             text = "5. Convert selected stems to MIDI"
@@ -911,6 +968,7 @@ class MainActivity : AppCompatActivity() {
                         (if (missing.isEmpty()) "" else "\nNo individual stem available: " + missing.joinToString())
                     addGroupPreview(output.files)
                     addMidiConversion(output.files)
+                    addReplacementSelection(output.files)
                     for((name,file) in output.files) {
                         stems.addView(CheckBox(this@MainActivity).apply {
                             text=name
