@@ -413,6 +413,7 @@ class MainActivity : AppCompatActivity() {
             releasePlayback()
             importGeneration++
             estimatedBpm = null
+            estimatedKey = null
             baseCache = null
             refinedCache = null
             selected = uri
@@ -703,6 +704,7 @@ class MainActivity : AppCompatActivity() {
             output.files.values.all { it.isFile && it.length() == 44 + output.frames * 4 }
     private var midiJob: kotlinx.coroutines.Job? = null
     private var estimatedBpm: Double? = null
+    private var estimatedKey: String? = null
     private fun addMidiConversion(files: Map<String, File>) {
         stems.addView(Button(this).apply {
             text = "5. Convert selected stems to MIDI"
@@ -712,37 +714,48 @@ class MainActivity : AppCompatActivity() {
                 if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
                 val generation = importGeneration
                 val bpm = estimatedBpm ?: 120.0
-                val directory = File(filesDir,"midi/"+java.util.UUID.randomUUID())
+                val key = estimatedKey
+                // Stable batch identity includes immutable session stem paths and metadata.
+                val identity = chosen.sortedBy { it.first }.joinToString("|") {
+                    it.first + ":" + it.second.absolutePath + ":" + it.second.length() + ":" + it.second.lastModified()
+                } + "|$bpm|$key|v2"
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                val directory = File(filesDir,"midi/"+digest)
+                val paused = java.util.concurrent.atomic.AtomicBoolean(false)
                 advancedBusy = true
                 isEnabled = false
                 val dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Offline audio to MIDI")
                     .setMessage("Converting selected stems. Audio stays on this device.")
-                    .setCancelable(false).setNegativeButton("Cancel",null).create()
+                    .setCancelable(false).setNegativeButton("Pause",null).create()
                 dialog.show()
-                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener { midiJob?.cancel() }
+                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener { paused.set(true); dialog.setMessage("Pausing at the next processing boundary...") }
                 midiJob = lifecycleScope.launch {
                     try {
                         val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                         val result = withContext(Dispatchers.IO) {
                             runCatching {
-                                check(directory.mkdirs())
+                                check(directory.isDirectory || directory.mkdirs())
                                 val engine = BasicPitchEngine(this@MainActivity)
                                 for ((index, entry) in chosen.withIndex()) {
                                     val (name,file) = entry
-                                    val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false}) { samples ->
+                                    if (paused.get()) break
+                                    val destination = File(directory,name+".mid")
+                                    if (destination.isFile && destination.length()>22) continue
+                                    val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false || paused.get()}) { samples ->
                                         runOnUiThread { if(importGeneration==generation) dialog.setMessage(
                                             "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
                                     }
                                     if(job?.isActive==false) throw java.util.concurrent.CancellationException()
-                                    MidiWriter.write(notes,File(directory,name+".mid"),bpm)
+                                    MidiWriter.write(notes,destination,bpm,key)
                                 }
                                 directory
                             }
                         }
                         if(importGeneration==generation) status.text = result.fold(
-                            {"MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
-                            {it.message ?: "MIDI conversion failed"})
+                            {if(paused.get()) "Paused. Tap Step 5 again with the same selection to resume." else "MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
+                            {if(paused.get()) "Paused. Tap Step 5 again with the same selection to resume." else it.message ?: "MIDI conversion failed"})
                     } finally {
                         dialog.dismiss()
                         advancedBusy = false
@@ -920,6 +933,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (selected == uri) {
                 estimatedBpm = Regex("Estimated BPM: ([0-9]+(?:[.,][0-9]+)?)").find(report)?.groupValues?.get(1)?.replace(',','.')?.toDoubleOrNull()
+                estimatedKey = Regex("Estimated key: ([^\\n]+)").find(report)?.groupValues?.get(1)?.takeUnless { it == "uncertain" }
                 status.text = report
             }
             inspect.isEnabled = selected != null
