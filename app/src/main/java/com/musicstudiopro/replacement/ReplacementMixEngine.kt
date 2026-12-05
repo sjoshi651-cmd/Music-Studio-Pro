@@ -59,8 +59,38 @@ class ReplacementMixEngine(private val context: Context) {
                 progress(0.8*(index+1)/source.size)
             }
             check(work.usableSpace>=44+frames*4+16L*1024*1024)
-            FullTrackRenderer(File(context.cacheDir,"replacement-full-mixes"))
+            val cache = File(context.cacheDir,"replacement-full-mixes")
+            val cached = FullTrackRenderer(cache)
                 .render(tracks,44100,frames,cancelled){progress(0.8+0.2*it)}
+            cached.setLastModified(System.currentTimeMillis())
+            // Give each preview independent ownership, even when A and B are identical.
+            val owned = File.createTempFile("preview-", ".wav", context.cacheDir)
+            try {
+                cached.inputStream().buffered().use { input ->
+                    owned.outputStream().buffered().use { out ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            if (cancelled()) throw CancellationException()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer,0,n)
+                        }
+                    }
+                }
+                check(owned.length() == cached.length())
+                owned
+            } catch (e: Throwable) {
+                owned.delete()
+                throw e
+            } finally {
+                val entries = cache.listFiles().orEmpty().filter { it.isFile && it.name.matches(Regex("[0-9a-f]{64}\\.wav")) }.sortedBy { it.lastModified() }
+                var total = entries.sumOf { it.length() }
+                for (entry in entries) {
+                    if (total <= 256L*1024*1024 && cache.usableSpace >= 128L*1024*1024) break
+                    val bytes = entry.length()
+                    if (entry.delete()) total -= bytes
+                }
+            }
         } finally {
             work.deleteRecursively()
             runCatching { checkpoints.prune() }
