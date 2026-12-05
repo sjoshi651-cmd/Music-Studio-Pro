@@ -27,6 +27,8 @@ object ReplacementSelectionDialog {
         val list = ListView(context)
         panel.addView(search)
         panel.addView(status)
+        val unavailable = TextView(context)
+        panel.addView(unavailable)
         panel.addView(list, LinearLayout.LayoutParams(-1,
             (300 * context.resources.displayMetrics.density).toInt()))
         var choices = emptyList<ReplacementPresetCatalog.Entry>()
@@ -34,6 +36,15 @@ object ReplacementSelectionDialog {
             choices = ReplacementPresetCatalog.choices(catalog, percussion, query.trim())
             status.text = if (choices.isEmpty()) "No matching installed presets"
                 else "${choices.size} available presets"
+            val matching = catalog.entries.filter { entry ->
+                query.isBlank() || entry.preset.name.contains(query, true) ||
+                    entry.categories.any { it.contains(query, true) } ||
+                    com.musicstudiopro.soundpacks.IndianSoundCatalog.matches(entry.preset.name, query)
+            }
+            val loops = matching.count { it.kind == com.musicstudiopro.soundpacks.IndianSoundCatalog.PlaybackKind.LOOP_CANDIDATE }
+            val drums = matching.count { it.kind == com.musicstudiopro.soundpacks.IndianSoundCatalog.PlaybackKind.PERCUSSION_UNVERIFIED }
+            unavailable.text = if (loops + drums == 0) "" else
+                "$loops loop candidates and $drums non-GM percussion presets require playback mapping before replacement."
             list.adapter = ArrayAdapter(context, android.R.layout.simple_list_item_1,
                 choices.map { entry ->
                     "${entry.preset.name} — ${entry.file.name} [${entry.preset.bank}:${entry.preset.program}]"
