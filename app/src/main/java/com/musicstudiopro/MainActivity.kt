@@ -716,6 +716,21 @@ class MainActivity : AppCompatActivity() {
     private fun addReplacementSelection(files: Map<String, File>) {
         val session = com.musicstudiopro.replacement.ReplacementSession(files.keys.sorted())
         val generation = importGeneration
+        val historyStore = com.musicstudiopro.replacement.ReplacementHistoryStore(File(filesDir, "replacement-history"))
+        var historyKey: String? = null
+        var saveJob: kotlinx.coroutines.Job? = null
+        fun persist() {
+            val key = historyKey ?: return
+            val snapshot = session.history()
+            val previous = saveJob
+            saveJob = lifecycleScope.launch {
+                previous?.join()
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { historyStore.save(key, snapshot) }
+                }
+                result.onFailure { status.text = "Replacement history save failed: " + it.message }
+            }
+        }
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val open = Button(this).apply { text = "6. Select replacement instruments" }
         panel.addView(open)
@@ -728,11 +743,32 @@ class MainActivity : AppCompatActivity() {
                     val result = withContext(Dispatchers.IO) {
                         runCatching {
                             val fonts = com.musicstudiopro.replacement.InstrumentSynthesis(this@MainActivity).soundFonts()
-                            com.musicstudiopro.replacement.ReplacementPresetCatalog.discover(fonts)
+                            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                            for ((name, file) in files.toSortedMap()) {
+                                val label = name.toByteArray(Charsets.UTF_8)
+                                digest.update(java.nio.ByteBuffer.allocate(4).putInt(label.size).array())
+                                digest.update(label)
+                                digest.update(java.nio.ByteBuffer.allocate(8).putLong(file.length()).array())
+                                file.inputStream().buffered().use { input ->
+                                    val buffer = ByteArray(65536)
+                                    while (true) {
+                                        val n = input.read(buffer)
+                                        if (n < 0) break
+                                        digest.update(buffer, 0, n)
+                                    }
+                                }
+                            }
+                            val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                            Triple(com.musicstudiopro.replacement.ReplacementPresetCatalog.discover(fonts),
+                                key, historyStore.load(key))
                         }
                     }
                     if (generation != importGeneration || !panel.isAttachedToWindow) return@launch
-                    result.onSuccess { catalog ->
+                    result.onSuccess { (catalog, key, saved) ->
+                        if (historyKey == null) {
+                            saved?.let { session.restoreHistory(it) }
+                            historyKey = key
+                        }
                         val controller = com.musicstudiopro.replacement.ReplacementSelectionController(session, catalog)
                         while (panel.childCount > 1) panel.removeViewAt(1)
                         val summary = TextView(this@MainActivity)
@@ -750,17 +786,17 @@ class MainActivity : AppCompatActivity() {
                                 text = "Choose: " + name
                                 setOnClickListener {
                                     val percussion = com.musicstudiopro.replacement.PercussionTargets.choices(name).isNotEmpty()
-                                    controller.show(this@MainActivity, name, percussion) { refresh() }
+                                    controller.show(this@MainActivity, name, percussion) { refresh(); persist() }
                                 }
                             })
                         }
                         panel.addView(Button(this@MainActivity).apply {
                             text = "Undo selection"
-                            setOnClickListener { controller.undo(); refresh() }
+                            setOnClickListener { controller.undo(); refresh(); persist() }
                         })
                         panel.addView(Button(this@MainActivity).apply {
                             text = "Redo selection"
-                            setOnClickListener { controller.redo(); refresh() }
+                            setOnClickListener { controller.redo(); refresh(); persist() }
                         })
                         refresh()
                         status.text = if (catalog.entries.isEmpty()) "Import an SF2 sound pack first."
