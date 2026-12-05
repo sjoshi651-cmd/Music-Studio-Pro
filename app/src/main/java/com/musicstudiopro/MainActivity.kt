@@ -412,6 +412,7 @@ class MainActivity : AppCompatActivity() {
             invalidateGroup()
             releasePlayback()
             importGeneration++
+            estimatedBpm = null
             baseCache = null
             refinedCache = null
             selected = uri
@@ -700,6 +701,57 @@ class MainActivity : AppCompatActivity() {
     private fun validCached(output: StemSeparator.Output): Boolean =
         output.frames > 0 && output.files.isNotEmpty() &&
             output.files.values.all { it.isFile && it.length() == 44 + output.frames * 4 }
+    private var midiJob: kotlinx.coroutines.Job? = null
+    private var estimatedBpm: Double? = null
+    private fun addMidiConversion(files: Map<String, File>) {
+        stems.addView(Button(this).apply {
+            text = "5. Convert selected stems to MIDI"
+            setOnClickListener {
+                if (separating || advancedBusy || midiJob?.isActive == true) return@setOnClickListener
+                val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
+                if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
+                val generation = importGeneration
+                val bpm = estimatedBpm ?: 120.0
+                val directory = File(filesDir,"midi/"+java.util.UUID.randomUUID())
+                advancedBusy = true
+                isEnabled = false
+                val dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Offline audio to MIDI")
+                    .setMessage("Converting selected stems. Audio stays on this device.")
+                    .setCancelable(false).setNegativeButton("Cancel",null).create()
+                dialog.show()
+                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener { midiJob?.cancel() }
+                midiJob = lifecycleScope.launch {
+                    try {
+                        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                check(directory.mkdirs())
+                                val engine = BasicPitchEngine(this@MainActivity)
+                                for ((index, entry) in chosen.withIndex()) {
+                                    val (name,file) = entry
+                                    val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false}) { samples ->
+                                        runOnUiThread { if(importGeneration==generation) dialog.setMessage(
+                                            "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
+                                    }
+                                    if(job?.isActive==false) throw java.util.concurrent.CancellationException()
+                                    MidiWriter.write(notes,File(directory,name+".mid"),bpm)
+                                }
+                                directory
+                            }
+                        }
+                        if(importGeneration==generation) status.text = result.fold(
+                            {"MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
+                            {it.message ?: "MIDI conversion failed"})
+                    } finally {
+                        dialog.dismiss()
+                        advancedBusy = false
+                        isEnabled = true
+                    }
+                }
+            }
+        })
+    }
     private fun separateAudio() {
         val uri=selected ?: return
         if(separating || advancedBusy) return
@@ -773,6 +825,7 @@ class MainActivity : AppCompatActivity() {
                     status.text = output.files.size.toString() + " stems ready. " + mapped.size + " selected from identification." +
                         (if (missing.isEmpty()) "" else "\nNo individual stem available: " + missing.joinToString())
                     addGroupPreview(output.files)
+                    addMidiConversion(output.files)
                     for((name,file) in output.files) {
                         stems.addView(CheckBox(this@MainActivity).apply {
                             text=name
@@ -865,7 +918,10 @@ class MainActivity : AppCompatActivity() {
                         "\nAsset presence does not establish inference compatibility."
                 }.getOrElse { it.message ?: "Inspection failed." }
             }
-            if (selected == uri) status.text = report
+            if (selected == uri) {
+                estimatedBpm = Regex("Estimated BPM: ([0-9]+(?:[.,][0-9]+)?)").find(report)?.groupValues?.get(1)?.replace(',','.')?.toDoubleOrNull()
+                status.text = report
+            }
             inspect.isEnabled = selected != null
         }
     }
