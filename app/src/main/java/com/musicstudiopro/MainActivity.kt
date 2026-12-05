@@ -475,6 +475,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } else null
         }
+        runCatching { com.musicstudiopro.replacement.OrphanPreviewCleanup.once(cacheDir, pendingWavExport) }
         val prefs=getSharedPreferences("advanced-models",MODE_PRIVATE)
         useDrum=prefs.getBoolean("drums",false)
         chosenRoformer.addAll(prefs.getStringSet("models",emptySet()).orEmpty())
