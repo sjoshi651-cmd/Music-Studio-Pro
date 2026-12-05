@@ -806,6 +806,8 @@ class MainActivity : AppCompatActivity() {
                             historyKey = key
                         }
                         val controller = com.musicstudiopro.replacement.ReplacementSelectionController(session, catalog)
+                        playbackPanel?.close()
+                        playbackPanel = null
                         while (panel.childCount > 1) panel.removeViewAt(1)
                         val summary = TextView(this@MainActivity)
                         panel.addView(summary)
@@ -878,7 +880,10 @@ class MainActivity : AppCompatActivity() {
                                                 }
                                             }
                                         }
-                                        if (generation != importGeneration || !panel.isAttachedToWindow) return@launch
+                                        if (generation != importGeneration || !panel.isAttachedToWindow) {
+                                            result.getOrNull()?.let { it.original.delete(); it.modified.delete() }
+                                            return@launch
+                                        }
                                         result.onSuccess { audio ->
                                             runCatching {
                                                 releasePlayback()
@@ -888,7 +893,7 @@ class MainActivity : AppCompatActivity() {
                                                 playbackPanel = controls
                                                 panel.addView(controls.view)
                                                 status.text = "A/B preview ready"
-                                            }.onFailure { status.text = it.message ?: "Preview expired" }
+                                            }.onFailure { audio.original.delete(); audio.modified.delete(); status.text = it.message ?: "Preview expired" }
                                         }.onFailure { status.text = it.message ?: "Rendering failed" }
                                     } finally { advancedBusy = false }
                                 }
@@ -896,7 +901,7 @@ class MainActivity : AppCompatActivity() {
                         })
                         refresh()
                         status.text = if (catalog.entries.isEmpty()) "Import an SF2 sound pack first."
-                            else "Replacement selection ready. Rendering integration pending."
+                            else "Replacement selection ready. Choose instruments and render Step 7."
                     }.onFailure { status.text = it.message ?: "Preset discovery failed" }
                 } finally { open.isEnabled = true }
             }
