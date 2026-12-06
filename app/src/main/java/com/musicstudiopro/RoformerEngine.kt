@@ -32,7 +32,7 @@ class RoformerEngine {
     }
     fun separate(model:Model,other:File,output:File,allowDiagnostic:Boolean=false,cancelled:()->Boolean={false},progress:(Long,Long)->Unit={_,_->}) {
         require(!model.diagnostic || allowDiagnostic){"Production parity required"}
-        require(other.name=="other.wav"){"RoFormer only accepts the HTDemucs other stem"}
+        require(other.name==AdvancedStemPipeline.parentFor(model.target)+".wav"){"RoFormer requires the matching HTDemucs parent stem"}
         require(output.canonicalFile!=other.canonicalFile && output.canonicalFile!=model.file.canonicalFile)
         ModelManager.verifyDigest(model.file,model.sha)
         val expectedFrames = com.musicstudiopro.replacement.AlignedWav.frames(other)
