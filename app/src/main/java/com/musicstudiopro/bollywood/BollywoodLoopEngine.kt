@@ -27,6 +27,25 @@ class BollywoodLoopEngine private constructor(
             val n = minOf(stop - frame, (cycleFrames - offset).toLong(), 4096L).toInt()
             val dest = ((frame - firstFrame) * 2).toInt()
             pcm.copyInto(destination, dest, offset * 2, (offset + n) * 2)
+            // Smooth the join without changing cycle length or musical timing.
+            val fade = minOf(220, cycleFrames / 8)
+            if (fade > 1) {
+                for (i in 0 until n) {
+                    val absolute = frame + i
+                    val phase = offset + i
+                    val gain = minOf(1f, (absolute-startFrame).toFloat()/fade,
+                        (audibleEndFrame-1-absolute).toFloat()/fade).coerceAtLeast(0f)
+                    for (ch in 0..1) {
+                        val index = dest + i*2 + ch
+                        if (repeat && absolute-startFrame >= cycleFrames && phase < fade) {
+                            val weight = phase.toFloat()/fade
+                            val tail = pcm[(cycleFrames-1-phase)*2+ch]
+                            destination[index] = tail*(1f-weight) + destination[index]*weight
+                        }
+                        destination[index] *= gain
+                    }
+                }
+            }
             frame += n
         }
     }
