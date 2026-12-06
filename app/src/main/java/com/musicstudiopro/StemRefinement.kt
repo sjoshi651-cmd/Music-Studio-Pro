@@ -6,7 +6,7 @@ import java.io.*
 object StemRefinement {
     data class Plan(val active:Map<String,File>, val preserved:Map<String,File>)
     fun replace(base:Map<String,File>, parent:String, children:Map<String,File>, residual:File):Plan {
-        require(parent in setOf("drums","other") && parent in base)
+        require(parent in ModelManager.sources && parent in base)
         require(children.isNotEmpty() && children.keys.none { it in base || it=="${parent}_residual" })
         require(children.keys.all { it.matches(Regex("[a-z0-9_-]+")) })
         val all=children.values.toList()+residual
