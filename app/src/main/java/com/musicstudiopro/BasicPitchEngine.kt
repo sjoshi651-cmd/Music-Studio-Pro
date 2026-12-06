@@ -153,7 +153,7 @@ class BasicPitchEngine(private val context: Context) {
                     require(rate > 0 && channels > 0)
                     if (sourceRate == 0) {
                         sourceRate = rate
-                        resampler = Resampler(rate, ::append)
+                        resampler = Resampler(rate, emit = ::append)
                     }
                     require(sourceRate == rate)
                     for (i in pcm.indices step channels) {
@@ -176,15 +176,16 @@ class BasicPitchEngine(private val context: Context) {
     }
 
     /** Rational-clock windowed sinc resampler with bounded history and zero-phase alignment. */
-    class Resampler(private val rate: Int, private val emit: (Float)->Unit) {
+    class Resampler(private val rate: Int, private val targetRate: Int = RATE, private val emit: (Float)->Unit) {
         private val radius = 32
         private val ring = FloatArray(128)
         private var count = 0L
         private var output = 0L
-        private val cutoff = min(1.0,RATE.toDouble()/rate)*0.94
-        init { require(rate in 1000..384000) }
+        private val cutoff = min(1.0,targetRate.toDouble()/rate)*0.94
+        init { require(rate in 1000..384000 && targetRate in 1000..384000) }
         fun accept(value: Float) {
             require(value.isFinite())
+            if (rate == targetRate) { emit(value); return }
             ring[(count%ring.size).toInt()] = value
             count++
             drain(false)
@@ -192,11 +193,11 @@ class BasicPitchEngine(private val context: Context) {
         private fun drain(final: Boolean) {
             while (true) {
                 val numerator = output*rate
-                val center = numerator/RATE
+                val center = numerator/targetRate
                 if (final) {
-                    if (numerator >= count*RATE) break
+                    if (numerator >= count*targetRate) break
                 } else if (center+radius >= count) break
-                val fraction = (numerator%RATE).toDouble()/RATE
+                val fraction = (numerator%targetRate).toDouble()/targetRate
                 var sum = 0.0
                 var norm = 0.0
                 for (k in -radius+1..radius) {
