@@ -31,14 +31,37 @@ class FullTrackRenderer(private val cache: File) {
         val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val output = File(cache, "$key.wav")
         if (cancelled()) throw java.util.concurrent.CancellationException()
-        if (AlignedWav.valid(output,rate,frames)) {
+        val checksum = File(cache,"$key.wav.sha256")
+        if (AlignedWav.valid(output,rate,frames) && checksum.isFile && checksum.length()==64L &&
+            checksum.readText().matches(Regex("[0-9a-f]{64}")) && sha256(output,cancelled)==checksum.readText()) {
             progress(1.0)
             return output
         }
         if (output.exists()) check(output.delete())
+        if (checksum.exists()) check(checksum.delete())
         check(cache.usableSpace >= 44 + frames * 4 + 16L*1024*1024) { "Insufficient space for mix" }
         PcmMixRenderer.render(tracks, output, rate, frames, cancelled, progress)
         check(AlignedWav.valid(output,rate,frames)) { "Invalid rendered WAV" }
+        val hash=sha256(output,cancelled)
+        val temp=File.createTempFile("mix-",".part",cache)
+        try {
+            temp.writeText(hash)
+            check(temp.renameTo(checksum)) { "Cannot publish mix checksum" }
+        } finally { temp.delete() }
         return output
+    }
+    companion object {
+        fun sha256(file: File,cancelled: () -> Boolean = {false}): String {
+            val md=MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer=ByteArray(65536)
+                while(true) {
+                    if(cancelled())throw java.util.concurrent.CancellationException()
+                    val n=input.read(buffer);if(n<0)break
+                    md.update(buffer,0,n)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
     }
 }
