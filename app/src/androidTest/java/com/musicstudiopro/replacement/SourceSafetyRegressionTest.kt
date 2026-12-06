@@ -43,6 +43,19 @@ class SourceSafetyRegressionTest {
         assertFalse(SoundFontPresets.allowedForStandardReplacement(standard))
     }
 
+    @Test fun namedReservedBankDigestExcludesByteIdenticalRenamedCopy() = scratch { dir ->
+        val context=InstrumentationRegistry.getInstrumentation().context
+        val registry=com.musicstudiopro.soundpacks.ReservedSoundFonts(context)
+        val original=File(dir,"SSCANINDIA.sf2").apply { writeBytes(sf2("Unique title "+UUID.randomUUID())) }
+        val renamed=File(dir,"renamed.sf2")
+        original.copyTo(renamed)
+        assertTrue(SoundFontPresets.allowedForStandardReplacement(renamed))
+        registry.rememberNamed(original.name,registry.digest(original))
+        assertFalse(com.musicstudiopro.soundpacks.ReservedSoundFonts(context).allows(renamed))
+        val different=File(dir,"different.sf2").apply { writeBytes(sf2("Other "+UUID.randomUUID())) }
+        assertTrue(registry.allows(different))
+    }
+
     @Test fun generatedMidiMustHaveCompleteHeaderTrackAndEndMarker() = scratch { dir ->
         val file = File(dir,"notes.mid")
         MidiWriter.write(emptyList(),file)
