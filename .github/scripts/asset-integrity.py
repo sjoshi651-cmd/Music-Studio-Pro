@@ -16,6 +16,9 @@ paths += [Path("app/libs/onnxruntime-android-1.32.0.aar")]
 archive = Path(os.environ["RUNNER_TEMP"]) / "fluidsynth-android.zip"
 # SHA-256 from metadata of the exact Drive files provisioned by the project.
 trusted = {
+    "app/src/main/assets/models/Cnn14_16k.onnx.data": "d95f724232bb60b78c8e9ef3e031a599e00be33e8347fbbd6472f6e1348e6a8b",
+    "app/src/main/assets/soundfonts/GeneralUser-GS.sf2": "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe",
+    "app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt": "7b32efefdf95ce38a043799f0659853ddc00fbaa14d8c50f0aca16b9b8b405be",
     "@fluid-archive": "bd857239cceb9ac22e1b3702910b2639f77159be8262ea922a25fd34e66c8141",
     "app/src/main/assets/models/htdemucs.onnx": "68d0bf16428ef66e692cdff8a9ccf28f1ef3f69440d57e58605a4cc55fcc5e74",
     "app/src/main/assets/models/Cnn14_16k.onnx": "ad56b79861aaecc29a27e3e47923954de81418a181135f4d94de8d1a15e0fa9c",
