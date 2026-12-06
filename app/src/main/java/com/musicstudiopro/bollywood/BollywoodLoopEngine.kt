@@ -5,12 +5,31 @@ import kotlin.math.roundToLong
 
 /** Prepared stereo sound; reads bounded blocks without allocating a full-song layer. */
 class BollywoodLoopEngine private constructor(
-    private val pcm: FloatArray,
+    private val pcm: FloatArray?,
+    private val disk: java.io.RandomAccessFile?,
+    val cycleFrames: Int,
     val startFrame: Long,
     val endFrame: Long,
     private val repeat: Boolean
-) {
-    val cycleFrames: Int get() = pcm.size / 2
+) : java.io.Closeable {
+    private val diskBytes = if (disk != null) ByteArray(4096*8) else null
+    private val diskBuffer = diskBytes?.let { java.nio.ByteBuffer.wrap(it) }
+    private val tail = if (disk != null) FloatArray(minOf(220,cycleFrames/8)*2) else null
+    init {
+        if (tail != null && tail.isNotEmpty()) readCycle(cycleFrames-tail.size/2,tail,0,tail.size/2)
+    }
+    private fun readCycle(offset: Int, dest: FloatArray, index: Int, frames: Int) {
+        if (pcm != null) pcm.copyInto(dest,index,offset*2,(offset+frames)*2)
+        else {
+            val file = requireNotNull(disk)
+            val bytes = requireNotNull(diskBytes)
+            val buffer = requireNotNull(diskBuffer)
+            file.seek(offset*8L); file.readFully(bytes,0,frames*8)
+            buffer.clear()
+            repeat(frames*2) { dest[index+it] = buffer.getFloat() }
+        }
+    }
+    override fun close() { disk?.close() }
     val audibleEndFrame: Long get() = if (repeat) endFrame else minOf(endFrame, startFrame + cycleFrames)
 
     /** Overwrites destination with this layer only, including silence outside its active range. */
@@ -26,7 +45,7 @@ class BollywoodLoopEngine private constructor(
             val offset = ((frame - startFrame) % cycleFrames).toInt()
             val n = minOf(stop - frame, (cycleFrames - offset).toLong(), 4096L).toInt()
             val dest = ((frame - firstFrame) * 2).toInt()
-            pcm.copyInto(destination, dest, offset * 2, (offset + n) * 2)
+            readCycle(offset,destination,dest,n)
             // Smooth the join without changing cycle length or musical timing.
             val fade = minOf(220, cycleFrames / 8)
             if (fade > 1) {
@@ -39,7 +58,8 @@ class BollywoodLoopEngine private constructor(
                         val index = dest + i*2 + ch
                         if (repeat && absolute-startFrame >= cycleFrames && phase < fade) {
                             val weight = phase.toFloat()/fade
-                            val tail = pcm[(cycleFrames-1-phase)*2+ch]
+                            val tail = if (pcm != null) pcm[(cycleFrames-1-phase)*2+ch]
+                                else requireNotNull(this.tail)[(fade-1-phase)*2+ch]
                             destination[index] = tail*(1f-weight) + destination[index]*weight
                         }
                         destination[index] *= gain
@@ -51,6 +71,19 @@ class BollywoodLoopEngine private constructor(
     }
 
     companion object {
+        fun prepareDisk(file: java.io.File, cycleFrames: Int, layer: BollywoodLayerSession.Layer,
+                        songFrames: Long): BollywoodLoopEngine {
+            require(cycleFrames in 1..44100*120 && file.length() == cycleFrames*8L)
+            require(songFrames in 1..Long.MAX_VALUE/44100)
+            require(layer.startMs >= 0 && layer.endMs > layer.startMs && layer.endMs <= Long.MAX_VALUE/44100)
+            val start = (layer.startMs*44.1).roundToLong()
+            val end = minOf(songFrames,(layer.endMs*44.1).roundToLong())
+            require(start < end)
+            val disk = java.io.RandomAccessFile(file,"r")
+            try { return BollywoodLoopEngine(null,disk,cycleFrames,start,end,layer.repeat) }
+            catch (e: Throwable) { disk.close(); throw e }
+        }
+
         fun prepare(input: FloatArray, layer: BollywoodLayerSession.Layer,
                     songFrames: Long, sourceBpm: Double? = null,
                     cancelled: () -> Boolean = { false },
@@ -71,7 +104,7 @@ class BollywoodLoopEngine private constructor(
                 }, layer.targetBpm, cancelled)
             } else if (takeOwnership) input else input.copyOf()
             if (cancelled()) throw CancellationException()
-            return BollywoodLoopEngine(pcm, start, end, layer.repeat)
+            return BollywoodLoopEngine(pcm, null, pcm.size/2, start, end, layer.repeat)
         }
     }
 }
