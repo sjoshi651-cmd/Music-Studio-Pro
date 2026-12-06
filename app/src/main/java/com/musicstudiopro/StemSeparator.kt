@@ -20,24 +20,35 @@ class StemSeparator(private val context: Context) {
         check(directory.mkdirs()) { "Use a new output directory" }
         val input=File(directory,"input.pcm")
         try {
-            var phase=0L
             var sourceRate=0
             var frames=0L
             DataOutputStream(input.outputStream().buffered()).use { out ->
+                var left: BasicPitchEngine.Resampler? = null
+                var right: BasicPitchEngine.Resampler? = null
+                val queue=java.util.ArrayDeque<Float>()
+                fun emitRight(v: Float) {
+                    check(queue.isNotEmpty())
+                    out.writeFloat(queue.removeFirst())
+                    out.writeFloat(v)
+                    frames++
+                    require(frames <= com.musicstudiopro.replacement.AlignedWav.MAX_FRAMES)
+                    if (frames % 4096L == 0L && cancelled()) throw java.util.concurrent.CancellationException()
+                }
                 AudioDecoder.decode(context,uri,cancelled) { pcm,rate,channels ->
-                    if(sourceRate==0) sourceRate=rate
+                    if(sourceRate==0) {
+                        sourceRate=rate
+                        left=BasicPitchEngine.Resampler(rate,RATE) { queue.addLast(it) }
+                        right=BasicPitchEngine.Resampler(rate,RATE,::emitRight)
+                    }
                     require(sourceRate==rate && channels in 1..2)
                     for(i in pcm.indices step channels) {
-                        phase+=RATE
-                        while(phase>=rate) {
-                            phase-=rate
-                            out.writeFloat(pcm[i])
-                            out.writeFloat(pcm[i+channels-1])
-                            frames++
-                            require(frames <= com.musicstudiopro.replacement.AlignedWav.MAX_FRAMES) { "WAV size limit exceeded" }
-                        }
+                        left!!.accept(pcm[i])
+                        right!!.accept(pcm[i+channels-1])
                     }
                 }
+                left?.finish()
+                right?.finish()
+                check(queue.isEmpty())
             }
             check(frames>0)
             require(frames<= (0xffffffffL-36)/4) { "WAV size limit exceeded" }
