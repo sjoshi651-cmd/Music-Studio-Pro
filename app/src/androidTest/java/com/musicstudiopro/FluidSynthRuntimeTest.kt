@@ -37,6 +37,25 @@ class FluidSynthRuntimeTest {
         }
         return sqrt(sum / n)
     }
+    @Test fun nativeCancellationDoesNotPublishPartialPcm() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=java.nio.file.Files.createTempDirectory(ctx.cacheDir.toPath(),"synth-cancel-").toFile()
+        try {
+            val sf=File(dir,"test.sf2")
+            ctx.assets.open("soundfonts/GeneralUser-GS.sf2").use { input -> sf.outputStream().use { input.copyTo(it) } }
+            val m=File(dir,"test.mid")
+            midi(m,100,true)
+            val output=File(dir,"cancelled.pcm")
+            var calls=0
+            try {
+                FluidSynthEngine().render(sf,m,output,44100,44100L*15,0,0) { ++calls>3 }
+                fail("Expected native cancellation")
+            } catch (_:java.util.concurrent.CancellationException) {}
+            assertTrue(calls>3)
+            assertFalse(output.exists())
+            assertEquals(setOf("test.sf2","test.mid"),dir.list().orEmpty().toSet())
+        } finally { dir.deleteRecursively() }
+    }
     @Test fun renderAndCompare() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = java.nio.file.Files.createTempDirectory(ctx.cacheDir.toPath(), "synth-test").toFile()
