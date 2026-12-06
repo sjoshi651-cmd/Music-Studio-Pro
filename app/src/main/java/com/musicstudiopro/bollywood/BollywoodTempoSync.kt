@@ -65,4 +65,86 @@ object BollywoodTempoSync {
         }
         return output
     }
+
+    /** Disk-backed WSOLA: source is little-endian stereo PCM16, destination is big-endian float PCM. */
+    fun stretchFile(source: java.io.File, destination: java.io.File, sourceFrames: Int,
+                    sourceBpm: Double, targetBpm: Double, cancelled: () -> Boolean = { false }): Int {
+        require(sourceFrames in 1764..44100*120)
+        require(sourceBpm != targetBpm)
+        require(source.isFile && source.length() % 4L == 0L && source.length() <= sourceFrames*4L)
+        require(!destination.exists() && source.canonicalFile != destination.canonicalFile)
+        val length = targetFrames(sourceFrames, sourceBpm, targetBpm)
+        val window = 1764
+        val hop = 882
+        val search = 441
+        val candidateBytes = ByteArray((window+search*2)*4)
+        val candidates = FloatArray((window+search*2)*2)
+        val pending = FloatArray(window*2)
+        val outputBytes = ByteArray(hop*8)
+        val inputBuffer = java.nio.ByteBuffer.wrap(candidateBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val outputBuffer = java.nio.ByteBuffer.wrap(outputBytes)
+        fun checkCancel() { if (cancelled()) throw CancellationException() }
+        var complete = false
+        try {
+            java.io.RandomAccessFile(source,"r").use { input ->
+                destination.outputStream().buffered().use { output ->
+                    fun load(start: Int, frames: Int) {
+                        candidates.fill(0f,0,frames*2)
+                        val bytes = minOf(frames*4L,(input.length()-start*4L).coerceAtLeast(0)).toInt()
+                        input.seek(start*4L)
+                        input.readFully(candidateBytes,0,bytes)
+                        inputBuffer.clear()
+                        repeat(bytes/2) { candidates[it] = inputBuffer.getShort().toFloat()/32768f }
+                    }
+                    fun emit(frames: Int) {
+                        outputBuffer.clear()
+                        repeat(frames*2) { outputBuffer.putFloat(pending[it]) }
+                        output.write(outputBytes,0,frames*8)
+                        pending.copyInto(pending,0,frames*2,pending.size)
+                        pending.fill(0f,pending.size-frames*2)
+                    }
+                    checkCancel()
+                    load(0,window)
+                    candidates.copyInto(pending,0,0,minOf(window,length)*2)
+                    emit(minOf(hop,length))
+                    var out = hop
+                    while (out < length) {
+                        checkCancel()
+                        val expected = (out.toDouble()*targetBpm/sourceBpm).roundToInt().coerceIn(0,sourceFrames-window)
+                        val low = maxOf(0,expected-search)
+                        val high = minOf(sourceFrames-window,expected+search)
+                        load(low,high-low+window)
+                        val overlap = minOf(hop,length-out)
+                        var best = expected
+                        var bestScore = Double.NEGATIVE_INFINITY
+                        for (candidate in low..high step 8) {
+                            var dot = 0.0; var aa = 0.0; var bb = 0.0
+                            for (i in 0 until overlap step 8) {
+                                for (ch in 0..1) {
+                                    val a = pending[i*2+ch].toDouble()
+                                    val b = candidates[(candidate-low+i)*2+ch].toDouble()
+                                    dot += a*b; aa += a*a; bb += b*b
+                                }
+                            }
+                            val score = dot/sqrt(maxOf(aa*bb,1e-20))-0.001*abs(candidate-expected)/search
+                            if (score > bestScore) { bestScore = score; best = candidate }
+                        }
+                        for (i in 0 until minOf(window,length-out)) {
+                            val weight = if (i < overlap) i.toFloat()/overlap else 1f
+                            for (ch in 0..1) {
+                                val index = i*2+ch
+                                pending[index] = pending[index]*(1f-weight)+candidates[(best-low+i)*2+ch]*weight
+                            }
+                        }
+                        emit(minOf(hop,length-out))
+                        out += hop
+                    }
+                }
+            }
+            checkCancel()
+            check(destination.length() == length*8L)
+            complete = true
+            return length
+        } finally { if (!complete) destination.delete() }
+    }
 }
