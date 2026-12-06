@@ -38,7 +38,15 @@ object MidiWriter {
             val minor = match.groupValues[2].equals("minor",true)
             val names = if (minor) listOf("Ab","Eb","Bb","F","C","G","D","A","E","B","F#","C#","G#","D#","A#")
                 else listOf("Cb","Gb","Db","Ab","Eb","Bb","F","C","G","D","A","E","B","F#","C#")
-            val index = names.indexOfFirst { it.equals(match.groupValues[1],true) }
+            val input = match.groupValues[1]
+            val pitchClass = mapOf("C" to 0,"D" to 2,"E" to 4,"F" to 5,"G" to 7,"A" to 9,"B" to 11)
+            fun pitch(name: String): Int {
+                val base = pitchClass.getValue(name.take(1).uppercase(java.util.Locale.ROOT))
+                return Math.floorMod(base + when(name.getOrNull(1)) { '#' -> 1; 'b','B' -> -1; else -> 0 },12)
+            }
+            val exact = names.indexOfFirst { it.equals(input,true) }
+            val index = if (exact >= 0) exact else names.indices.filter { pitch(names[it])==pitch(input) }
+                .minByOrNull { kotlin.math.abs(it-7) } ?: -1
             if (index >= 0) event(0,0,0xff,0x59,2,index-7,if(minor) 1 else 0)
         }
         val channels = (0..15).filter { it != 9 }
