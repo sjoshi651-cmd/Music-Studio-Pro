@@ -23,6 +23,9 @@ class RoformerModelStore(private val context:Context) {
     private fun roots():List<File> = listOf(internalRoot)+sdRoots()
     @Synchronized fun install(modelUri:Uri,manifestUri:Uri,expectedSha:String):RoformerEngine.Model {
         require(expectedSha.matches(Regex("[0-9a-f]{64}")))
+        val catalog=context.assets.open("private-model-catalog.json").bufferedReader().use { DriveRoformerDownloads.parseCatalog(it.readText()) }
+        val trusted=catalog.firstOrNull { it.sha==expectedSha }
+        fun verifyManifest(file:File) { trusted?.let { ModelManager.verifyDigest(file,it.manifestSha) } }
         val root=destinationRoot()
         check(root.isDirectory || root.mkdirs()) {"Cannot create model storage"}
         val tmp=kotlin.io.path.createTempDirectory(root.toPath(),"install-").toFile()
@@ -38,6 +41,7 @@ class RoformerModelStore(private val context:Context) {
                 }
             }
             copy(manifestUri,manifest,65536)
+            verifyManifest(manifest)
             // Explicit reinstall can repair corrupt copies on either mounted volume.
             var verified: RoformerEngine.Model? = null
             for (volume in roots()) {
@@ -46,6 +50,7 @@ class RoformerModelStore(private val context:Context) {
                         val old=RoformerEngine.Model.read(File(dir,"model.onnx"),File(dir,"manifest.json"))
                         require(old.sha==expectedSha && !old.diagnostic && dir.name==old.target+"-"+old.sha)
                         ModelManager.verifyDigest(old.file,expectedSha)
+                        verifyManifest(File(dir,"manifest.json"))
                         old
                     }.getOrNull()
                     if(valid!=null) {
@@ -59,6 +64,7 @@ class RoformerModelStore(private val context:Context) {
             copy(modelUri,model,800L*1024*1024)
             val m=RoformerEngine.Model.read(model,manifest)
             require(m.sha==expectedSha && !m.diagnostic)
+            trusted?.let { require(m.target==it.target && model.length()==it.bytes) }
             ModelManager.verifyDigest(model,expectedSha)
             val shape=longArrayOf(1,m.spec.frames.toLong(),m.spec.width.toLong())
             OrtSession.SessionOptions().use { opts ->
@@ -79,6 +85,7 @@ class RoformerModelStore(private val context:Context) {
                     val old=RoformerEngine.Model.read(File(dest,"model.onnx"),File(dest,"manifest.json"))
                     require(old.sha==expectedSha && old.target==m.target && !old.diagnostic)
                     ModelManager.verifyDigest(old.file,expectedSha)
+                    verifyManifest(File(dest,"manifest.json"))
                 }.isSuccess
                 if(!good) check(dest.renameTo(File(root,"corrupt-"+java.util.UUID.randomUUID()))) { "Cannot quarantine corrupt model" }
             }
