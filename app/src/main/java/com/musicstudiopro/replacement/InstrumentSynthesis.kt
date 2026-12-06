@@ -27,14 +27,15 @@ class InstrumentSynthesis(private val context: Context) {
             file
         }
         return (bundled + SoundPackManager(context).installed()).filter { it.isFile &&
-            it.name.endsWith(".sf2",true) }.distinctBy { it.canonicalPath }
+            it.name.endsWith(".sf2",true) && SoundFontPresets.allowedForStandardReplacement(it) }.distinctBy { it.canonicalPath }
     }
     fun presets(file: File): List<SoundFontPresets.Preset> =
-        SoundFontPresets.read(file).filter { it.bank != 128 }
+        if (SoundFontPresets.allowedForStandardReplacement(file)) SoundFontPresets.read(file).filter { it.bank != 128 } else emptyList()
     @Synchronized
     fun render(choice: Choice, midi: File, output: File, frames: Long,
                cancelled: () -> Boolean = { false }): File {
         require(frames in 1..(Long.MAX_VALUE/8-441000))
+        require(SoundFontPresets.allowedForStandardReplacement(choice.soundFont)) { "SoundFont unavailable for standard replacement" }
         require(choice.preset in presets(choice.soundFont))
         require(!output.exists())
         val parent = requireNotNull(output.absoluteFile.parentFile)
