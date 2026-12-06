@@ -12,10 +12,11 @@ from pathlib import Path
 assets = Path("app/src/main/assets")
 paths = sorted(p for root in (assets / "models", assets / "soundfonts")
                for p in root.rglob("*") if p.is_file() and p.name != ".gitkeep")
-paths += [Path("app/libs/onnxruntime-android-1.32.0.aar")]
+paths += [assets / "private-model-catalog.json", Path("app/libs/onnxruntime-android-1.32.0.aar")]
 archive = Path(os.environ["RUNNER_TEMP"]) / "fluidsynth-android.zip"
 # SHA-256 from metadata of the exact Drive files provisioned by the project.
 trusted = {
+    "app/src/main/assets/private-model-catalog.json": "dadf2dcbd09f0dac50341bfae7ec0890382c839131f9bb22820cb7b37c05a803",
     "app/src/main/assets/models/Cnn14_16k.onnx.data": "d95f724232bb60b78c8e9ef3e031a599e00be33e8347fbbd6472f6e1348e6a8b",
     "app/src/main/assets/soundfonts/GeneralUser-GS.sf2": "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe",
     "app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt": "7b32efefdf95ce38a043799f0659853ddc00fbaa14d8c50f0aca16b9b8b405be",
