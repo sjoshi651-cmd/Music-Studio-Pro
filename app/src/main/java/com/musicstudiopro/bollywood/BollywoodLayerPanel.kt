@@ -51,7 +51,7 @@ class BollywoodLayerPanel(
         for(layer in session.snapshot()) {
             val entry = entries.firstOrNull { it.preset.bank==layer.bank && it.preset.program==layer.program }
             val name = entry?.preset?.name ?: "Unavailable preset"
-            rows.addView(TextView(context).apply { text = "$name: ${layer.startMs}–${layer.endMs} ms" })
+            rows.addView(TextView(context).apply { text = "$name: ${formatTime(layer.startMs)}–${formatTime(layer.endMs)}" })
             button(rows,"Edit $name") { edit(layer,false) }
             button(rows,"Remove $name") { session.remove(layer.id); changed() }
         }
@@ -85,6 +85,19 @@ class BollywoodLayerPanel(
         }
         dialog.show()
     }
+    private fun formatTime(ms: Long): String {
+        val base = String.format(java.util.Locale.ROOT,"%02d:%02d",ms/60000,(ms/1000)%60)
+        return if (ms%1000 == 0L) base else base + String.format(java.util.Locale.ROOT,".%03d",ms%1000).trimEnd('0')
+    }
+    private fun parseTime(value: String): Long? {
+        val match = Regex("([0-9]+):([0-5]?[0-9])(?:[.]([0-9]{1,3}))?").matchEntire(value.trim()) ?: return null
+        val minutes = match.groupValues[1].toLongOrNull() ?: return null
+        val seconds = match.groupValues[2].toLong()
+        val fraction = match.groupValues[3].padEnd(3,'0').toLong()
+        val remainder = seconds*1000+fraction
+        if (minutes > (Long.MAX_VALUE-remainder)/60000) return null
+        return minutes*60000+remainder
+    }
     private fun edit(layer: BollywoodLayerSession.Layer, adding: Boolean) {
         val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(24,8,24,8) }
         fun field(label: String, value: Any?): EditText {
@@ -94,7 +107,18 @@ class BollywoodLayerPanel(
                 setText(value?.toString().orEmpty()); root.addView(this)
             }
         }
-        val start=field("Start (ms)",layer.startMs); val end=field("End (ms)",layer.endMs)
+        fun timeField(label: String, ms: Long): EditText {
+            root.addView(TextView(context).apply { text = "$label (mm:ss)" })
+            return EditText(context).apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789:.")
+                setSingleLine(true)
+                hint="00:00"
+                setText(formatTime(ms))
+                root.addView(this)
+            }
+        }
+        val start=timeField("Start",layer.startMs); val end=timeField("End",layer.endMs)
         fun slider(label: String, maximum: Int, initial: Int, display: (Int)->String): SeekBar {
             val title = TextView(context)
             root.addView(title)
@@ -114,7 +138,7 @@ class BollywoodLayerPanel(
         val pan=slider("Pan",200,kotlin.math.round(layer.pan*100).toInt()+100) { if(it==100) "Center" else if(it<100) "Left ${100-it}%" else "Right ${it-100}%" }
         val pitch=slider("Pitch",48,layer.transpose+24) { "${it-24} semitones" }
         val note=field("MIDI trigger note (0–127; verify by listening)",layer.note)
-        val cycle=field("Source cycle duration (ms)",layer.cycleMs)
+        val cycle=timeField("Source cycle duration",layer.cycleMs)
         val velocity=field("Velocity (1–127)",layer.velocity)
         val source=field("Source BPM (optional; verify hint)",layer.sourceBpm)
         val target=field("Target BPM (blank disables sync)",layer.targetBpm)
@@ -127,9 +151,9 @@ class BollywoodLayerPanel(
         root.addView(placement,LinearLayout.LayoutParams(-1,-2))
         val presetName = entries.firstOrNull { it.preset.bank==layer.bank && it.preset.program==layer.program }?.preset?.name ?: "Sound"
         fun updatePlacement() {
-            val first = start.text.toString().toLongOrNull() ?: return
-            val last = end.text.toString().toLongOrNull() ?: return
-            val cycleValue = cycle.text.toString().toLongOrNull() ?: return
+            val first = parseTime(start.text.toString()) ?: return
+            val last = parseTime(end.text.toString()) ?: return
+            val cycleValue = parseTime(cycle.text.toString()) ?: return
             if(first<0 || last<=first || last>session.durationMs || cycleValue !in 40..120000) return
             val sourceValue=source.text.toString().toDoubleOrNull()?.takeIf { it in 30.0..300.0 }
             val targetValue=target.text.toString().toDoubleOrNull()?.takeIf { it in 30.0..300.0 }
@@ -152,14 +176,14 @@ class BollywoodLayerPanel(
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 runCatching {
                     fun optional(f: EditText): Double? = f.text.toString().trim().let { if(it.isEmpty()) null else it.toDouble() }
-                    val next=layer.copy(startMs=start.text.toString().toLong(),endMs=end.text.toString().toLong(),
+                    val next=layer.copy(startMs=requireNotNull(parseTime(start.text.toString())),endMs=requireNotNull(parseTime(end.text.toString())),
                         volume=volume.progress/100.0,pan=(pan.progress-100)/100.0,
                         transpose=pitch.progress-24,note=note.text.toString().toInt(),
-                        cycleMs=cycle.text.toString().toLong(),velocity=velocity.text.toString().toInt(),
+                        cycleMs=requireNotNull(parseTime(cycle.text.toString())),velocity=velocity.text.toString().toInt(),
                         sourceBpm=optional(source),targetBpm=optional(target),repeat=repeat.isChecked)
                     if(adding) session.add(next) else session.update(next)
                 }.onSuccess { dialog.dismiss(); changed() }
-                 .onFailure { error.text="Invalid settings: check timing, ranges and source BPM." }
+                 .onFailure { error.text="Invalid settings: use mm:ss (optional fractional seconds), valid ranges and source BPM." }
             }
         }
         dialog.show()
