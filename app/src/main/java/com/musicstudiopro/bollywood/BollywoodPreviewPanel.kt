@@ -9,7 +9,7 @@ import com.musicstudiopro.replacement.ReplacementSession
 import java.io.File
 
 class BollywoodPreviewPanel(context: Context, base: File, private val modified: File,
-    private val current: () -> Boolean, private val export: (File) -> Unit): AutoCloseable {
+    private val current: () -> Boolean, private val export: (File) -> Unit, beforePlay: () -> Unit = {}): AutoCloseable {
     val view = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val status = TextView(context)
     private val confirm = Button(context).apply { text="Confirm Bollywood mix"; isEnabled=false }
@@ -19,7 +19,7 @@ class BollywoodPreviewPanel(context: Context, base: File, private val modified: 
     private var confirmed=false
     private val player = PreviewPlayer(context,{ status.text=it },{
         if(!closed && current()) { heard=true; confirm.isEnabled=true; status.text="Modified preview heard. Confirm or edit layers." }
-    })
+    }, beforePlay)
     init {
         com.musicstudiopro.replacement.ExportWavValidation.validate(base)
         com.musicstudiopro.replacement.ExportWavValidation.validate(modified)
