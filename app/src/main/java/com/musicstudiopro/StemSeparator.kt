@@ -34,6 +34,7 @@ class StemSeparator(private val context: Context) {
                             out.writeFloat(pcm[i])
                             out.writeFloat(pcm[i+channels-1])
                             frames++
+                            require(frames <= com.musicstudiopro.replacement.AlignedWav.MAX_FRAMES) { "WAV size limit exceeded" }
                         }
                     }
                 }
@@ -49,6 +50,7 @@ class StemSeparator(private val context: Context) {
                     check(tmp.renameTo(model))
                 } finally { tmp.delete() }
             }
+            require(directory.usableSpace >= sourceNames.size.toLong()*(44+frames*4)+16L*1024*1024) { "Insufficient storage for separated stems" }
             val files=sourceNames.associateWith { File(directory,it+".wav") }
             val outputs=mutableListOf<DataOutputStream>()
             try {
@@ -106,6 +108,7 @@ class StemSeparator(private val context: Context) {
                                                 }
                                             }
                                             if(!last) {
+                                                require((stride until WINDOW).all { left[it].isFinite() && right[it].isFinite() })
                                                 left.copyInto(tail[s][0],0,stride,WINDOW)
                                                 right.copyInto(tail[s][1],0,stride,WINDOW)
                                             }
@@ -121,7 +124,7 @@ class StemSeparator(private val context: Context) {
                     }
                 }
             } finally { outputs.forEach { runCatching { it.close() } } }
-            check(files.values.all { it.length()==44+frames*4 })
+            check(files.values.all { com.musicstudiopro.replacement.AlignedWav.valid(it,RATE,frames) })
             input.delete()
             return Output(frames,files)
         } catch(t:Throwable) {
