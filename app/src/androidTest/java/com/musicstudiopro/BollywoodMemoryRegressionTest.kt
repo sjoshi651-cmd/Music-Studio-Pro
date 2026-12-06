@@ -80,4 +80,38 @@ class BollywoodMemoryRegressionTest {
             }
         } finally { dir.deleteRecursively() }
     }
+
+    @Test fun rawDiskLoopMatchesMemoryWithZeroPadding() {
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
+            "raw-loop-test-"+java.util.UUID.randomUUID())
+        check(dir.mkdirs())
+        try {
+            val raw = File(dir,"note.pcm")
+            val frames = 44100
+            val samples = FloatArray(frames*2)
+            DataOutputStream(raw.outputStream().buffered()).use { out ->
+                for (i in 0 until 20000) {
+                    val left = ((i%200)-100).toShort()
+                    val right = (-left.toInt()).toShort()
+                    samples[i*2] = left.toFloat()/32768f
+                    samples[i*2+1] = right.toFloat()/32768f
+                    out.writeShort(java.lang.Short.reverseBytes(left).toInt())
+                    out.writeShort(java.lang.Short.reverseBytes(right).toInt())
+                }
+            }
+            val layer = com.musicstudiopro.bollywood.BollywoodLayerSession.Layer(
+                bank=0,program=0,startMs=0,endMs=3000,repeat=true)
+            com.musicstudiopro.bollywood.BollywoodLoopEngine.prepare(samples,layer,132300).use { memory ->
+                com.musicstudiopro.bollywood.BollywoodLoopEngine.prepareDisk(raw,frames,layer,132300,rawPcm16=true).use { disk ->
+                    val a = FloatArray(4096*2)
+                    val b = FloatArray(4096*2)
+                    for (position in listOf(0L,19000L,30000L,44000L,44100L,132000L)) {
+                        memory.read(position,a)
+                        disk.read(position,b)
+                        assertArrayEquals(a,b,0.000001f)
+                    }
+                }
+            }
+        } finally { dir.deleteRecursively() }
+    }
 }
