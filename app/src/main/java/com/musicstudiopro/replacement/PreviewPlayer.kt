@@ -17,6 +17,10 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     private var ticket: ReplacementSession.PreviewTicket? = null
     private var mode = Mode.ORIGINAL
     private var prepared = false
+    private var seeking = false
+    private var wantsPlayback = false
+    private var savedPosition = 0
+    companion object { private var active: PreviewPlayer? = null }
     private var loop: IntRange? = null
     private var heard = false
     private var lastPosition = 0
@@ -24,7 +28,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     private val tick = object : Runnable {
         override fun run() {
             val p = player ?: return
-            if (!prepared || !p.isPlaying) return
+            if (!prepared || !wantsPlayback || seeking || !p.isPlaying) return
             val pos = p.currentPosition
             val delta = pos - lastPosition
             if (mode == Mode.REPLACEMENT && delta in 1..500) playedMs += delta
@@ -33,7 +37,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
                 heard = true
                 ticket?.let(onHeard)
             }
-            loop?.let { if (pos >= it.last) { p.seekTo(it.first); lastPosition = it.first } }
+            loop?.let { if (pos >= it.last) { seek(it.first) } }
             handler.postDelayed(this, 100)
         }
     }
@@ -45,11 +49,17 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
         heard = false
         playedMs = 0
         mode = Mode.ORIGINAL
+        savedPosition = 0
+        loop = null
     }
     fun play(nextMode: Mode = mode) {
         val uri = (if (nextMode == Mode.ORIGINAL) original else replacement) ?: return
-        val position = if (prepared) player?.currentPosition ?: 0 else 0
+        val position = if (prepared && !seeking) player?.currentPosition ?: savedPosition else savedPosition
+        active?.takeIf { it !== this }?.pause()
         releasePlayer()
+        active = this
+        wantsPlayback = true
+        savedPosition = position
         mode = nextMode
         val p = MediaPlayer()
         player = p
@@ -59,10 +69,18 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
                 if (player !== p) return@setOnPreparedListener
                 prepared = true
                 val start = position.coerceIn(0, (p.duration - 1).coerceAtLeast(0))
-                p.seekTo(start)
-                lastPosition = start
-                p.start()
-                handler.post(tick)
+                savedPosition = start
+                if (start > 0) seek(start) else {
+                    lastPosition = 0
+                    if (wantsPlayback) { p.start(); handler.post(tick) }
+                }
+            }
+            p.setOnSeekCompleteListener {
+                if (player !== p) return@setOnSeekCompleteListener
+                seeking = false
+                lastPosition = p.currentPosition
+                savedPosition = lastPosition
+                if (wantsPlayback) { p.start(); handler.removeCallbacks(tick); handler.post(tick) }
             }
             p.setOnCompletionListener {
                 if (player === p) {
@@ -75,7 +93,9 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
                             ticket?.let(onHeard)
                         }
                     }
-                    loop?.let { range -> p.seekTo(range.first); lastPosition = range.first; p.start(); handler.post(tick) }
+                    savedPosition = 0
+                    if (loop != null && wantsPlayback) seek(requireNotNull(loop).first)
+                    else wantsPlayback = false
                 }
             }
             p.setOnErrorListener { _, what, extra ->
@@ -89,14 +109,22 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
         }
     }
     fun pause() {
+        wantsPlayback = false
         handler.removeCallbacks(tick)
-        if (prepared) player?.pause()
-        else releasePlayer() // Cancel asynchronous preparation so playback cannot start after pause.
+        if (prepared) player?.let { p ->
+            if (!seeking) savedPosition = p.currentPosition
+            if (p.isPlaying) p.pause()
+        } else releasePlayer()
+        if (active === this) active = null
     }
     fun seek(ms: Int) {
+        savedPosition = ms.coerceAtLeast(0)
         if (prepared) player?.let { p ->
-            val target = ms.coerceIn(0, p.duration.coerceAtLeast(0))
-            lastPosition = target
+            val target = savedPosition.coerceIn(0, (p.duration-1).coerceAtLeast(0))
+            savedPosition = target
+            handler.removeCallbacks(tick)
+            seeking = true
+            if (p.isPlaying) p.pause()
             p.seekTo(target)
         }
     }
@@ -108,6 +136,9 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     private fun releasePlayer() {
         handler.removeCallbacks(tick)
         prepared = false
+        seeking = false
+        wantsPlayback = false
+        if (active === this) active = null
         player?.release()
         player = null
     }
