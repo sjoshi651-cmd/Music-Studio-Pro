@@ -71,7 +71,7 @@ class ReplacementPanel(
         if (saved.isEmpty()) return
         worker("Restoring saved replacement choices...", { cancelled ->
             val synth = InstrumentSynthesis(activity.applicationContext)
-            val available = synth.soundFonts().associateBy { it.canonicalPath }
+            val available = synth.soundFonts(cancelled).associateBy { it.canonicalPath }
             saved.mapNotNull { (id,instrument) ->
                 if (cancelled()) throw java.util.concurrent.CancellationException()
                 if (id !in midi) return@mapNotNull null
@@ -174,7 +174,7 @@ class ReplacementPanel(
     private fun choose(id: String) {
         worker("Reading installed SoundFonts...", { cancelled ->
             val synthesis = InstrumentSynthesis(activity.applicationContext)
-            synthesis.soundFonts().mapNotNull { file ->
+            synthesis.soundFonts(cancelled).mapNotNull { file ->
                 if (cancelled()) throw java.util.concurrent.CancellationException()
                 val presets = runCatching { synthesis.presets(file) }.getOrDefault(emptyList())
                 if (presets.isEmpty()) null else file to presets
