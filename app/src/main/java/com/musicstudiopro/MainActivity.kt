@@ -154,7 +154,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    private fun addStemPreview(file: File, parent: LinearLayout = stems, startNow: Boolean = false) {
+    private fun addStemPreview(file: File, parent: LinearLayout = stems, startNow: Boolean = false,
+        onCompleted: (() -> Unit)? = null) {
         val toggle = Button(this).apply { text = "Play" }
         val seek = SeekBar(this).apply { isEnabled = false; max = 0 }
         val time = TextView(this).apply { text = "00:00 / 00:00" }
@@ -194,14 +195,14 @@ class MainActivity : AppCompatActivity() {
                         if (player === it) {
                             playbackReady = true
                             toggle.isEnabled = true
-                            seek.isEnabled = true
-                            back.isEnabled = true
-                            forward.isEnabled = true
+                            seek.isEnabled = onCompleted == null
+                            back.isEnabled = onCompleted == null
+                            forward.isEnabled = onCompleted == null
                             if (autoStart) it.start()
                             refreshStemControls()
                         }
                     }
-                    next.setOnCompletionListener { if (player === it) refreshStemControls() }
+                    next.setOnCompletionListener { if (player === it) { refreshStemControls(); onCompleted?.invoke() } }
                     next.setOnErrorListener { p, _, _ ->
                         if (player === p) { releasePlayback(); status.text = "Stem preview failed" }
                         true
@@ -409,7 +410,9 @@ class MainActivity : AppCompatActivity() {
     }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            if (advancedBusy || separating || pendingExport != null) return@registerForActivityResult
             invalidateGroup()
+            clearReplacement()
             releasePlayback()
             importGeneration++
             estimatedBpm = null
@@ -449,7 +452,7 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(Button(this).apply {
             text = "1. Import audio"
-            setOnClickListener { picker.launch(arrayOf("audio/*")) }
+            setOnClickListener { if (!advancedBusy && !separating && pendingExport == null) picker.launch(arrayOf("audio/*")) }
         })
         status = TextView(this).apply { text = "Select an audio file to begin."; textSize = 16f }
         root.addView(status)
@@ -529,7 +532,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
         })
         root.addView(TextView(this).apply {
-            text = "Development build: instrument identification is experimental; stem separation is experimental; replacement is not yet enabled."
+            text = "Development build: identification, separation, MIDI and replacement are experimental; runtime verification is pending."
         })
         setContentView(ScrollView(this).apply { addView(root) })
     }
@@ -552,7 +555,7 @@ class MainActivity : AppCompatActivity() {
                 "10. Run Step 4 again and wait for processing to finish.",
                 "Instrument Library: import or download SF2 soundpacks.",
                 "Internet is needed only for optional downloads. Audio processing stays offline.",
-                "Instrument replacement and final export are not yet available in this development build."
+                "After separation: convert selected stems to MIDI (Step 5), choose and preview replacements (Step 6), preview the complete mix (Step 7), then export WAV (Step 8). These features require runtime verification."
             ).joinToString("\n\n")
         }
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Music Studio Pro — Step-by-step guide")
@@ -710,6 +713,88 @@ class MainActivity : AppCompatActivity() {
     private fun validCached(output: StemSeparator.Output): Boolean =
         output.frames > 0 && output.files.isNotEmpty() &&
             output.files.values.all { it.isFile && it.length() == 44 + output.frames * 4 }
+    private var replacementPanel: com.musicstudiopro.replacement.ReplacementPanel? = null
+    private var replacementContainer: LinearLayout? = null
+    private var pendingExport: File? = null
+    private var exportGeneration = -1L
+    private val wavExport = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
+        val file = pendingExport
+        val generation = exportGeneration
+        pendingExport = null
+        exportGeneration = -1L
+        if (uri == null || file == null || generation != importGeneration) return@registerForActivityResult
+        if (uri == selected || !file.isFile) {
+            status.text = "Choose a new export document; original audio is protected."
+            return@registerForActivityResult
+        }
+        advancedBusy = true
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                        val expected = file.length()
+                        require(expected > 44)
+                        val written = file.inputStream().buffered().use { input ->
+                            val out = contentResolver.openOutputStream(uri,"wt") ?: error("Cannot open export document")
+                            out.use { output ->
+                                var total = 0L
+                                val buffer = ByteArray(65536)
+                                while (true) {
+                                    if (job?.isActive == false) throw java.util.concurrent.CancellationException()
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    output.write(buffer,0,n)
+                                    total += n
+                                }
+                                output.flush()
+                                total
+                            }
+                        }
+                        check(written == expected) { "Incomplete WAV export" }
+                    }
+                }
+                if (generation == importGeneration) status.text = result.fold(
+                    { "Final WAV saved to selected document." },
+                    { "Export failed; destination may contain an incomplete file. " + (it.message ?: "") })
+            } finally { advancedBusy = false }
+        }
+    }
+    private fun clearReplacement() {
+        replacementPanel?.dispose()
+        replacementPanel = null
+        replacementContainer?.let { stems.removeView(it) }
+        replacementContainer = null
+        pendingExport = null
+        exportGeneration = -1L
+    }
+    private fun showReplacement(originals: Map<String,File>, midi: Map<String,File>) {
+        if (originals.isEmpty() || midi.isEmpty() || !midi.keys.all { it in originals }) return
+        val frames = (originals.values.first().length() - 44) / 4
+        if (frames <= 0 || originals.values.any { !it.isFile || it.length() != 44 + frames*4 }) {
+            status.text = "Aligned original stems unavailable; separate the source again."
+            return
+        }
+        clearReplacement()
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        replacementContainer = container
+        stems.addView(container)
+        replacementPanel = com.musicstudiopro.replacement.ReplacementPanel(
+            this,container,originals,midi,frames,
+            { !separating && !advancedBusy && pendingExport == null },
+            { advancedBusy = it },
+            { status.text = it },
+            { releasePlayback() },
+            { file,panel,done -> addStemPreview(file,panel,true,done) },
+            { file ->
+                if (!advancedBusy && !separating && pendingExport == null) {
+                    pendingExport = file
+                    exportGeneration = importGeneration
+                    try { wavExport.launch("Music-Studio-Pro-final.wav") }
+                    catch(e: Exception) { pendingExport = null; exportGeneration = -1L; status.text = e.message ?: "Cannot open export picker" }
+                }
+            })
+    }
     private var midiJob: kotlinx.coroutines.Job? = null
     private var estimatedBpm: Double? = null
     private var estimatedKey: String? = null
@@ -720,7 +805,7 @@ class MainActivity : AppCompatActivity() {
                 if (separating || advancedBusy || midiJob?.isActive == true) return@setOnClickListener
                 val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
                 if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
-                startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey)
+                startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey,files)
             }
         })
     }
@@ -773,10 +858,21 @@ class MainActivity : AppCompatActivity() {
                 name to file
             }
             require(chosen.isNotEmpty())
-            startMidiBatch(chosen,obj.getDouble("bpm"),obj.optString("key").takeIf{it.isNotEmpty()})
+            val all = obj.optJSONArray("originals")
+            val originals = if (all == null) emptyMap() else (0 until all.length()).associate { i ->
+                val entry = all.getJSONObject(i)
+                val name = entry.getString("name")
+                val file = File(entry.getString("path")).canonicalFile
+                require(name.matches(Regex("[a-zA-Z0-9_-]+")))
+                require(file.path.startsWith(File(filesDir,"stems").canonicalPath+File.separator))
+                require(file.isFile && file.length()==entry.getLong("bytes") &&
+                    file.lastModified()==entry.getLong("modified")) { "Saved original stem missing or changed: $name" }
+                name to file
+            }
+            startMidiBatch(chosen,obj.getDouble("bpm"),obj.optString("key").takeIf{it.isNotEmpty()},originals)
         } catch (e: Exception) { status.text=e.message ?: "Cannot recover MIDI session" }
     }
-    private fun startMidiBatch(chosen: List<Pair<String,File>>, bpm: Double, key: String?) {
+    private fun startMidiBatch(chosen: List<Pair<String,File>>, bpm: Double, key: String?, originals: Map<String,File>) {
                 val generation = importGeneration
                 val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
                 val entries = org.json.JSONArray()
@@ -784,7 +880,12 @@ class MainActivity : AppCompatActivity() {
                     entries.put(org.json.JSONObject().put("name",name).put("path",file.absolutePath)
                         .put("bytes",file.length()).put("modified",file.lastModified()))
                 }
-                val pending = org.json.JSONObject().put("stems",entries).put("bpm",bpm).put("key",key ?: "")
+                val all = org.json.JSONArray()
+                for ((name,file) in originals) {
+                    all.put(org.json.JSONObject().put("name",name).put("path",file.absolutePath)
+                        .put("bytes",file.length()).put("modified",file.lastModified()))
+                }
+                val pending = org.json.JSONObject().put("stems",entries).put("originals",all).put("bpm",bpm).put("key",key ?: "")
                 if (!recovery.edit().putString("pending",pending.toString()).commit()) {
                     status.text="Could not save MIDI recovery session."
                     return
@@ -796,6 +897,8 @@ class MainActivity : AppCompatActivity() {
                 val digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
                     .joinToString("") { "%02x".format(it.toInt() and 255) }
                 val directory = File(filesDir,"midi/"+digest)
+                clearReplacement()
+                releasePlayback()
                 val paused = java.util.concurrent.atomic.AtomicBoolean(false)
                 advancedBusy = true
                 val dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
@@ -831,6 +934,10 @@ class MainActivity : AppCompatActivity() {
                         if(importGeneration==generation) status.text = result.fold(
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else "MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else it.message ?: "MIDI conversion failed"})
+                        if (result.isSuccess && !paused.get() && importGeneration == generation) {
+                            val completed = chosen.associate { it.first to File(directory,it.first+".mid") }
+                            if (completed.values.all { it.isFile && it.length()>22 }) showReplacement(originals,completed)
+                        }
                     } finally {
                         dialog.dismiss()
                         advancedBusy = false
@@ -839,7 +946,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun separateAudio() {
         val uri=selected ?: return
-        if(separating || advancedBusy) return
+        if(separating || advancedBusy || pendingExport != null) return
         val instrumentSelection = selectedInstruments.toSet()
         val generation = importGeneration
         val previousBase = baseCache
@@ -901,6 +1008,7 @@ class MainActivity : AppCompatActivity() {
                 completedRefined?.let { refinedCache = it }
                 result.onSuccess { output ->
                     invalidateGroup()
+                    clearReplacement()
                     if (playingStem) releasePlayback()
                     stems.removeAllViews()
                     selectedStems.clear()
@@ -937,7 +1045,7 @@ class MainActivity : AppCompatActivity() {
             if(selected==uri) {
                 result.onSuccess { hits ->
                     instruments.removeAllViews()
-                    status.text=if(hits.isEmpty()) "No confident instrument candidates." else "Select instrument candidates for future replacement. Scores are model estimates."
+                    status.text=if(hits.isEmpty()) "No confident instrument candidates." else "Select instrument candidates for separation and replacement. Scores are model estimates."
                     for ((label, evidence) in hits.groupBy { it.label }) {
                         instruments.addView(CheckBox(this@MainActivity).apply {
                             text=label+" — "+evidence.joinToString(" / ") { it.model.substringBefore(".onnx")+": "+(it.score*100).toInt()+"%" }
@@ -1027,6 +1135,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         playbackHandler.removeCallbacks(playbackTick)
         invalidateGroup()
+        clearReplacement()
         releasePlayback()
         super.onDestroy()
     }
