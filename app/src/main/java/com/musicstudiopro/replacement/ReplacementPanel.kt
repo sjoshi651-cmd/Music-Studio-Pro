@@ -23,7 +23,7 @@ class ReplacementPanel(
     private val busyChanged: (Boolean) -> Unit,
     private val status: (String) -> Unit,
     private val stopPlayback: () -> Unit,
-    private val play: (File, LinearLayout, () -> Unit) -> Unit,
+    private val play: (File, File?, LinearLayout, () -> Unit) -> Unit,
     private val export: (File) -> Unit,
     private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {}
 ) {
@@ -215,7 +215,7 @@ class ReplacementPanel(
         }) { file ->
             if (expected != revision) return@worker
             status("Listen to the full replacement preview to enable confirmation.")
-            play(file, preview) {
+            play(file, source, preview) {
                 if (!disposed && expected == revision && session.previewCompleted(ticket)) {
                     status("Preview completed. Confirm $id or keep the original.")
                     refresh()
