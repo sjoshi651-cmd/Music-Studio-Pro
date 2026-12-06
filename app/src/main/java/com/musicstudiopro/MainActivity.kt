@@ -136,6 +136,7 @@ class MainActivity : AppCompatActivity() {
         stems.addView(button)
         stems.addView(panel)
         button.setOnClickListener {
+            if (operationBusy()) return@setOnClickListener
             val inputs = selectedStems.mapNotNull { files[it] }
             if (inputs.isEmpty()) { status.text = "Tick one or more stems first."; return@setOnClickListener }
             invalidateGroup()
@@ -242,6 +243,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
     private var advancedBusy=false
+    private var inspectionJob: kotlinx.coroutines.Job? = null
+    private fun inferenceBusy() = identificationJob?.isCompleted == false || inspectionJob?.isCompleted == false
+    private fun operationBusy() = separating || advancedBusy || pendingExport != null || inferenceBusy()
     private var driveToken:String?=null
     private val driveAuthorization=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
         advancedBusy=false
@@ -257,7 +261,7 @@ class MainActivity : AppCompatActivity() {
         status.text=if(driveToken.isNullOrBlank()) "Google Drive did not grant access" else "Google Drive authorized for this session. Audio remains offline."
     }
     private fun authorizeDrive(){
-        if(separating || advancedBusy)return
+        if(operationBusy())return
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Connect private Google Drive")
             .setMessage("Optional access for downloading AI models only. Google may ask you to select your account and approve access to files used by this app. No audio is uploaded. You can use all installed models without signing in.")
             .setNegativeButton("Cancel",null).setPositiveButton("Authorize"){_,_->
@@ -283,7 +287,7 @@ class MainActivity : AppCompatActivity() {
         return pending.mapNotNull{entries[it]}
     }
     private fun resumeDriveQueue(){
-        if(separating || advancedBusy)return
+        if(operationBusy())return
         val entries=runCatching{savedDriveEntries()}.getOrElse{status.text="Private catalog unavailable";return}
         if(entries.isEmpty()){showDriveModels();return}
         val token=driveToken
@@ -291,7 +295,7 @@ class MainActivity : AppCompatActivity() {
         downloadDriveModels(entries,token)
     }
     private fun showDriveModels(){
-        if(separating || advancedBusy)return
+        if(operationBusy())return
         val token=driveToken
         if(token.isNullOrBlank()){authorizeDrive();return}
         val entries=runCatching{
@@ -357,7 +361,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun showDriveConnection(){
-        if(separating || advancedBusy)return
+        if(operationBusy())return
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Private Google Drive")
             .setMessage(if(driveToken.isNullOrBlank()) "Not authorized. Connect only when downloading optional models." else "Session authorization available. Access may expire; authorize again if needed.")
             .setPositiveButton("Browse / download models"){_,_->showDriveModels()}
@@ -438,6 +442,14 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString("export.path")?.let { path ->
+            runCatching {
+                pendingExport = com.musicstudiopro.replacement.ExportSafety.recover(cacheDir,path,
+                    savedInstanceState.getLong("export.bytes"),savedInstanceState.getLong("export.modified"))
+                exportGeneration = importGeneration
+                replacementSourceUri = savedInstanceState.getString("export.source")
+            }
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { com.musicstudiopro.replacement.TemporaryWorkspaces.cleanupAtProcessStartup(cacheDir) }
         }
@@ -460,7 +472,7 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(Button(this).apply {
             text = "1. Import audio"
-            setOnClickListener { if (!advancedBusy && !separating && pendingExport == null) picker.launch(arrayOf("audio/*")) }
+            setOnClickListener { if (!operationBusy()) picker.launch(arrayOf("audio/*")) }
         })
         status = TextView(this).apply { text = "Select an audio file to begin."; textSize = 16f }
         root.addView(status)
@@ -509,7 +521,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(Button(this).apply {
             text="AI Model Manager"
             setOnClickListener {
-                if(separating || advancedBusy){status.text="Wait for current processing.";return@setOnClickListener}
+                if(operationBusy()){status.text="Wait for current processing.";return@setOnClickListener}
                 val manager=ModelManager(this@MainActivity)
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Offline AI models")
@@ -557,7 +569,7 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(Button(this).apply {
             text = "Instrument Library"
-            setOnClickListener { startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
+            setOnClickListener { if (!operationBusy()) startActivity(android.content.Intent(this@MainActivity, com.musicstudiopro.soundpacks.SoundStoreActivity::class.java)) }
         })
         root.addView(TextView(this).apply {
             text = "Development build: identification, separation, MIDI and replacement are experimental; runtime verification is pending."
@@ -591,7 +603,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Close",null).show()
     }
     private fun showModelStorage(){
-        if(separating || advancedBusy){status.text="Wait for current processing.";return}
+        if(operationBusy()){status.text="Wait for current processing.";return}
         val store=RoformerModelStore(this)
         val labels=arrayOf("Internal storage","Removable SD card"+if(store.sdAvailable()) "" else " (unavailable)")
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("BS-RoFormer model storage")
@@ -603,7 +615,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Close",null).show()
     }
     private fun showModelCopy(){
-        if(separating || advancedBusy)return
+        if(operationBusy())return
         val store=RoformerModelStore(this)
         val manager=ModelManager(this)
         val actions=mutableListOf<Pair<String,()->File>>()
@@ -616,7 +628,7 @@ class MainActivity : AppCompatActivity() {
         val destination=if(store.preferSd()) "SD card" else "internal storage"
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Copy to "+destination)
             .setItems(actions.map{it.first}.toTypedArray()){_,index->
-                if(separating || advancedBusy)return@setItems
+                if(operationBusy())return@setItems
                 advancedBusy=true
                 lifecycleScope.launch {
                     try{
@@ -628,7 +640,7 @@ class MainActivity : AppCompatActivity() {
             }.setNegativeButton("Cancel",null).show()
     }
     private fun showDownloadCatalog(){
-        if(separating || advancedBusy){status.text="Wait for current processing.";return}
+        if(operationBusy()){status.text="Wait for current processing.";return}
         val manager=ModelManager(this)
         val entries=ModelDownloadCatalog.entries
         val labels=entries.map{e->
@@ -644,7 +656,7 @@ class MainActivity : AppCompatActivity() {
             }.setNeutralButton("Model storage"){_,_->showModelStorage()}.setPositiveButton("Google Drive"){_,_->showDriveConnection()}.setNegativeButton("Close",null).show()
     }
     private fun downloadModel(entry:ModelDownloadCatalog.Entry){
-        if(separating || advancedBusy)return
+        if(operationBusy())return
         advancedBusy=true
         val pause=java.util.concurrent.atomic.AtomicBoolean(false)
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(32,24,32,24)}
@@ -688,7 +700,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun showAdvancedModels(){
-        if(separating || advancedBusy){status.text="Wait for current processing.";return}
+        if(operationBusy()){status.text="Wait for current processing.";return}
         val manager=ModelManager(this)
         val installed=RoformerModelStore(this).installed().sortedBy{it.target}
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,16,24,16)}
@@ -766,7 +778,9 @@ class MainActivity : AppCompatActivity() {
                         val frames = com.musicstudiopro.replacement.AlignedWav.frames(file)
                         require(expected == 44 + frames*4)
                         val written = file.inputStream().buffered().use { input ->
-                            val out = contentResolver.openOutputStream(uri,"wt") ?: error("Cannot open export document")
+                            val protectedUris = listOfNotNull(selected,replacementSourceUri?.let { Uri.parse(it) })
+                            val fd = com.musicstudiopro.replacement.ExportSafety.openNew(contentResolver,uri,protectedUris)
+                            val out = android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd)
                             out.use { output ->
                                 var total = 0L
                                 val buffer = ByteArray(65536)
@@ -832,13 +846,13 @@ class MainActivity : AppCompatActivity() {
         stems.addView(container)
         replacementPanel = com.musicstudiopro.replacement.ReplacementPanel(
             this,container,originals,midi,frames,
-            { !separating && !advancedBusy && pendingExport == null },
+            { !operationBusy() },
             { advancedBusy = it },
             { status.text = it },
             { releasePlayback() },
             { file,panel,done -> addStemPreview(file,panel,true,done) },
             { file ->
-                if (!advancedBusy && !separating && pendingExport == null) {
+                if (!operationBusy()) {
                     pendingExport = file
                     exportGeneration = importGeneration
                     try { wavExport.launch("Music-Studio-Pro-final.wav") }
@@ -848,7 +862,7 @@ class MainActivity : AppCompatActivity() {
             { tracks -> com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(id,tracks) })
     }
     private fun reopenCompletedReplacement() {
-        if (separating || advancedBusy || pendingExport != null) return
+        if (operationBusy()) return
         advancedBusy = true
         lifecycleScope.launch {
             val result = try {
@@ -872,7 +886,7 @@ class MainActivity : AppCompatActivity() {
         stems.addView(Button(this).apply {
             text = "5. Convert selected stems to MIDI"
             setOnClickListener {
-                if (separating || advancedBusy || pendingExport != null || midiJob?.isActive == true) return@setOnClickListener
+                if (operationBusy() || midiJob?.isActive == true) return@setOnClickListener
                 val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
                 if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
                 startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey,files,selected?.toString())
@@ -911,7 +925,7 @@ class MainActivity : AppCompatActivity() {
         builder.show()
     }
     private fun resumeMidiBatch() {
-        if (separating || advancedBusy || pendingExport != null || midiJob?.isActive == true) return
+        if (operationBusy() || midiJob?.isActive == true) return
         try {
             val saved = getSharedPreferences("midi-recovery",MODE_PRIVATE).getString("pending",null)
                 ?: error("No pending MIDI conversion.")
@@ -1031,7 +1045,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun separateAudio() {
         val uri=selected ?: return
-        if(separating || advancedBusy || pendingExport != null || identificationJob?.isCompleted == false) return
+        if(operationBusy()) return
         val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
         separationCancelled = cancel
         val instrumentSelection = selectedInstruments.toSet()
@@ -1128,7 +1142,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun identifyInstruments() {
         val uri=selected ?: return
-        if (identificationJob?.isCompleted == false || separating || advancedBusy) return
+        if (operationBusy()) return
         val generation = importGeneration
         val epoch = ++detectionEpoch
         identify.isEnabled=false
@@ -1194,9 +1208,10 @@ class MainActivity : AppCompatActivity() {
     }
     private fun inspectAudio() {
         val uri = selected ?: return
+        if (operationBusy()) return
         val generation = importGeneration
         inspect.isEnabled = false
-        lifecycleScope.launch {
+        inspectionJob = lifecycleScope.launch {
             val report = withContext(Dispatchers.IO) {
                 runCatching {
                     val metadata = MediaMetadataRetriever()
@@ -1205,7 +1220,8 @@ class MainActivity : AppCompatActivity() {
                         metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     } finally { metadata.release() }
                     val analysis = MusicAnalysis()
-                    val decoded = AudioDecoder.decode(this@MainActivity, uri) { pcm, rate, channels -> analysis.accept(pcm, rate, channels) }
+                    val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                    val decoded = AudioDecoder.decode(this@MainActivity, uri, {job?.isActive == false}) { pcm, rate, channels -> analysis.accept(pcm, rate, channels) }
                     val music = analysis.finish()
                     val names = assets.list("models").orEmpty().sorted()
                     "Duration: " + (duration?.toLongOrNull()?.div(1000)?.toString() ?: "unknown") +
@@ -1223,6 +1239,15 @@ class MainActivity : AppCompatActivity() {
             }
             inspect.isEnabled = selected != null
         }
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        pendingExport?.let { file ->
+            outState.putString("export.path",file.absolutePath)
+            outState.putLong("export.bytes",file.length())
+            outState.putLong("export.modified",file.lastModified())
+            outState.putString("export.source",replacementSourceUri ?: selected?.toString())
+        }
+        super.onSaveInstanceState(outState)
     }
     override fun onStart() {
         super.onStart()
