@@ -39,8 +39,7 @@ class RoformerModelStore(private val context:Context) {
             }
             copy(manifestUri,manifest,65536)
             installed().firstOrNull { it.sha==expectedSha }?.let { existing ->
-                ModelManager.verifyDigest(existing.file,expectedSha)
-                return existing
+                if (runCatching { ModelManager.verifyDigest(existing.file,expectedSha) }.isSuccess) return existing
             }
             copy(modelUri,model,800L*1024*1024)
             val m=RoformerEngine.Model.read(model,manifest)
@@ -60,6 +59,14 @@ class RoformerModelStore(private val context:Context) {
                 }
             }
             val dest=File(root,m.target+"-"+expectedSha)
+            if(dest.exists()) {
+                val good=runCatching {
+                    val old=RoformerEngine.Model.read(File(dest,"model.onnx"),File(dest,"manifest.json"))
+                    require(old.sha==expectedSha && old.target==m.target && !old.diagnostic)
+                    ModelManager.verifyDigest(old.file,expectedSha)
+                }.isSuccess
+                if(!good) check(dest.renameTo(File(root,"corrupt-"+java.util.UUID.randomUUID()))) { "Cannot quarantine corrupt model" }
+            }
             if(!dest.exists())check(tmp.renameTo(dest))
             val installed=RoformerEngine.Model.read(File(dest,"model.onnx"),File(dest,"manifest.json"))
             ModelManager.verifyDigest(installed.file,expectedSha)
