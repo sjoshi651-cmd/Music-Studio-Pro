@@ -10,16 +10,19 @@ object TemporaryWorkspaces {
     private const val MAX_AGE_MS = 24L * 60 * 60 * 1000
     private val workName = Regex("(group-pcm|replacement-work)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     private val partName = Regex("mix-[0-9]+\\.part")
+    private val completeName = Regex("[0-9a-f]{64}\\.wav")
+    private const val CACHE_LIMIT = 1024L*1024*1024
+    private const val COMPLETE_AGE_MS = 7L*MAX_AGE_MS
     private var started = false
 
     @Synchronized
-    fun cleanupAtProcessStartup(cache: File): Int {
+    fun cleanupAtProcessStartup(cache: File, protected: File? = null): Int {
         if (started) return 0
         started = true
-        return cleanup(cache, System.currentTimeMillis())
+        return cleanup(cache, System.currentTimeMillis(),protected)
     }
 
-    internal fun cleanup(cache: File, now: Long): Int {
+    internal fun cleanup(cache: File, now: Long, protected: File? = null): Int {
         if (!cache.isDirectory) return 0
         var removed = 0
         val root = cache.canonicalFile
@@ -46,13 +49,24 @@ object TemporaryWorkspaces {
                 if (deleteTree(file)) removed++
             }
         }
+        val complete = mutableListOf<File>()
         for (name in listOf("replacement-full-mixes","stem-group-mixes")) {
             val dir = File(root,name)
             if (!dir.isDirectory || !directChild(dir,root)) continue
             for (file in dir.listFiles().orEmpty()) {
+                if (file.isFile && completeName.matches(file.name) && directChild(file,dir) &&
+                    file.canonicalFile != protected?.canonicalFile) complete.add(file)
                 if (file.isFile && partName.matches(file.name) && old(file) && directChild(file,dir)) {
                     if (file.delete()) removed++
                 }
+            }
+        }
+        var bytes=complete.sumOf { it.length() }
+        for (file in complete.sortedBy { it.lastModified() }) {
+            val modified=file.lastModified()
+            if (modified>0 && (modified<=now-COMPLETE_AGE_MS || (bytes>CACHE_LIMIT && old(file)))) {
+                val length=file.length()
+                if(file.delete()) { removed++; bytes-=length }
             }
         }
         return removed
