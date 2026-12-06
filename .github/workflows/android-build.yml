@@ -150,8 +150,8 @@ jobs:
 
       - name: Prepare classifier label maps
         run: |
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/qiuqiangkong/audioset_tagging_cnn/master/metadata/class_labels_indices.csv -o "$RUNNER_TEMP/panns.csv"
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_class_map.csv -o "$RUNNER_TEMP/yamnet.csv"
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/qiuqiangkong/audioset_tagging_cnn/d2f4b8c18eab44737fcc0de1248ae21eb43f6aa4/metadata/class_labels_indices.csv -o "$RUNNER_TEMP/panns.csv"
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/tensorflow/models/bdd08ddf6f23b0ee43f18dc3c531b0ca3daff9cd/research/audioset/yamnet/yamnet_class_map.csv -o "$RUNNER_TEMP/yamnet.csv"
           python - <<'PY'
           import csv, os, pathlib
           for name, count in [('panns',527),('yamnet',521)]:
@@ -165,7 +165,7 @@ jobs:
       - name: Download Basic Pitch
         run: |
           dest=app/src/main/assets/models/nmp.onnx
-          if curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 120 https://raw.githubusercontent.com/spotify/basic-pitch/main/basic_pitch/saved_models/icassp_2022/nmp.onnx -o "$dest.tmp"; then
+          if curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 120 https://raw.githubusercontent.com/spotify/basic-pitch/fa5997af0a8210982619003269994a1be25eddf3/basic_pitch/saved_models/icassp_2022/nmp.onnx -o "$dest.tmp"; then
             mv "$dest.tmp" "$dest"
           else
             rm -f "$dest.tmp"
@@ -183,14 +183,20 @@ jobs:
 
       - name: Download GeneralUser GS
         run: |
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2 -o app/src/main/assets/soundfonts/GeneralUser-GS.sf2
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/documentation/LICENSE.txt -o app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2 -o app/src/main/assets/soundfonts/GeneralUser-GS.sf2
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt -o app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt
           python -c 'from pathlib import Path; import struct; p=Path("app/src/main/assets/soundfonts/GeneralUser-GS.sf2"); f=p.open("rb"); h=f.read(12); assert h[:4]==b"RIFF" and h[8:12]==b"sfbk"; assert struct.unpack("<I",h[4:8])[0]+8==p.stat().st_size; print("Valid SF2 container:",p.stat().st_size,"bytes")'
 
       - name: Download ONNX Runtime Android
         run: |
           gdown 115vtgUPpmfvmUO83wRNGWvgBqs7_5iBd \
             -O app/libs/onnxruntime-android-1.32.0.aar
+
+      - name: Verify and record build asset checksums
+        env:
+          TRUSTED_ASSET_SHA256: ${{ vars.MSP_TRUSTED_ASSET_SHA256 }}
+        run: |
+          python .github/scripts/asset-integrity.py
 
       - name: Verify downloaded files
         run: |
