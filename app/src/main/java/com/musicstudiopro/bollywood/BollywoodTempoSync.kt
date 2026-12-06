@@ -93,13 +93,17 @@ object BollywoodTempoSync {
             java.io.RandomAccessFile(source,"r").use { input ->
                 val sourceBytes = input.length()
                 destination.outputStream().buffered().use { output ->
+                    var loadedStart = -1
+                    var loadedFrames = -1
                     fun load(start: Int, frames: Int) {
+                        if (start == loadedStart && frames == loadedFrames) return
                         candidates.fill(0f,0,frames*2)
                         val bytes = minOf(frames*4L,(sourceBytes-start*4L).coerceAtLeast(0)).toInt()
                         input.seek(start*4L)
                         input.readFully(candidateBytes,0,bytes)
                         inputBuffer.clear()
                         repeat(bytes/2) { candidates[it] = inputBuffer.getShort().toFloat()/32768f }
+                        loadedStart = start; loadedFrames = frames
                     }
                     fun emit(frames: Int) {
                         outputBuffer.clear()
@@ -122,14 +126,21 @@ object BollywoodTempoSync {
                         val overlap = minOf(hop,length-out)
                         var best = expected
                         var bestScore = Double.NEGATIVE_INFINITY
+                        var aa = 0.0
+                        for (i in 0 until overlap step 8) {
+                            for (ch in 0..1) {
+                                val a = pending[i*2+ch].toDouble()
+                                aa += a*a
+                            }
+                        }
                         for (candidate in low..high step 8) {
                             if ((candidate-low)%128 == 0) checkCancel()
-                            var dot = 0.0; var aa = 0.0; var bb = 0.0
+                            var dot = 0.0; var bb = 0.0
                             for (i in 0 until overlap step 8) {
                                 for (ch in 0..1) {
                                     val a = pending[i*2+ch].toDouble()
                                     val b = candidates[(candidate-low+i)*2+ch].toDouble()
-                                    dot += a*b; aa += a*a; bb += b*b
+                                    dot += a*b; bb += b*b
                                 }
                             }
                             val score = dot/sqrt(maxOf(aa*bb,1e-20))-0.001*abs(candidate-expected)/search
