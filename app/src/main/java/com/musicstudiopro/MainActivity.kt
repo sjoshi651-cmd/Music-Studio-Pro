@@ -767,8 +767,10 @@ class MainActivity : AppCompatActivity() {
         var playbackPanel: com.musicstudiopro.replacement.FullMixPlaybackPanel? = null
         var bollywoodView: LinearLayout? = null
         var bollywoodJob: kotlinx.coroutines.Job? = null
+        var bollywoodPreview: com.musicstudiopro.bollywood.BollywoodPreviewPanel? = null
         fun closeBollywood() {
             bollywoodJob?.cancel()
+            bollywoodPreview?.close(); bollywoodPreview = null
             bollywoodView?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
             bollywoodView = null
         }
@@ -945,8 +947,47 @@ class MainActivity : AppCompatActivity() {
                                                                 if (bollywoodView !== host || generation != importGeneration || !host.isAttachedToWindow) return@launch
                                                                 val layerSession = com.musicstudiopro.bollywood.BollywoodLayerSession(audio.frames*1000/44100)
                                                                 val editor = com.musicstudiopro.bollywood.BollywoodLayerPanel(this@MainActivity, layerSession, entries, estimatedBpm,
-                                                                    { status.text = "Bollywood layers changed" },
-                                                                    { _, _ -> status.text = "Bollywood preview renderer connection pending" },
+                                                                    {
+                                                                        bollywoodPreview?.let { it.close(); host.removeView(it.view) }
+                                                                        bollywoodPreview = null
+                                                                        status.text = "Bollywood layers changed"
+                                                                    },
+                                                                    { revision, sounds ->
+                                                                        if (!advancedBusy && !separating && bollywoodView === host && entries.isNotEmpty()) {
+                                                                            bollywoodPreview?.let { it.close(); host.removeView(it.view) }
+                                                                            bollywoodPreview = null
+                                                                            val dest = File.createTempFile("preview-", ".wav", cacheDir)
+                                                                            check(dest.delete())
+                                                                            com.musicstudiopro.replacement.PreviewFileOwnership.retain(file)
+                                                                            advancedBusy = true
+                                                                            bollywoodJob = lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                                                                var accepted = false
+                                                                                try {
+                                                                                    val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                                                                                    status.text = "Rendering Bollywood mix..."
+                                                                                    withContext(Dispatchers.IO) {
+                                                                                        com.musicstudiopro.bollywood.BollywoodAudioRenderer().render(file, entries.first().file, sounds, dest) { job?.isActive == false }
+                                                                                    }
+                                                                                    if (bollywoodView === host && host.isAttachedToWindow && generation == importGeneration && layerSession.revision == revision) {
+                                                                                        releasePlayback()
+                                                                                        val controls = com.musicstudiopro.bollywood.BollywoodPreviewPanel(this@MainActivity, file, dest,
+                                                                                            { bollywoodView === host && generation == importGeneration && layerSession.revision == revision },
+                                                                                            { exportConfirmedWav(it) })
+                                                                                        host.addView(controls.view)
+                                                                                        bollywoodPreview = controls
+                                                                                        accepted = true
+                                                                                        status.text = "Bollywood A/B preview ready"
+                                                                                    }
+                                                                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                                                                catch (e: Exception) { status.text = e.message ?: "Bollywood render failed" }
+                                                                                finally {
+                                                                                    if (!accepted) dest.delete()
+                                                                                    com.musicstudiopro.replacement.PreviewFileOwnership.release(file)
+                                                                                    advancedBusy = false
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    },
                                                                     { closeBollywood(); status.text = "Bollywood skipped. Export confirmed replacement." })
                                                                 host.addView(editor.view)
                                                             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
