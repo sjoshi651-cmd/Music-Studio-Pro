@@ -2,7 +2,6 @@ package com.musicstudiopro.replacement
 
 import android.content.Context
 import java.io.File
-import java.io.RandomAccessFile
 import java.util.concurrent.CancellationException
 
 /** Worker-thread orchestration; one immutable selection snapshot per full-length preview. */
@@ -25,7 +24,7 @@ class ReplacementMixEngine(private val context: Context) {
             for ((index,entry) in source.entries.withIndex()) {
                 if(cancelled()) throw CancellationException()
                 val (name,wav)=entry
-                validate(wav,frames)
+                require(AlignedWav.valid(wav,44100,frames)) { "Invalid aligned stem: $name" }
                 val pcm=File(work,"track-$index.pcm")
                 val replacement=choices[name]
                 if(replacement!=null) {
@@ -60,17 +59,5 @@ class ReplacementMixEngine(private val context: Context) {
             return FullTrackRenderer(File(context.cacheDir,"replacement-full-mixes"))
                 .render(tracks,44100,frames,cancelled){progress(0.8+0.2*it)}
         } finally { work.deleteRecursively() }
-    }
-    private fun validate(file: File, frames: Long) {
-        require(file.isFile && file.length()==44+frames*4)
-        RandomAccessFile(file,"r").use { f ->
-            fun tag()=ByteArray(4).also{f.readFully(it)}.toString(Charsets.US_ASCII)
-            fun u32()=Integer.reverseBytes(f.readInt()).toLong() and 0xffffffffL
-            fun u16()=java.lang.Short.reverseBytes(f.readShort()).toInt() and 0xffff
-            require(tag()=="RIFF" && u32()==36+frames*4 && tag()=="WAVE")
-            require(tag()=="fmt " && u32()==16L && u16()==1 && u16()==2)
-            require(u32()==44100L && u32()==176400L && u16()==4 && u16()==16)
-            require(tag()=="data" && u32()==frames*4)
-        }
     }
 }
