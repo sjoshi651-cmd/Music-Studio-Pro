@@ -11,7 +11,7 @@ object OrphanPreviewCleanup {
     }
     internal fun sweep(cache: File, pending: File?, now: Long) {
         val uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-        val work = Regex("(replacement-work|preview-midi)-$uuid")
+        val work = Regex("(replacement-work|preview-midi|bollywood)-$uuid")
         val preview = Regex("preview-[0-9]+\\.wav")
         val root = cache.canonicalFile
         for (entry in root.listFiles().orEmpty()) {
@@ -22,7 +22,7 @@ object OrphanPreviewCleanup {
                 // Only direct generated files; never follow symlinks or nested directories.
                 val children = entry.listFiles() ?: continue
                 if (children.all { it.isFile && it.canonicalFile == it.absoluteFile &&
-                    it.name.matches(Regex("(track-[0-9]+\\.pcm|drum-[0-9]+\\.mid|midi-[0-9]+\\.part)")) }) {
+                    it.name.matches(Regex(if (entry.name.startsWith("bollywood-")) "(mix\\.f32|mix\\.wav|note\\.mid|note\\.pcm)" else "(track-[0-9]+\\.pcm|drum-[0-9]+\\.mid|midi-[0-9]+\\.part)")) }) {
                     children.forEach { it.delete() }
                     entry.delete()
                 }
