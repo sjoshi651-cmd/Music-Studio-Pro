@@ -86,7 +86,7 @@ class BollywoodAudioRenderer {
                         }
                     }
                     mid.delete(); raw.delete()
-                    val loop = BollywoodLoopEngine.prepare(samples,layer,frames,sound.sourceBpm,cancelled)
+                    val loop = BollywoodLoopEngine.prepare(samples,layer,frames,sound.sourceBpm,cancelled,takeOwnership = true)
                     val left = (layer.volume * (1.0-maxOf(0.0,layer.pan))).toFloat()
                     val right = (layer.volume * (1.0+minOf(0.0,layer.pan))).toFloat()
                     var pos = loop.startFrame
