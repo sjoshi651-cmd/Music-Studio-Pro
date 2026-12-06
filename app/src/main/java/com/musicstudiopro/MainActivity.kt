@@ -290,7 +290,8 @@ class MainActivity : AppCompatActivity() {
     private var advancedBusy=false
     private var inspectionJob: kotlinx.coroutines.Job? = null
     private fun inferenceBusy() = identificationJob?.isCompleted == false || inspectionJob?.isCompleted == false
-    private fun operationBusy() = separating || advancedBusy || pendingExport != null || inferenceBusy()
+    private var startupCleanupRunning = false
+    private fun operationBusy() = startupCleanupRunning || separating || advancedBusy || pendingExport != null || inferenceBusy()
     private var driveToken:String?=null
     private val driveAuthorization=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
         advancedBusy=false
@@ -496,8 +497,14 @@ class MainActivity : AppCompatActivity() {
                 replacementSourceUri = savedInstanceState.getString("export.source")
             }
         }
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { com.musicstudiopro.replacement.TemporaryWorkspaces.cleanupAtProcessStartup(cacheDir) }
+        startupCleanupRunning = true
+        val protectedExport = pendingExport
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    runCatching { com.musicstudiopro.replacement.TemporaryWorkspaces.cleanupAtProcessStartup(cacheDir,protectedExport) }
+                }
+            } finally { startupCleanupRunning = false }
         }
         val prefs=getSharedPreferences("advanced-models",MODE_PRIVATE)
         useDrum=prefs.getBoolean("drums",false)
