@@ -9,7 +9,7 @@ of a commit or a test source file.
 
 - Compile the full Android app, including JNI/FluidSynth, for the intended ARM64 APK and
   the x86_64 emulator configuration. Resolve compilation and link errors before proceeding.
-- Execute the existing instrumentation suite, including SourceSafetyRegressionTest, MIDI
+- Execute the existing instrumentation suite, including SourceSafetyRegressionTest and RecoveryAndWavRegressionTest, MIDI
   transcription/resume tests, resampling, stem reconstruction, model parity, and mixer tests.
 - Recheck the missing Android production-model parity reports; inventory all 53 models and
   distinguish converted/installed models from models with successful Android runtime evidence.
@@ -25,9 +25,12 @@ of a commit or a test source file.
   An already-renamed legacy copy with no identifying SF2 metadata cannot be identified by
   the name/metadata rule alone; establish its trusted SHA-256 using the original file.
 - Verify preview completion gates, undo/redo, source selection invalidation, backgrounding
-  and activity recreation. In particular, final export selection is currently session-local.
+  and activity recreation. Reopen the last completed MIDI session and verify restored draft
+  SoundFont choices require fresh preview/confirmation. A pending Android document-picker
+  export is still session-local; recreate the activity during the picker and check recovery.
 - Test final WAV export through the Android document picker on supported devices/providers;
-  reopen and decode the resulting file. A provider write failure may leave a partial
+  reopen and decode the resulting file. The app now compares the reopened bytes with its
+  rendered WAV; verify that failure to reopen is not reported as success. A provider write failure may leave a partial
   destination, which is reported by the app.
 - Verify startup cleanup removes only old abandoned render scratch data; preserve original
   audio, stems, checkpoint data, models, complete mixes, and user exports.
@@ -41,3 +44,16 @@ For each gate record commit SHA, device/ABI, model and asset versions or SHA-256
 applicable, workflow run URL, result, relevant logs, and any remaining failure. The
 release gate stays open until actual execution succeeds. Source-only checks and newly
 written tests are not equivalent to passing runtime tests.
+
+## Additional source-only review
+
+- Completed MIDI batch metadata and draft replacement choices are persisted. Only the last
+  completed session is retained in the recovery index; source stems and MIDI files remain on disk.
+- Strict RIFF/PCM header and length validation now guards cached stems and mixes; this does not
+  independently certify sample correctness or detect arbitrary same-length payload corruption.
+- Cancellation controls cover identification, stem separation and replacement rendering; ONNX
+  and native operations must reach their cooperative cancellation boundaries before stopping.
+- Test same-file preview controls, stale UI results after reimporting an identical URI, and
+  cancellation during bundled SoundFont extraction. Verify resumed source URI export protection.
+- The legacy SSCANINDIA checksum gap remains until the original trusted file is available.
+- No successful Android compilation or runtime test is asserted by these source-only commits.
