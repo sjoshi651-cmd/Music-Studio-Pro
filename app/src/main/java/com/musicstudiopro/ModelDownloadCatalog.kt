@@ -18,7 +18,7 @@ object ModelDownloadCatalog {
         require(entry in entries)
         val manager=ModelManager(context)
         val existing=if(entry.id=="six")manager.installed else manager.drumInstalled
-        if(existing.isFile){ModelManager.verifyDigest(existing,entry.sha);return}
+        if(existing.isFile && runCatching { ModelManager.verifyDigest(existing,entry.sha) }.isSuccess)return
         val base=if(RoformerModelStore(context).preferSd())
             context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
                 Environment.isExternalStorageRemovable(it) && Environment.getExternalStorageState(it)==Environment.MEDIA_MOUNTED
