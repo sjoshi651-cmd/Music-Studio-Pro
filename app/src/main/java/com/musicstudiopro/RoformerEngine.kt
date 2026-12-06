@@ -13,6 +13,8 @@ class RoformerEngine {
     data class Model(val file:File,val target:String,val sha:String,val spec:RoformerSpectral.Spec,val diagnostic:Boolean) {
         companion object {
             fun read(file:File,manifest:File):Model {
+                require(manifest.isFile && manifest.length() in 1L..65536L)
+                require(file.isFile && file.length() in 1L..800L*1024*1024)
                 val j=JSONObject(manifest.readText())
                 val st=j.getJSONObject("stft")
                 val spec=RoformerSpectral.Spec(j.getInt("audio_samples"),j.getInt("channels"),st.getInt("n_fft"),st.getInt("hop_length"),st.getInt("win_length"),st.getBoolean("normalized"),j.getBoolean("zero_dc"))
@@ -33,6 +35,8 @@ class RoformerEngine {
         require(other.name=="other.wav"){"RoFormer only accepts the HTDemucs other stem"}
         require(output.canonicalFile!=other.canonicalFile && output.canonicalFile!=model.file.canonicalFile)
         ModelManager.verifyDigest(model.file,model.sha)
+        val expectedFrames = com.musicstudiopro.replacement.AlignedWav.frames(other)
+        require(requireNotNull(output.absoluteFile.parentFile).usableSpace >= other.length()+16L*1024*1024) { "Insufficient storage for refined stem" }
         require(output.createNewFile())
         try {
             RandomAccessFile(other,"r").use { src ->
@@ -92,7 +96,7 @@ class RoformerEngine {
                         }
                     }
                 }
-                check(output.length()==44+bytes)
+                check(com.musicstudiopro.replacement.AlignedWav.valid(output,44100,expectedFrames))
             }
         }catch(t:Throwable){output.delete();throw t}
     }
