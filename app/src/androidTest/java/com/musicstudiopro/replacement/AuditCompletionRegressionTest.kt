@@ -72,6 +72,21 @@ class AuditCompletionRegressionTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun corruptedBundledCacheIsRepairedFromPackagedAsset() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"audit-asset-"+UUID.randomUUID()).apply { mkdir() }
+        try {
+            val file=File(dir,"labels.txt").apply { writeText("corrupt") }
+            val asset="models/yamnet-labels.txt"
+            val expected=context.assets.open(asset).use { it.readBytes() }
+            com.musicstudiopro.BundledAssetCache.get(context,asset,file)
+            assertArrayEquals(expected,file.readBytes())
+            file.writeBytes(ByteArray(expected.size))
+            com.musicstudiopro.BundledAssetCache.get(context,asset,file)
+            assertArrayEquals(expected,file.readBytes())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun pendingExportRecoveryRejectsChangedAndOutOfScopeFiles() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(context.cacheDir,"audit-export-"+UUID.randomUUID())
