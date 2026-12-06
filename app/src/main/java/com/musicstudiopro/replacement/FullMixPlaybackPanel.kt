@@ -14,12 +14,14 @@ class FullMixPlaybackPanel(
     private val request: FullMixPreview.Request,
     private val audio: ReplacementPreviewRenderer.PairAudio,
     private val onConfirmed: () -> Unit,
-    private val onExport: (File) -> Unit
+    private val onExport: (File) -> Unit,
+    private val onBollywood: ((File) -> Unit)? = null
 ) : AutoCloseable {
     val view = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val status = TextView(context)
     private val confirm = Button(context).apply { text = "Confirm current mix"; isEnabled = false }
     private val export = Button(context).apply { text = "Export WAV"; isEnabled = false }
+    private val bollywood = Button(context).apply { text = "8. Add New Bollywood Sound (optional)"; isEnabled = false }
     private var closed = false
     private val player = PreviewPlayer(context, { message ->
         status.text = message
@@ -50,12 +52,18 @@ class FullMixPlaybackPanel(
         button("Restart") { player.seek(0) }
         view.addView(confirm)
         view.addView(export)
+        if (onBollywood != null) view.addView(bollywood)
+        bollywood.setOnClickListener {
+            runCatching { check(!closed); player.pause(); onBollywood?.invoke(preview.exportSource()) }
+                .onFailure { status.text = it.message ?: "Cannot open Bollywood editor" }
+        }
         confirm.setOnClickListener {
             runCatching {
                 check(!closed)
                 request.tracks.forEach { preview.confirm(it.id) }
                 onConfirmed()
                 export.isEnabled = preview.readyForExport()
+                bollywood.isEnabled = export.isEnabled
                 status.text = "Current mix confirmed."
             }.onFailure { status.text = it.message ?: "Confirmation failed" }
         }
@@ -73,5 +81,6 @@ class FullMixPlaybackPanel(
         PreviewFileOwnership.closePreview(audio.modified)
         confirm.isEnabled = false
         export.isEnabled = false
+        bollywood.isEnabled = false
     }
 }
