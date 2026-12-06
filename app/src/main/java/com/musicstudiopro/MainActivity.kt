@@ -484,7 +484,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(identify)
         root.addView(Button(this).apply {
             text = "Cancel instrument identification"
-            setOnClickListener { identificationJob?.cancel(); detectionEpoch++; identify.isEnabled = selected != null; status.text = "Instrument identification cancelled." }
+            setOnClickListener {
+                val running = identificationJob
+                if (running != null && !running.isCompleted) {
+                    detectionEpoch++
+                    running.cancel()
+                    identify.isEnabled = false
+                    status.text = "Cancelling instrument identification..."
+                }
+            }
         })
         instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(instruments)
@@ -1023,7 +1031,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun separateAudio() {
         val uri=selected ?: return
-        if(separating || advancedBusy || pendingExport != null) return
+        if(separating || advancedBusy || pendingExport != null || identificationJob?.isCompleted == false) return
         val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
         separationCancelled = cancel
         val instrumentSelection = selectedInstruments.toSet()
@@ -1120,7 +1128,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun identifyInstruments() {
         val uri=selected ?: return
-        if (identificationJob?.isActive == true || separating || advancedBusy) return
+        if (identificationJob?.isCompleted == false || separating || advancedBusy) return
         val generation = importGeneration
         val epoch = ++detectionEpoch
         identify.isEnabled=false
@@ -1142,6 +1150,16 @@ class MainActivity : AppCompatActivity() {
                 }.onFailure { status.text=it.message ?: "Instrument analysis failed" }
             }
             if (epoch==detectionEpoch) identify.isEnabled=selected!=null
+        }
+        val running = identificationJob
+        running?.invokeOnCompletion { cause ->
+            runOnUiThread {
+                if (!isDestroyed && identificationJob === running) {
+                    identify.isEnabled = selected != null
+                    if (cause is kotlinx.coroutines.CancellationException && generation == importGeneration)
+                        status.text = "Instrument identification cancelled."
+                }
+            }
         }
     }
     private fun preview() {
