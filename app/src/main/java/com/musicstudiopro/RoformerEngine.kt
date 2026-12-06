@@ -16,17 +16,26 @@ class RoformerEngine {
                 require(manifest.isFile && manifest.length() in 1L..65536L)
                 require(file.isFile && file.length() in 1L..800L*1024*1024)
                 val j=JSONObject(manifest.readText())
+                val diagnostic=j.getBoolean("diagnostic_only")
                 val st=j.getJSONObject("stft")
+                require(j.getInt("audio_samples") in 2049..441000)
+                require(st.getInt("n_fft")==2048 && st.getInt("hop_length")==512 && st.getInt("win_length")==2048)
+                if (!diagnostic) require(j.getInt("audio_samples")==441000 && !st.getBoolean("normalized") && j.getBoolean("zero_dc"))
                 val spec=RoformerSpectral.Spec(j.getInt("audio_samples"),j.getInt("channels"),st.getInt("n_fft"),st.getInt("hop_length"),st.getInt("win_length"),st.getBoolean("normalized"),j.getBoolean("zero_dc"))
                 require(j.getInt("sample_rate")==44100 && spec.channels==2)
                 require(j.getString("source_revision")=="0677941f9cdfd891a6bc3336229244e197035327")
                 require(j.getDouble("mask_error") in 0.0..0.001 && j.getDouble("waveform_error") in 0.0..0.001)
                 require(file.length()==j.getLong("onnx_bytes"))
                 val target=j.getString("target")
-                require(target.matches(Regex("[a-z][a-z_-]*")))
+                require(target in AdvancedStemPipeline.allTargets)
+                val expectedShape=listOf(1,spec.frames,spec.width)
+                for (field in listOf("input_shape","output_shape")) {
+                    val shape=j.getJSONArray(field)
+                    require(shape.length()==3 && (0 until 3).map { shape.getInt(it) }==expectedShape) { "Manifest tensor shape mismatch" }
+                }
                 val sha=j.getString("onnx_sha256")
                 require(sha.matches(Regex("[0-9a-f]{64}")))
-                return Model(file,target,sha,spec,j.getBoolean("diagnostic_only"))
+                return Model(file,target,sha,spec,diagnostic)
             }
         }
     }
