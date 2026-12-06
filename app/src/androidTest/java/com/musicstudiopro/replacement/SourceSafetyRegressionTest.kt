@@ -43,6 +43,16 @@ class SourceSafetyRegressionTest {
         assertFalse(SoundFontPresets.allowedForStandardReplacement(standard))
     }
 
+    @Test fun originalReservedBankIdentityDoesNotDependOnLocalPreferences() {
+        val pinned = "50297f0182d4b67f27069ef477986b4fbc9c35a44ed4a358216512ff7e96d42d"
+        val registry = com.musicstudiopro.soundpacks.ReservedSoundFonts
+        assertEquals(pinned,registry.SSCANINDIA_SHA256)
+        assertEquals(256616602L,registry.SSCANINDIA_BYTES)
+        assertTrue(registry.isReservedDigest(pinned))
+        assertTrue(registry.isReservedDigest(pinned.uppercase(java.util.Locale.ROOT)))
+        assertFalse(registry.isReservedDigest("0".repeat(64)))
+    }
+
     @Test fun namedReservedBankDigestExcludesByteIdenticalRenamedCopy() = scratch { dir ->
         val context=InstrumentationRegistry.getInstrumentation().context
         val registry=com.musicstudiopro.soundpacks.ReservedSoundFonts(context)
