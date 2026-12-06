@@ -50,13 +50,16 @@ class SoundPackManager(private val context: Context) {
         try {
             check(connection.responseCode == 200) { "HTTP " + connection.responseCode }
             return connection.inputStream.use {
-                save(it, pack.id + "-" + pack.version, pack.bytes, pack.sha256)
+                val prefix = if (SoundFontPresets.isReservedName(pack.id) ||
+                    SoundFontPresets.isReservedName(java.net.URLDecoder.decode(url.path, "UTF-8"))) "sscanindia-" else ""
+                save(it, prefix + pack.id + "-" + pack.version, pack.bytes, pack.sha256)
             }
         } finally { connection.disconnect() }
     }
-    @Synchronized fun importLocal(input: InputStream, id: String): File {
+    @Synchronized fun importLocal(input: InputStream, id: String, originalName: String = id): File {
         require(id.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
-        return save(input, "local-" + id, null, null)
+        val prefix = if (SoundFontPresets.isReservedName(originalName)) "sscanindia-" else ""
+        return save(input, "local-" + prefix + id, null, null)
     }
     @Synchronized fun copyToSelectedStorage(source:File):File {
         require(installed().any { it.canonicalFile==source.canonicalFile })
