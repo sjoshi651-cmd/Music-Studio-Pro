@@ -23,14 +23,7 @@ class BasicPitchEngine(private val context: Context) {
     fun transcribe(uri: Uri, cancelled: () -> Boolean = { false },
                    checkpoint: File? = null, progress: (Long) -> Unit = {}): List<Note> {
         val env = OrtEnvironment.getEnvironment()
-        val model = File(context.cacheDir, "basic-pitch-nmp.onnx")
-        if (!model.isFile) {
-            val tmp = File.createTempFile("pitch-", ".part", context.cacheDir)
-            try {
-                context.assets.open("models/nmp.onnx").use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                check(tmp.renameTo(model))
-            } finally { tmp.delete() }
-        }
+        val model = BundledAssetCache.get(context,"models/nmp.onnx",File(context.cacheDir,"basic-pitch-nmp.onnx"),cancelled)
         // Journal stores complete inference windows, not partial decoder state.
         // Replaying probabilities reconstructs notes spanning a checkpoint exactly.
         val identity = if (checkpoint != null) {
