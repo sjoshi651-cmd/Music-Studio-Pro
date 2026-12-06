@@ -21,6 +21,8 @@ class DrumSepEngine {
     }
     fun separate(model:File, input:File, directory:File, cancelled:()->Boolean={false}, progress:(Long,Long)->Unit={_,_->}):Map<String,File> {
         ModelManager.verifyDigest(model,SHA)
+        val expectedFrames = com.musicstudiopro.replacement.AlignedWav.frames(input)
+        require(requireNotNull(directory.absoluteFile.parentFile).usableSpace >= names.size.toLong()*input.length()+16L*1024*1024) { "Insufficient storage for drum stems" }
         require(directory.mkdirs())
         try {
             RandomAccessFile(input,"r").use { src ->
@@ -95,7 +97,7 @@ class DrumSepEngine {
                         }
                     }
                 } finally { outputs.forEach { runCatching { it.close() } } }
-                check(files.values.all { it.length()==44+bytes })
+                check(files.values.all { com.musicstudiopro.replacement.AlignedWav.valid(it,44100,expectedFrames) })
                 return files
             }
         } catch(t:Throwable){directory.deleteRecursively();throw t}
