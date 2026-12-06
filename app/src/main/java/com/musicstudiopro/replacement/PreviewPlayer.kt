@@ -91,6 +91,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     fun pause() {
         handler.removeCallbacks(tick)
         if (prepared) player?.pause()
+        else releasePlayer() // Cancel asynchronous preparation so playback cannot start after pause.
     }
     fun seek(ms: Int) {
         if (prepared) player?.let { p ->
