@@ -15,6 +15,7 @@ class FullMixPlaybackPanel(
     private val audio: ReplacementPreviewRenderer.PairAudio,
     private val onConfirmed: () -> Unit,
     private val onExport: (File) -> Unit,
+    private val beforePlay: () -> Unit = {},
     private val onBollywood: ((File) -> Unit)? = null
 ) : AutoCloseable {
     val view = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -30,7 +31,7 @@ class FullMixPlaybackPanel(
             confirm.isEnabled = true
             status.text = "Modified preview heard. Confirm or change instruments."
         }
-    })
+    }, beforePlay)
     init {
         check(preview.accept(FullMixPreview.Result(request, audio.modified, audio.frames*1000/44100)))
         val track = request.tracks.first()
