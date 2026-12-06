@@ -156,7 +156,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun addStemPreview(file: File, parent: LinearLayout = stems, startNow: Boolean = false,
-        onCompleted: (() -> Unit)? = null) {
+        onCompleted: (() -> Unit)? = null, comparison: File? = null) {
+        var currentFile = file
+        var startPosition = 0
+        var looping = false
+        var eligible = true
         val toggle = Button(this).apply { text = "Play" }
         val seek = SeekBar(this).apply { isEnabled = false; max = 0 }
         val time = TextView(this).apply { text = "00:00 / 00:00" }
@@ -171,7 +175,7 @@ class MainActivity : AppCompatActivity() {
                 addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
         toggle.setOnClickListener {
-            if (activeStem == file && stemControls === controls && player != null) {
+            if (activeStem == currentFile && stemControls === controls && player != null) {
                 if (playbackReady) runCatching {
                     val p = player ?: return@runCatching
                     if (p.isPlaying) p.pause() else {
@@ -184,14 +188,14 @@ class MainActivity : AppCompatActivity() {
                 if (parent === stems) invalidateGroup()
                 releasePlayback()
                 playingStem = true
-                activeStem = file
+                activeStem = currentFile
                 stemControls = controls
                 toggle.text = "Loading..."
                 toggle.isEnabled = false
                 runCatching {
                     val next = MediaPlayer()
                     player = next
-                    next.setDataSource(file.absolutePath)
+                    next.setDataSource(currentFile.absolutePath)
                     next.setOnPreparedListener {
                         if (player === it) {
                             playbackReady = true
@@ -199,11 +203,17 @@ class MainActivity : AppCompatActivity() {
                             seek.isEnabled = onCompleted == null
                             back.isEnabled = onCompleted == null
                             forward.isEnabled = onCompleted == null
-                            if (autoStart) it.start()
+                            it.isLooping = looping
+                            val position = startPosition.coerceIn(0,(it.duration-1).coerceAtLeast(0))
+                            startPosition = 0
+                            if (position > 0) {
+                                it.setOnSeekCompleteListener { p -> if (player === p && autoStart) p.start() }
+                                it.seekTo(position)
+                            } else if (autoStart) it.start()
                             refreshStemControls()
                         }
                     }
-                    next.setOnCompletionListener { if (player === it) { refreshStemControls(); onCompleted?.invoke() } }
+                    next.setOnCompletionListener { if (player === it) { refreshStemControls(); if (eligible && currentFile == file && !looping) onCompleted?.invoke() } }
                     next.setOnErrorListener { p, _, _ ->
                         if (player === p) { releasePlayback(); status.text = "Stem preview failed" }
                         true
@@ -212,20 +222,55 @@ class MainActivity : AppCompatActivity() {
                 }.onFailure { releasePlayback(); status.text = it.message ?: "Stem preview failed" }
             }
         }
-        back.setOnClickListener { if (activeStem == file && stemControls === controls && playbackReady) player?.let { seekStem(it.currentPosition - 10000) } }
-        forward.setOnClickListener { if (activeStem == file && stemControls === controls && playbackReady) player?.let { seekStem(it.currentPosition + 10000) } }
+        back.setOnClickListener { if (activeStem == currentFile && stemControls === controls && playbackReady) player?.let { seekStem(it.currentPosition - 10000) } }
+        forward.setOnClickListener { if (activeStem == currentFile && stemControls === controls && playbackReady) player?.let { seekStem(it.currentPosition + 10000) } }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onStartTrackingTouch(bar: SeekBar) { if (activeStem == file && stemControls === controls) draggingStem = true }
+            override fun onStartTrackingTouch(bar: SeekBar) { if (activeStem == currentFile && stemControls === controls) draggingStem = true }
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser && activeStem == file && stemControls === controls && onCompleted == null) {
+                if (fromUser && activeStem == currentFile && stemControls === controls && onCompleted == null) {
                     time.text = clock(progress) + " / " + clock(bar.max)
                     if (!draggingStem) seekStem(progress)
                 }
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
-                if (activeStem == file && stemControls === controls && onCompleted == null) { draggingStem = false; seekStem(bar.progress) }
+                if (activeStem == currentFile && stemControls === controls && onCompleted == null) { draggingStem = false; seekStem(bar.progress) }
             }
         })
+        if (comparison != null || onCompleted != null) {
+            if (comparison != null) parent.addView(Button(this).apply {
+                text = "A/B: original"
+                setOnClickListener {
+                    startPosition = if (stemControls === controls && playbackReady) player?.currentPosition ?: 0 else 0
+                    currentFile = if (currentFile == file) comparison else file
+                    eligible = false
+                    text = if (currentFile == file) "A/B: original" else "A/B: replacement"
+                    releasePlayback()
+                    toggle.performClick()
+                }
+            })
+            val loop = Button(this).apply {
+                text = "Loop: off"
+                setOnClickListener {
+                    looping = !looping
+                    eligible = false
+                    if (stemControls === controls && playbackReady) player?.isLooping = looping
+                    text = if (looping) "Loop: on (whole track)" else "Loop: off"
+                }
+            }
+            parent.addView(loop)
+            parent.addView(Button(this).apply {
+                text = "Restart full replacement / mix preview"
+                setOnClickListener {
+                    currentFile = file
+                    startPosition = 0
+                    looping = false
+                    eligible = true
+                    loop.text = "Loop: off"
+                    releasePlayback()
+                    toggle.performClick()
+                }
+            })
+        }
         if (startNow) toggle.performClick()
     }
     private var selected: Uri? = null
@@ -851,7 +896,7 @@ class MainActivity : AppCompatActivity() {
             { advancedBusy = it },
             { status.text = it },
             { releasePlayback() },
-            { file,panel,done -> addStemPreview(file,panel,true,done) },
+            { file,original,panel,done -> addStemPreview(file,panel,true,done,original) },
             { file ->
                 if (!operationBusy()) {
                     pendingExport = file
