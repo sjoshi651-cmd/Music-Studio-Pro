@@ -18,9 +18,13 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     private var mode = Mode.ORIGINAL
     private var prepared = false
     private var seeking = false
+    private var completed = false
     private var wantsPlayback = false
     private var savedPosition = 0
-    companion object { private var active: PreviewPlayer? = null }
+    companion object {
+        private var active: PreviewPlayer? = null
+        fun pauseActive() { active?.pause() }
+    }
     private var loop: IntRange? = null
     private var heard = false
     private var lastPosition = 0
@@ -38,7 +42,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
                 ticket?.let(onHeard)
             }
             loop?.let { if (pos >= it.last) { seek(it.first) } }
-            handler.postDelayed(this, 100)
+            if (!seeking && wantsPlayback && player === p) handler.postDelayed(this, 100)
         }
     }
     fun setSources(original: Uri, replacement: Uri, ticket: ReplacementSession.PreviewTicket) {
@@ -54,7 +58,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     }
     fun play(nextMode: Mode = mode) {
         val uri = (if (nextMode == Mode.ORIGINAL) original else replacement) ?: return
-        val position = if (prepared && !seeking) player?.currentPosition ?: savedPosition else savedPosition
+        val position = if (prepared && !seeking && !completed) player?.currentPosition ?: savedPosition else savedPosition
         active?.takeIf { it !== this }?.pause()
         releasePlayer()
         active = this
@@ -68,7 +72,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
             p.setOnPreparedListener {
                 if (player !== p) return@setOnPreparedListener
                 prepared = true
-                val start = position.coerceIn(0, (p.duration - 1).coerceAtLeast(0))
+                val start = savedPosition.coerceIn(0, (p.duration - 1).coerceAtLeast(0))
                 savedPosition = start
                 if (start > 0) seek(start) else {
                     lastPosition = 0
@@ -93,6 +97,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
                             ticket?.let(onHeard)
                         }
                     }
+                    completed = true
                     savedPosition = 0
                     if (loop != null && wantsPlayback) seek(requireNotNull(loop).first)
                     else wantsPlayback = false
@@ -112,7 +117,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
         wantsPlayback = false
         handler.removeCallbacks(tick)
         if (prepared) player?.let { p ->
-            if (!seeking) savedPosition = p.currentPosition
+            if (!seeking && !completed) savedPosition = p.currentPosition
             if (p.isPlaying) p.pause()
         } else releasePlayer()
         if (active === this) active = null
@@ -124,6 +129,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
             savedPosition = target
             handler.removeCallbacks(tick)
             seeking = true
+            completed = false
             if (p.isPlaying) p.pause()
             p.seekTo(target)
         }
@@ -136,6 +142,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     private fun releasePlayer() {
         handler.removeCallbacks(tick)
         prepared = false
+        completed = false
         seeking = false
         wantsPlayback = false
         if (active === this) active = null
