@@ -1,0 +1,122 @@
+package com.musicstudiopro.bollywood
+
+import android.content.Context
+import android.app.AlertDialog
+import android.widget.*
+import android.text.InputType
+
+/** UI-thread editor. Catalog discovery and rendering belong to the worker-thread owner. */
+class BollywoodLayerPanel(
+    private val context: Context,
+    private val session: BollywoodLayerSession,
+    private val entries: List<BollywoodSoundCatalog.Entry>,
+    private val songBpm: Double?,
+    private val onChanged: () -> Unit,
+    private val onRender: (Long, List<BollywoodAudioRenderer.Sound>) -> Unit,
+    private val onSkip: () -> Unit
+) {
+    val view = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val status = TextView(context)
+    init {
+        view.addView(TextView(context).apply { text = "Add New Bollywood Sound (optional)"; textSize = 20f })
+        view.addView(status)
+        button(view,"Add sound layer") { choose() }
+        view.addView(rows)
+        button(view,"Undo") { if(session.undo()) changed() }
+        button(view,"Redo") { if(session.redo()) changed() }
+        button(view,"Render Bollywood preview") {
+            val layers = session.snapshot()
+            if(layers.isEmpty()) { status.text = "Add a layer or skip."; return@button }
+            onRender(session.revision,layers.map {
+                BollywoodAudioRenderer.Sound(it,it.note,it.cycleMs,it.sourceBpm,it.velocity)
+            })
+        }
+        button(view,"Skip — keep confirmed replacement") { session.skip(); changed(); onSkip() }
+        refresh()
+    }
+    private fun button(parent: LinearLayout, label: String, action: () -> Unit) {
+        parent.addView(Button(context).apply { text = label; setOnClickListener { action() } })
+    }
+    private fun changed() { refresh(); onChanged() }
+    private fun refresh() {
+        rows.removeAllViews()
+        status.text = if(entries.isEmpty()) "Verified SSCANINDIA SoundFont not found. Import it or skip."
+            else "${session.snapshot().size} additional layers"
+        for(layer in session.snapshot()) {
+            val entry = entries.firstOrNull { it.preset.bank==layer.bank && it.preset.program==layer.program }
+            val name = entry?.preset?.name ?: "Unavailable preset"
+            rows.addView(TextView(context).apply { text = "$name: ${layer.startMs}–${layer.endMs} ms" })
+            button(rows,"Edit $name") { edit(layer,false) }
+            button(rows,"Remove $name") { session.remove(layer.id); changed() }
+        }
+    }
+    private fun choose() {
+        if(entries.isEmpty()) return
+        val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val search = EditText(context).apply { hint = "Search sounds" }
+        val list = ListView(context)
+        root.addView(search); root.addView(list,LinearLayout.LayoutParams(-1,400))
+        var matches = entries
+        fun filter(q: String) {
+            matches = entries.filter { it.preset.name.contains(q,true) }
+            list.adapter = ArrayAdapter(context,android.R.layout.simple_list_item_1,
+                matches.map { "${it.preset.name} [${it.preset.bank}:${it.preset.program}]" })
+        }
+        filter("")
+        search.addTextChangedListener(object: android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { filter(s.toString()) }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        val dialog = AlertDialog.Builder(context).setTitle("Choose Bollywood sound").setView(root)
+            .setNegativeButton("Cancel",null).create()
+        list.setOnItemClickListener { _,_,position,_ ->
+            val entry = matches[position]
+            dialog.dismiss()
+            edit(BollywoodLayerSession.Layer(bank=entry.preset.bank,program=entry.preset.program,
+                startMs=0,endMs=session.durationMs,sourceBpm=entry.bpmHint?.toDouble(),
+                note=if(entry.preset.bank==128) 36 else 60),true)
+        }
+        dialog.show()
+    }
+    private fun edit(layer: BollywoodLayerSession.Layer, adding: Boolean) {
+        val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(24,8,24,8) }
+        fun field(label: String, value: Any?): EditText {
+            root.addView(TextView(context).apply { text = label })
+            return EditText(context).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+                setText(value?.toString().orEmpty()); root.addView(this)
+            }
+        }
+        val start=field("Start (ms)",layer.startMs); val end=field("End (ms)",layer.endMs)
+        val volume=field("Volume (0–2)",layer.volume); val pan=field("Pan (-1 to 1)",layer.pan)
+        val pitch=field("Pitch semitones (-24 to 24)",layer.transpose)
+        val note=field("MIDI trigger note (0–127; verify by listening)",layer.note)
+        val cycle=field("Source cycle duration (ms)",layer.cycleMs)
+        val velocity=field("Velocity (1–127)",layer.velocity)
+        val source=field("Source BPM (optional; verify hint)",layer.sourceBpm)
+        val target=field("Target BPM (blank disables sync)",layer.targetBpm)
+        button(root,"Use song BPM") { if(songBpm!=null) target.setText(songBpm.toString()) }
+        val repeat=CheckBox(context).apply { text="Repeat / loop"; isChecked=layer.repeat; root.addView(this) }
+        val error=TextView(context); root.addView(error)
+        val scroll=ScrollView(context).apply { addView(root) }
+        val dialog=AlertDialog.Builder(context).setTitle("Sound layer settings").setView(scroll)
+            .setPositiveButton("Save",null).setNegativeButton("Cancel",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                runCatching {
+                    fun optional(f: EditText): Double? = f.text.toString().trim().let { if(it.isEmpty()) null else it.toDouble() }
+                    val next=layer.copy(startMs=start.text.toString().toLong(),endMs=end.text.toString().toLong(),
+                        volume=volume.text.toString().toDouble(),pan=pan.text.toString().toDouble(),
+                        transpose=pitch.text.toString().toInt(),note=note.text.toString().toInt(),
+                        cycleMs=cycle.text.toString().toLong(),velocity=velocity.text.toString().toInt(),
+                        sourceBpm=optional(source),targetBpm=optional(target),repeat=repeat.isChecked)
+                    if(adding) session.add(next) else session.update(next)
+                }.onSuccess { dialog.dismiss(); changed() }
+                 .onFailure { error.text="Invalid settings: check timing, ranges and source BPM." }
+            }
+        }
+        dialog.show()
+    }
+}
