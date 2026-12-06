@@ -16,13 +16,13 @@ object TemporaryWorkspaces {
     private var started = false
 
     @Synchronized
-    fun cleanupAtProcessStartup(cache: File, protected: File? = null): Int {
+    fun cleanupAtProcessStartup(cache: File, protectedFile: File? = null): Int {
         if (started) return 0
         started = true
-        return cleanup(cache, System.currentTimeMillis(),protected)
+        return cleanup(cache, System.currentTimeMillis(),protectedFile)
     }
 
-    internal fun cleanup(cache: File, now: Long, protected: File? = null): Int {
+    internal fun cleanup(cache: File, now: Long, protectedFile: File? = null): Int {
         if (!cache.isDirectory) return 0
         var removed = 0
         val root = cache.canonicalFile
@@ -55,7 +55,7 @@ object TemporaryWorkspaces {
             if (!dir.isDirectory || !directChild(dir,root)) continue
             for (file in dir.listFiles().orEmpty()) {
                 if (file.isFile && completeName.matches(file.name) && directChild(file,dir) &&
-                    file.canonicalFile != protected?.canonicalFile) complete.add(file)
+                    file.canonicalFile != protectedFile?.canonicalFile) complete.add(file)
                 if (file.isFile && partName.matches(file.name) && old(file) && directChild(file,dir)) {
                     if (file.delete()) removed++
                 }
