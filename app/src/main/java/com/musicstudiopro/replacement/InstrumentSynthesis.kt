@@ -10,17 +10,33 @@ import java.io.RandomAccessFile
 /** Reuses the existing preset reader and native synthesizer. Never modifies source stems. */
 class InstrumentSynthesis(private val context: Context) {
     data class Choice(val soundFont: File, val preset: SoundFontPresets.Preset)
-    fun soundFonts(): List<File> {
-        val bundled = context.assets.list("soundfonts").orEmpty().filter { it.endsWith(".sf2",true) }.map { name ->
+    fun soundFonts(cancelled: () -> Boolean = { false }): List<File> {
+        val bundled = context.assets.list("soundfonts").orEmpty().filter { it.endsWith(".sf2",true) && !SoundFontPresets.isReservedName(it) }.map { name ->
+            if (cancelled()) throw java.util.concurrent.CancellationException()
             val dir = File(context.filesDir,"bundled-soundfonts")
             check(dir.isDirectory || dir.mkdirs())
             val file = File(dir,name)
             if (!file.isFile) {
                 val tmp = File.createTempFile("soundfont-", ".part",dir)
                 try {
-                    context.assets.open("soundfonts/$name").use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                    context.assets.open("soundfonts/$name").use { input ->
+                        tmp.outputStream().buffered().use { out ->
+                            val buffer = ByteArray(65536)
+                            var bytes = 0L
+                            while (true) {
+                                if (cancelled()) throw java.util.concurrent.CancellationException()
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                bytes += n
+                                require(bytes <= SoundPackManager.MAX_BYTES) { "Bundled SoundFont is too large" }
+                                require(dir.usableSpace >= n.toLong()) { "Insufficient storage for SoundFont" }
+                                out.write(buffer,0,n)
+                            }
+                        }
+                    }
                     require(tmp.length() in 12L..838860800L)
                     require(SoundFontPresets.read(tmp).isNotEmpty())
+                    if (cancelled()) throw java.util.concurrent.CancellationException()
                     check(tmp.renameTo(file))
                 } finally { tmp.delete() }
             }
