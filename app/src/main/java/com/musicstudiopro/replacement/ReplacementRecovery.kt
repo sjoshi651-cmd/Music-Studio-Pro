@@ -1,0 +1,87 @@
+package com.musicstudiopro.replacement
+
+import android.content.Context
+import com.musicstudiopro.MidiWriter
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** Last completed MIDI batch, plus draft replacement choices. No playback approvals are restored. */
+class ReplacementRecovery(context: Context) {
+    private val root = context.filesDir
+    private val prefs = context.getSharedPreferences("midi-recovery", Context.MODE_PRIVATE)
+    data class Saved(val id: String, val originals: Map<String,File>, val midi: Map<String,File>,
+                     val sourceUri: String?, val choices: Map<String,ReplacementSession.Instrument>)
+
+    private fun encode(files: Map<String,File>): JSONArray = JSONArray().apply {
+        for ((name,file) in files.toSortedMap()) put(JSONObject().put("name",name)
+            .put("path",file.canonicalPath).put("bytes",file.length()).put("modified",file.lastModified()))
+    }
+
+    private fun decode(array: JSONArray, directory: String): Map<String,File> {
+        val base = File(root,directory).canonicalPath + File.separator
+        val files = linkedMapOf<String,File>()
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+            val name = item.getString("name")
+            require(name.matches(Regex("[a-zA-Z0-9_-]+")) && name !in files)
+            val file = File(item.getString("path")).canonicalFile
+            require(file.path.startsWith(base) && file.isFile &&
+                file.length()==item.getLong("bytes") && file.lastModified()==item.getLong("modified")) {
+                "Saved file is missing or changed: $name"
+            }
+            files[name] = file
+        }
+        return files
+    }
+
+    fun complete(id: String, originals: Map<String,File>, midi: Map<String,File>, sourceUri: String?) {
+        require(id.matches(Regex("[0-9a-f]{64}")))
+        require(originals.isNotEmpty() && midi.isNotEmpty() && midi.keys.all { it in originals })
+        val obj = JSONObject().put("version",1).put("id",id)
+            .put("originals",encode(originals)).put("midi",encode(midi))
+            .put("source",sourceUri.orEmpty()).put("choices",JSONArray())
+        check(prefs.edit().putString("completed-replacement",obj.toString()).remove("pending").commit()) {
+            "Could not save completed replacement session"
+        }
+    }
+
+    fun load(): Saved {
+        val obj = JSONObject(prefs.getString("completed-replacement",null)
+            ?: error("No saved completed MIDI session"))
+        require(obj.getInt("version")==1)
+        val id = obj.getString("id")
+        require(id.matches(Regex("[0-9a-f]{64}")))
+        val originals = decode(obj.getJSONArray("originals"),"stems")
+        val midi = decode(obj.getJSONArray("midi"),"midi/$id")
+        require(originals.isNotEmpty() && midi.isNotEmpty() && midi.keys.all { it in originals })
+        val frames = AlignedWav.frames(originals.values.first())
+        require(originals.values.all { AlignedWav.valid(it,44100,frames) })
+        require(midi.values.all { MidiWriter.isComplete(it) })
+        val choices = linkedMapOf<String,ReplacementSession.Instrument>()
+        val arr = obj.getJSONArray("choices")
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            val track = item.getString("track")
+            require(track in midi && track !in choices)
+            choices[track] = ReplacementSession.Instrument(item.getString("font"),
+                item.getInt("bank"),item.getInt("program"))
+        }
+        return Saved(id, originals, midi, obj.optString("source").takeIf { it.isNotBlank() },choices)
+    }
+
+    fun saveChoices(id: String, tracks: List<ReplacementSession.Track>) {
+        val raw = prefs.getString("completed-replacement",null) ?: return
+        val obj = JSONObject(raw)
+        if (obj.getString("id") != id) return
+        val choices = JSONArray()
+        for (track in tracks) track.instrument?.let { instrument ->
+            choices.put(JSONObject().put("track",track.id).put("font",instrument.soundFontId)
+                .put("bank",instrument.bank).put("program",instrument.program))
+        }
+        obj.put("choices",choices)
+        check(prefs.edit().putString("completed-replacement",obj.toString()).commit()) {
+            "Could not save replacement choices"
+        }
+    }
+}
