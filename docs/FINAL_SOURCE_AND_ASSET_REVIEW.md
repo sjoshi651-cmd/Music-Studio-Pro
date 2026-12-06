@@ -28,12 +28,14 @@ the public SF2 binary was unsuccessful. The build script must actually compare t
 downloaded bytes when compilation is next run. Four public Git revisions previously
 pinned remain in use, and the HF weights revision is now pinned too.
 
-The independently trusted original SSCANINDIA.sf2 was not found in connected Drive
-search or conversation files. No digest was invented. Named imported/installed
-reserved banks now register their SHA-256 locally and byte-identical renamed copies
-are excluded in future standard replacement selection and synthesis. Legacy copies
-with no identifying name or metadata remain unrecognized until the original is
-registered. This local registry is not independent upstream verification.
+The project owner subsequently supplied the original SSCANINDIA.sf2. Google Drive
+metadata reports 256616602 bytes and SHA-256
+50297f0182d4b67f27069ef477986b4fbc9c35a44ed4a358216512ff7e96d42d.
+This identity is now pinned in ReservedSoundFonts.kt and checked when selecting or
+rendering standard replacement banks, even without a local registry entry. Imports
+with matching content retain a reserved marker. The original bank remains installed;
+only standard replacement eligibility is affected. The digest is provider-reported,
+not independently recomputed from downloaded bytes in this session.
 
 ## Additional source improvements
 
@@ -59,7 +61,7 @@ registered. This local registry is not independent upstream verification.
 Actual compilation (ARM64 and x86_64), native/ONNX execution, all specialist model
 quality/parity tests, document provider compatibility, real picker/kill recovery,
 loop accuracy, native cancellation, full regression, physical-device signed APK.
-The original reserved bank's independently trusted checksum is still missing.
+Test the supplied reserved bank and a renamed byte-identical copy on Android; the expected digest is now pinned.
 Other workflows and third-party dependency supply-chain pinning are not comprehensively
 certified. A safe retry requires the approved local mix to remain in the cache;
 Android cache eviction can make rerendering necessary. No overall percentage or
