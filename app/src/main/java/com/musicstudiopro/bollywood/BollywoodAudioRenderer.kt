@@ -81,10 +81,12 @@ class BollywoodAudioRenderer {
                     val cycle = (sound.cycleMs*44100/1000).toInt()
                     val streaming = layer.targetBpm != null && layer.targetBpm != sound.sourceBpm
                     val target = if (streaming) BollywoodTempoSync.targetFrames(cycle,requireNotNull(sound.sourceBpm),requireNotNull(layer.targetBpm)) else cycle
-                    if (streaming) {
-                        require(cycle >= 1764)
-                        require(parent.usableSpace >= cycle*4L + target*8L + frames*4L + 16L*1024*1024) { "Insufficient tempo processing storage" }
-                    } else requireMemory(cycle, sound.sourceBpm, null)
+                    if (streaming) require(cycle >= 1764)
+                    val tempoBytes = if (streaming) target*8L else 0L
+                    require(parent.usableSpace >= cycle*4L + tempoBytes + frames*4L + 16L*1024*1024) { "Insufficient loop processing storage" }
+                    val runtime = Runtime.getRuntime()
+                    val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                    require(available >= 16L*1024*1024) { "Insufficient Java heap for sound processing" }
                     midi(sound,mid)
                     FluidSynthEngine().render(soundFont,mid,raw,44100,cycle.toLong(),layer.bank,layer.program,cancelled)
                     val tempo = File(work,"tempo.f32")
@@ -92,19 +94,10 @@ class BollywoodAudioRenderer {
                         val count = BollywoodTempoSync.stretchFile(raw,tempo,cycle,requireNotNull(sound.sourceBpm),requireNotNull(layer.targetBpm),cancelled)
                         BollywoodLoopEngine.prepareDisk(tempo,count,layer,frames)
                     } else {
-                    requireMemory(cycle, sound.sourceBpm, null)
-                    val samples = FloatArray(cycle*2)
-                    DataInputStream(raw.inputStream().buffered()).use { input ->
-                        val count = minOf(samples.size.toLong(),raw.length()/2).toInt()
-                        for (i in 0 until count) {
-                            if (i % 8192 == 0) checkCancel(cancelled)
-                            samples[i] = java.lang.Short.reverseBytes(input.readShort()).toFloat()/32768f
-                        }
-                    }
-                    BollywoodLoopEngine.prepare(samples,layer,frames,sound.sourceBpm,cancelled,takeOwnership = true)
+                        BollywoodLoopEngine.prepareDisk(raw,cycle,layer,frames,rawPcm16 = true)
                     }
                     loop.use {
-                    mid.delete(); raw.delete()
+                    mid.delete()
                     val left = (layer.volume * (1.0-maxOf(0.0,layer.pan))).toFloat()
                     val right = (layer.volume * (1.0+minOf(0.0,layer.pan))).toFloat()
                     var pos = loop.startFrame
@@ -123,7 +116,8 @@ class BollywoodAudioRenderer {
                         pos += n
                     }
                     }
-                    tempo.delete()
+                    check(raw.delete()) { "Cannot release temporary PCM" }
+                    if (tempo.exists()) check(tempo.delete()) { "Cannot release temporary tempo PCM" }
                 }
                 // Global peak protection avoids hard clipping; unchanged mix stays at unity.
                 var peak = 1f
@@ -157,13 +151,6 @@ class BollywoodAudioRenderer {
         } catch (e: OutOfMemoryError) {
             throw IOException("Not enough memory to render sound. Shorten the loop or close other apps.", e)
         } finally { work.deleteRecursively() }
-    }
-
-    private fun requireMemory(cycle: Int, sourceBpm: Double?, targetBpm: Double?) {
-        val target = if (targetBpm == null) 0 else BollywoodTempoSync.targetFrames(cycle, requireNotNull(sourceBpm), targetBpm)
-        val runtime = Runtime.getRuntime()
-        val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
-        require(fitsHeap(cycle, target, available)) { "Insufficient heap for sound loop; shorten the cycle or reduce tempo stretching" }
     }
 
     companion object {
