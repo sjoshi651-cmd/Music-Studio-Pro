@@ -136,7 +136,7 @@ jobs:
       - name: Download CNN14 external weights
         run: |
           curl --fail --location --retry 3 \
-            https://huggingface.co/Vaytl/PANNs_CNN14_ONNX/resolve/main/Cnn14_16k.onnx.data \
+            https://huggingface.co/Vaytl/PANNs_CNN14_ONNX/resolve/7516fd3e0bde9323c0e4d6a49f777a76b1403e4c/Cnn14_16k.onnx.data \
             -o app/src/main/assets/models/Cnn14_16k.onnx.data
 
       - name: Download PANNs CNN14 3s
