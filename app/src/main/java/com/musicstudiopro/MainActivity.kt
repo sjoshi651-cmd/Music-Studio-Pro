@@ -98,10 +98,10 @@ class MainActivity : AppCompatActivity() {
         val dir = File(cacheDir, "group-pcm-" + java.util.UUID.randomUUID())
         check(dir.mkdirs())
         try {
-            val frames = (inputs.first().length() - 44) / 4
+            val frames = com.musicstudiopro.replacement.AlignedWav.frames(inputs.first())
             require(frames > 0)
             val tracks = inputs.mapIndexed { index, source ->
-                require(source.length() == 44 + frames * 4)
+                require(com.musicstudiopro.replacement.AlignedWav.valid(source,44100,frames))
                 val pcm = File(dir, "$index.pcm")
                 java.io.RandomAccessFile(source, "r").use { input ->
                     val header = ByteArray(44)
@@ -501,7 +501,7 @@ class MainActivity : AppCompatActivity() {
             }
         } }
         startupCleanupRunning = true
-        val protectedExport = pendingExport
+        val protectedExport = pendingExport ?: runCatching { com.musicstudiopro.replacement.ExportRecovery(this).load()?.file }.getOrNull()
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -618,6 +618,10 @@ class MainActivity : AppCompatActivity() {
         root.addView(Button(this).apply {
             text = "Reopen last completed MIDI / replacement session"
             setOnClickListener { reopenCompletedReplacement() }
+        })
+        root.addView(Button(this).apply {
+            text = "Retry saved WAV export"
+            setOnClickListener { retrySavedExport() }
         })
         root.addView(Button(this).apply {
             text = "MIDI checkpoint storage"
@@ -874,10 +878,34 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (generation == importGeneration) status.text = result.fold(
-                    { "Final WAV saved and verified against the rendered file." },
-                    { "Export failed; destination may contain an incomplete file. " + (it.message ?: "") })
+                    { runCatching { com.musicstudiopro.replacement.ExportRecovery(this@MainActivity).clear() }.fold(
+                        { "Final WAV saved and verified against the rendered file." },
+                        { "WAV saved and verified; recovery record could not be cleared." }) },
+                    { "Export failed; destination may contain an incomplete file. Use Retry saved WAV export with a new document. " + (it.message ?: "") })
             } finally { advancedBusy = false }
         }
+    }
+    private fun launchApprovedExport(file: File, sourceUri: String?) {
+        if (operationBusy()) return
+        try {
+            com.musicstudiopro.replacement.ExportRecovery(this).save(file,sourceUri)
+            replacementSourceUri = sourceUri
+            pendingExport = file
+            exportGeneration = importGeneration
+            wavExport.launch("Music-Studio-Pro-final.wav")
+        } catch(e: Exception) {
+            pendingExport = null
+            exportGeneration = -1L
+            status.text = e.message ?: "Cannot open export picker"
+        }
+    }
+    private fun retrySavedExport() {
+        if (operationBusy()) return
+        runCatching { com.musicstudiopro.replacement.ExportRecovery(this).load() }
+            .onSuccess { saved ->
+                if (saved == null) status.text = "No saved export to retry."
+                else launchApprovedExport(saved.file,saved.sourceUri)
+            }.onFailure { status.text = it.message ?: "Saved export unavailable. Render and approve the mix again." }
     }
     private fun clearReplacement() {
         replacementPanel?.dispose()
@@ -908,12 +936,7 @@ class MainActivity : AppCompatActivity() {
             { releasePlayback() },
             { file,original,panel,done -> addStemPreview(file,panel,true,done,original) },
             { file ->
-                if (!operationBusy()) {
-                    pendingExport = file
-                    exportGeneration = importGeneration
-                    try { wavExport.launch("Music-Studio-Pro-final.wav") }
-                    catch(e: Exception) { pendingExport = null; exportGeneration = -1L; status.text = e.message ?: "Cannot open export picker" }
-                }
+                launchApprovedExport(file,replacementSourceUri ?: selected?.toString())
             },
             { tracks -> com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(id,tracks) })
     }
