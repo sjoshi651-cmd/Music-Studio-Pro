@@ -291,7 +291,7 @@ class MainActivity : AppCompatActivity() {
     private var inspectionJob: kotlinx.coroutines.Job? = null
     private fun inferenceBusy() = identificationJob?.isCompleted == false || inspectionJob?.isCompleted == false
     private var startupCleanupRunning = false
-    private fun operationBusy() = startupCleanupRunning || separating || advancedBusy || pendingExport != null || inferenceBusy()
+    private fun operationBusy() = startupCleanupRunning || separating || advancedBusy || pendingExport != null || inferenceBusy() || groupJob?.isCompleted == false
     private var driveToken:String?=null
     private val driveAuthorization=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
         advancedBusy=false
@@ -448,23 +448,25 @@ class MainActivity : AppCompatActivity() {
         if(uri!=null && !operationBusy()) lifecycleScope.launch {
             advancedBusy=true
             status.text="Verifying DrumSep model..."
-            val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importDrum(uri) } }
-            status.text=result.fold({"DrumSep installed; experimental offline processing."},{it.message ?: "DrumSep installation failed"})
-            advancedBusy=false
+            try {
+                val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importDrum(uri) } }
+                status.text=result.fold({"DrumSep installed; experimental offline processing."},{it.message ?: "DrumSep installation failed"})
+            } finally { advancedBusy=false }
         }
     }
     private val modelPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null && !operationBusy()) lifecycleScope.launch {
             advancedBusy=true
             status.text="Verifying optional AI model..."
-            val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importModel(uri) } }
-            status.text=result.fold({ "Six-stem model installed. Processing remains offline." },{ it.message ?: "Model installation failed" })
-            advancedBusy=false
+            try {
+                val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importModel(uri) } }
+                status.text=result.fold({ "Six-stem model installed. Processing remains offline." },{ it.message ?: "Model installation failed" })
+            } finally { advancedBusy=false }
         }
     }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            if (advancedBusy || separating || pendingExport != null) return@registerForActivityResult
+            if (operationBusy()) return@registerForActivityResult
             identificationJob?.cancel()
             detectionEpoch++
             invalidateGroup()
@@ -475,6 +477,7 @@ class MainActivity : AppCompatActivity() {
             estimatedKey = null
             baseCache = null
             refinedCache = null
+            runCatching { contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             selected = uri
             selectedStems.clear()
             stems.removeAllViews()
@@ -947,7 +950,7 @@ class MainActivity : AppCompatActivity() {
         })
     }
     private fun showMidiCheckpointStorage() {
-        if (advancedBusy || separating || midiJob?.isActive == true) {
+        if (operationBusy() || midiJob?.isActive == true) {
             status.text = "Wait for current processing."
             return
         }
@@ -966,7 +969,7 @@ class MainActivity : AppCompatActivity() {
                 else "Clearing checkpoints does not remove MIDI files, original audio, stems or AI models.")
             .setNegativeButton("Close",null)
         if(!pending && checkpoints.isNotEmpty()) builder.setPositiveButton("Clear checkpoints") { _,_ ->
-            if (advancedBusy || separating || midiJob?.isActive == true ||
+            if (operationBusy() || midiJob?.isActive == true ||
                 getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
                 status.text="Cleanup unavailable during pending processing."
             } else {
