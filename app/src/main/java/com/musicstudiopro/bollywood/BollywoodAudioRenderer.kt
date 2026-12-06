@@ -39,6 +39,7 @@ class BollywoodAudioRenderer {
 
     fun render(base: File, soundFont: File, sounds: List<Sound>, output: File,
                cancelled: () -> Boolean = { false }): File {
+        checkCancel(cancelled)
         ExportWavValidation.validate(base)
         require(!output.exists() && output.canonicalFile != base.canonicalFile &&
             output.canonicalFile != soundFont.canonicalFile)
@@ -46,7 +47,8 @@ class BollywoodAudioRenderer {
         require(parent.isDirectory || parent.mkdirs())
         val frames = (base.length()-44)/4
         require(sounds.map { it.layer.id }.distinct().size == sounds.size)
-        if (sounds.isNotEmpty()) require(BollywoodSoundCatalog.verified(soundFont, cancelled))
+        if (sounds.isNotEmpty()) require(BollywoodSoundCatalog.verified(soundFont, cancelled)) { "Verified SSCANINDIA SoundFont is missing or invalid" }
+        checkCancel(cancelled)
         val presets = if (sounds.isEmpty()) emptyList() else SoundFontPresets.read(soundFont)
         val work = File(parent, "bollywood-"+java.util.UUID.randomUUID())
         check(work.mkdirs())
@@ -74,7 +76,7 @@ class BollywoodAudioRenderer {
                     checkCancel(cancelled)
                     val layer = sound.layer
                     require(layer.volume in 0.0..2.0 && layer.pan in -1.0..1.0 && layer.transpose in -24..24)
-                    require(presets.any { it.bank == layer.bank && it.program == layer.program })
+                    require(presets.any { it.bank == layer.bank && it.program == layer.program }) { "Selected Bollywood preset is unavailable" }
                     val mid = File(work,"note.mid")
                     val raw = File(work,"note.pcm")
                     require(sound.cycleMs in 40..120000)
@@ -89,6 +91,7 @@ class BollywoodAudioRenderer {
                     require(available >= 16L*1024*1024) { "Insufficient Java heap for sound processing" }
                     midi(sound,mid)
                     FluidSynthEngine().render(soundFont,mid,raw,44100,cycle.toLong(),layer.bank,layer.program,cancelled)
+                    checkCancel(cancelled)
                     val tempo = File(work,"tempo.f32")
                     val loop = if (streaming) {
                         val count = BollywoodTempoSync.stretchFile(raw,tempo,cycle,requireNotNull(sound.sourceBpm),requireNotNull(layer.targetBpm),cancelled)
@@ -145,8 +148,9 @@ class BollywoodAudioRenderer {
             }
             checkCancel(cancelled)
             ExportWavValidation.validate(tmp)
-            check(tmp.length()==base.length())
-            check(!output.exists() && tmp.renameTo(output))
+            check(tmp.length()==base.length()) { "Rendered WAV duration differs from replacement" }
+            checkCancel(cancelled)
+            check(!output.exists() && tmp.renameTo(output)) { "Cannot publish completed Bollywood preview" }
             return output
         } catch (e: OutOfMemoryError) {
             throw IOException("Not enough memory to render sound. Shorten the loop or close other apps.", e)
