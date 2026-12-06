@@ -1,7 +1,7 @@
 package com.musicstudiopro.replacement
 
 /** Session state only. Rendering and playback are supplied by the audio engine. */
-class ReplacementSession(trackIds: List<String>) {
+class ReplacementSession(trackIds: List<String>, originalsConfirmed: Boolean = false) {
     data class Instrument(val soundFontId: String, val bank: Int, val program: Int) {
         init { require(soundFontId.isNotBlank()); require(bank in 0..16383); require(program in 0..127) }
     }
@@ -10,7 +10,7 @@ class ReplacementSession(trackIds: List<String>) {
                      val confirmed: Boolean = false)
     data class PreviewTicket(val trackId: String, val revision: Long, val instrument: Instrument?)
     private var revision = 0L
-    private var tracks = trackIds.map { Track(it) }
+    private var tracks = trackIds.map { Track(it, confirmed = originalsConfirmed) }
     private val undo = mutableListOf<List<Track>>()
     private val redo = mutableListOf<List<Track>>()
     init { require(trackIds.isNotEmpty() && trackIds.distinct().size == trackIds.size && trackIds.none { it.isBlank() }) }
