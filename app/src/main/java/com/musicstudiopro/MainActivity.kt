@@ -217,6 +217,7 @@ class MainActivity : AppCompatActivity() {
                     val p = player ?: return@runCatching
                     if (p.isPlaying) p.pause() else {
                         if (p.currentPosition >= p.duration) p.seekTo(0)
+                        com.musicstudiopro.replacement.PreviewPlayer.pauseActive()
                         p.start()
                     }
                     refreshStemControls()
@@ -240,7 +241,7 @@ class MainActivity : AppCompatActivity() {
                             seek.isEnabled = true
                             back.isEnabled = true
                             forward.isEnabled = true
-                            if (autoStart) it.start()
+                            if (autoStart) { com.musicstudiopro.replacement.PreviewPlayer.pauseActive(); it.start() }
                             refreshStemControls()
                         }
                     }
@@ -940,7 +941,7 @@ class MainActivity : AppCompatActivity() {
                                                 releasePlayback()
                                                 val controls = com.musicstudiopro.replacement.FullMixPlaybackPanel(this@MainActivity, preview, request, audio, { persist() }, { file ->
                                                     exportConfirmedWav(file)
-                                                }, { file ->
+                                                }, { releasePlayback() }, { file ->
                                                     if (!advancedBusy && !separating && generation == importGeneration) {
                                                         closeBollywood()
                                                         val host = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
@@ -1030,7 +1031,7 @@ class MainActivity : AppCompatActivity() {
                                                                                         releasePlayback()
                                                                                         val controls = com.musicstudiopro.bollywood.BollywoodPreviewPanel(this@MainActivity, file, dest,
                                                                                             { bollywoodView === host && generation == importGeneration && layerSession.revision == revision },
-                                                                                            { exportConfirmedWav(it) })
+                                                                                            { exportConfirmedWav(it) }, { releasePlayback() })
                                                                                         host.addView(controls.view)
                                                                                         bollywoodPreview = controls
                                                                                         accepted = true
@@ -1364,14 +1365,14 @@ class MainActivity : AppCompatActivity() {
             if(playingStem) releasePlayback()
             val existing = player
             if (existing != null) {
-                if (existing.isPlaying) existing.pause() else existing.start()
+                if (existing.isPlaying) existing.pause() else { com.musicstudiopro.replacement.PreviewPlayer.pauseActive(); existing.start() }
                 return
             }
             val next = MediaPlayer()
             player = next
             next.setDataSource(this, uri)
             play.isEnabled = false
-            next.setOnPreparedListener { if (player === it) { playbackReady = true; play.isEnabled = true; if (autoStart) it.start() } }
+            next.setOnPreparedListener { if (player === it) { playbackReady = true; play.isEnabled = true; if (autoStart) { com.musicstudiopro.replacement.PreviewPlayer.pauseActive(); it.start() } } }
             next.setOnErrorListener { _, _, _ ->
                 player?.release()
                 player = null
@@ -1424,6 +1425,7 @@ class MainActivity : AppCompatActivity() {
         playbackHandler.post(playbackTick)
     }
     override fun onStop() {
+        com.musicstudiopro.replacement.PreviewPlayer.pauseActive()
         if (groupJob?.isActive == true) invalidateGroup()
         autoStart = false
         playbackHandler.removeCallbacks(playbackTick)
