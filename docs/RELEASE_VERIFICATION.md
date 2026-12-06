@@ -27,13 +27,13 @@ of a commit or a test source file.
 - Verify preview completion gates, undo/redo, source selection invalidation, backgrounding
   and activity recreation. Reopen the last completed MIDI session and verify restored draft
   SoundFont choices require fresh preview/confirmation. A pending Android document-picker
-  export is still session-local; recreate the activity during the picker and check recovery.
+  export is saved in activity state and a persistent approved-source journal; recreate the activity during the picker and test safe retry after process death.
 - Test final WAV export through the Android document picker on supported devices/providers;
   reopen and decode the resulting file. The app now compares the reopened bytes with its
   rendered WAV; verify that failure to reopen is not reported as success. A provider write failure may leave a partial
-  destination, which is reported by the app.
+  destination; retry requires a newly created empty document and a matching approved mix checksum.
 - Verify startup cleanup removes only old abandoned render scratch data; preserve original
-  audio, stems, checkpoint data, models, complete mixes, and user exports.
+  audio, stems, checkpoint data, models, pending approved mixes, and user exports. Derived hash-named caches have a seven-day expiry and soft size target.
 - Verify private Drive downloads, pause/resume, checksum validation and removable storage.
 - Verify the final signed APK on a physical ARM64 device, including offline operation
   without Google Drive authorization, installation/upgrade, signing identity, and audio playback.
@@ -49,11 +49,10 @@ written tests are not equivalent to passing runtime tests.
 
 - Completed MIDI batch metadata and draft replacement choices are persisted. Only the last
   completed session is retained in the recovery index; source stems and MIDI files remain on disk.
-- Strict RIFF/PCM header and length validation now guards cached stems and mixes; this does not
-  independently certify sample correctness or detect arbitrary same-length payload corruption.
+- Strict RIFF/PCM validation guards cached stems. Generated mix cache also has SHA-256 sidecars, and approved export content is verified before writing. Stem payload integrity is not independently certified.
 - Cancellation controls cover identification, stem separation and replacement rendering; ONNX
   and native operations must reach their cooperative cancellation boundaries before stopping.
 - Test same-file preview controls, stale UI results after reimporting an identical URI, and
   cancellation during bundled SoundFont extraction. Verify resumed source URI export protection.
-- The legacy SSCANINDIA checksum gap remains until the original trusted file is available.
+- Named reserved SF2 imports and installed named banks now learn a local SHA-256 identity, excluding byte-identical renamed copies. The independent legacy SSCANINDIA checksum gap remains until the original trusted file is available.
 - No successful Android compilation or runtime test is asserted by these source-only commits.
