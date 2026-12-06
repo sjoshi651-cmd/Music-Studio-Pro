@@ -183,11 +183,11 @@ class ReplacementPanel(
             if (fonts.isEmpty()) { status("No eligible SoundFonts. Import a standard SF2 in Instrument Library."); return@worker }
             AlertDialog.Builder(activity).setTitle("Choose SoundFont for $id")
                 .setItems(fonts.map { it.first.name }.toTypedArray()) { _, index ->
-                    if (disposed) return@setItems
+                    if (!usable()) return@setItems
                     val (file, presets) = fonts[index]
                     AlertDialog.Builder(activity).setTitle("Choose instrument preset")
                         .setItems(presets.map { "${it.name} (bank ${it.bank}, program ${it.program})" }.toTypedArray()) { _, i ->
-                            if (disposed) return@setItems
+                            if (!usable()) return@setItems
                             val preset = presets[i]
                             val selected = ReplacementSession.Instrument(file.absolutePath, preset.bank, preset.program)
                             choices[selected] = InstrumentSynthesis.Choice(file, preset)
@@ -236,7 +236,7 @@ class ReplacementPanel(
             if (expected != revision) return@worker
             finalMix = file
             status("Listen to the full mix to enable WAV export.")
-            play(file, preview) {
+            play(file, null, preview) {
                 if (!disposed && expected == revision && finalMix == file) {
                     finalListened = true
                     status("Full mix preview completed. WAV export is available.")
