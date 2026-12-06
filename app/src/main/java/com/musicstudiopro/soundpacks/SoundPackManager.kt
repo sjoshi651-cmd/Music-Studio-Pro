@@ -93,8 +93,8 @@ class SoundPackManager(private val context: Context) {
     }
     private fun save(input: InputStream, name: String, expected: Long?, hash: String?): File {
         val directory=destination()
-        val target = File(directory, name + ".sf2")
-        check(directories().none { File(it,target.name).exists() }) { "Sound pack already exists" }
+        val requested = File(directory, name + ".sf2")
+        check(directories().none { File(it,requested.name).exists() }) { "Sound pack already exists" }
         require(expected == null || directory.usableSpace >= expected) { "Insufficient storage" }
         val temp = File.createTempFile("pack-", ".part", directory)
         try {
@@ -119,6 +119,9 @@ class SoundPackManager(private val context: Context) {
             java.io.DataInputStream(temp.inputStream()).use { it.readFully(header) }
             require(String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
                 String(header, 8, 4, Charsets.US_ASCII) == "sfbk") { "Invalid SF2 header" }
+            val reservedName = if (ReservedSoundFonts.isReservedDigest(actual) && !SoundFontPresets.isReservedName(requested.name)) "sscanindia-" + requested.name else requested.name
+            val target = File(directory,reservedName)
+            check(directories().none { File(it,target.name).exists() }) { "Sound pack already exists" }
             if (SoundFontPresets.isReservedName(target.name)) ReservedSoundFonts(context).rememberNamed(target.name,actual)
             check(temp.renameTo(target)) { "Unable to install sound pack" }
             return target
