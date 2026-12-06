@@ -12,7 +12,9 @@ import kotlin.math.sin
 class AdvancedPipelineRuntimeTest {
     @Test fun rejectOverlappingTargets(){
         check(runCatching{AdvancedStemPipeline.validateTargets(listOf("wind","flute"))}.isFailure)
-        check(runCatching{AdvancedStemPipeline.validateTargets(listOf("guitar"))}.isFailure)
+        check(runCatching{AdvancedStemPipeline.validateTargets(listOf("guitar","electric-guitar"))}.isFailure)
+        check(runCatching{AdvancedStemPipeline.validateTargets(listOf("kick"),true)}.isFailure)
+        check(runCatching{AdvancedStemPipeline.validateTargets(listOf("acoustic-guitar","electric-guitar","lead-vocal"))}.isSuccess)
         AdvancedStemPipeline.validateTargets(listOf("flute","violin"))
     }
     @Test fun combinedInference(){
