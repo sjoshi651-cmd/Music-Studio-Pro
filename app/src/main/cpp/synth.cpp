@@ -30,7 +30,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_musicstudiopro_FluidSynthEngine_rend
    if(!cancelled)return -10;
  }
  Utf a(env,sf),b(env,midi),c(env,out);
- if(!a.p||!b.p||!c.p||rate<8000||rate>96000||maxFrames<=0)return -1;
+ if(!a.p||!b.p||!c.p||rate<8000||rate>96000||maxFrames<=0||bank<0||bank>16383||program<-1||program>127)return -1;
  std::unique_ptr<fluid_settings_t,decltype(&delete_fluid_settings)> settings(new_fluid_settings(),delete_fluid_settings);
  if(!settings)return -2;
  fluid_settings_setnum(settings.get(),"synth.sample-rate",rate);
@@ -48,9 +48,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_musicstudiopro_FluidSynthEngine_rend
      if(fluid_synth_program_select(synth.get(),channel,id,bank,program)!=FLUID_OK)return -5;
    }
  }
+ // Callback context must outlive the player on every return path.
+ Playback playback{synth.get(),program};
  std::unique_ptr<fluid_player_t,decltype(&delete_fluid_player)> player(new_fluid_player(synth.get()),delete_fluid_player);
  if(!player)return -6;
- Playback playback{synth.get(),program};
  if(fluid_player_set_playback_callback(player.get(),playbackEvent,&playback)!=FLUID_OK ||
     fluid_player_add(player.get(),b.p)!=FLUID_OK||fluid_player_play(player.get())!=FLUID_OK)return -6;
  std::unique_ptr<FILE,decltype(&fclose)> file(fopen(c.p,"wb"),fclose);
