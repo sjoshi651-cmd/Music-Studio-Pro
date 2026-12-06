@@ -30,7 +30,7 @@ object DriveRoformerDownloads {
     @Synchronized fun install(context:Context,entry:Entry,token:String,paused:()->Boolean,progress:(Long,Long)->Unit):RoformerEngine.Model {
         require(token.isNotBlank())
         val store=RoformerModelStore(context)
-        store.installed().firstOrNull{it.sha==entry.sha}?.let{ModelManager.verifyDigest(it.file,entry.sha);return it}
+        store.installed().firstOrNull{it.sha==entry.sha}?.let{if(runCatching{ModelManager.verifyDigest(it.file,entry.sha)}.isSuccess)return it}
         val base=if(store.preferSd()) context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
             android.os.Environment.isExternalStorageRemovable(it) && android.os.Environment.getExternalStorageState(it)==android.os.Environment.MEDIA_MOUNTED
         } ?: error("SD card unavailable") else context.filesDir
