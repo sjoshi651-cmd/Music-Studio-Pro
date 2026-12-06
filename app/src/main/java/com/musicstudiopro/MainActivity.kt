@@ -897,6 +897,9 @@ class MainActivity : AppCompatActivity() {
                         val expected = file.length()
                         val frames = com.musicstudiopro.replacement.AlignedWav.frames(file)
                         require(expected == 44 + frames*4)
+                        val saved = requireNotNull(com.musicstudiopro.replacement.ExportRecovery(this@MainActivity).load())
+                        require(saved.file.canonicalFile == file.canonicalFile && saved.sourceUri == sourceUri)
+                        require(com.musicstudiopro.replacement.FullTrackRenderer.sha256(file) { job?.isActive == false } == saved.sha256) { "Approved WAV has changed; render and listen again." }
                         val written = file.inputStream().buffered().use { input ->
                             val fd = com.musicstudiopro.replacement.ExportSafety.openNew(contentResolver,uri,protectedUris)
                             val out = android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd)
