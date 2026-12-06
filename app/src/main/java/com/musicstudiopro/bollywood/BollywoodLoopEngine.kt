@@ -63,7 +63,9 @@ class BollywoodLoopEngine private constructor(
             val end = minOf(songFrames, (layer.endMs * 44.1).roundToLong())
             require(start < end)
             if (cancelled()) throw CancellationException()
-            val pcm = if (layer.targetBpm != null) {
+            val pcm = if (layer.targetBpm != null && layer.targetBpm == sourceBpm) {
+                if (takeOwnership) input else input.copyOf()
+            } else if (layer.targetBpm != null) {
                 BollywoodTempoSync.stretch(input, requireNotNull(sourceBpm) {
                     "Source BPM required for tempo synchronization"
                 }, layer.targetBpm, cancelled)
