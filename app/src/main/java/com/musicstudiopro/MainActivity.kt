@@ -170,7 +170,7 @@ class MainActivity : AppCompatActivity() {
                 addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
         toggle.setOnClickListener {
-            if (activeStem == file && player != null) {
+            if (activeStem == file && stemControls === controls && player != null) {
                 if (playbackReady) runCatching {
                     val p = player ?: return@runCatching
                     if (p.isPlaying) p.pause() else {
@@ -211,18 +211,18 @@ class MainActivity : AppCompatActivity() {
                 }.onFailure { releasePlayback(); status.text = it.message ?: "Stem preview failed" }
             }
         }
-        back.setOnClickListener { if (activeStem == file && playbackReady) player?.let { seekStem(it.currentPosition - 10000) } }
-        forward.setOnClickListener { if (activeStem == file && playbackReady) player?.let { seekStem(it.currentPosition + 10000) } }
+        back.setOnClickListener { if (activeStem == file && stemControls === controls && playbackReady) player?.let { seekStem(it.currentPosition - 10000) } }
+        forward.setOnClickListener { if (activeStem == file && stemControls === controls && playbackReady) player?.let { seekStem(it.currentPosition + 10000) } }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onStartTrackingTouch(bar: SeekBar) { if (activeStem == file) draggingStem = true }
+            override fun onStartTrackingTouch(bar: SeekBar) { if (activeStem == file && stemControls === controls) draggingStem = true }
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser && activeStem == file) {
+                if (fromUser && activeStem == file && stemControls === controls && onCompleted == null) {
                     time.text = clock(progress) + " / " + clock(bar.max)
                     if (!draggingStem) seekStem(progress)
                 }
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
-                if (activeStem == file) { draggingStem = false; seekStem(bar.progress) }
+                if (activeStem == file && stemControls === controls && onCompleted == null) { draggingStem = false; seekStem(bar.progress) }
             }
         })
         if (startNow) toggle.performClick()
@@ -235,6 +235,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var separate: Button
     private lateinit var stems: LinearLayout
     private var separating = false
+    private var identificationJob: kotlinx.coroutines.Job? = null
+    private var detectionEpoch = 0L
+    private var separationCancelled: java.util.concurrent.atomic.AtomicBoolean? = null
     private val selectedStems = linkedSetOf<String>()
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
@@ -411,6 +414,8 @@ class MainActivity : AppCompatActivity() {
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             if (advancedBusy || separating || pendingExport != null) return@registerForActivityResult
+            identificationJob?.cancel()
+            detectionEpoch++
             invalidateGroup()
             clearReplacement()
             releasePlayback()
@@ -477,6 +482,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { identifyInstruments() }
         }
         root.addView(identify)
+        root.addView(Button(this).apply {
+            text = "Cancel instrument identification"
+            setOnClickListener { identificationJob?.cancel(); detectionEpoch++; identify.isEnabled = selected != null; status.text = "Instrument identification cancelled." }
+        })
         instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(instruments)
         separate = Button(this).apply {
@@ -485,6 +494,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { separateAudio() }
         }
         root.addView(separate)
+        root.addView(Button(this).apply {
+            text = "Cancel stem separation"
+            setOnClickListener { separationCancelled?.let { it.set(true); status.text = "Cancelling separation at the next processing boundary..." } }
+        })
         root.addView(Button(this).apply {
             text="AI Model Manager"
             setOnClickListener {
@@ -1011,6 +1024,8 @@ class MainActivity : AppCompatActivity() {
     private fun separateAudio() {
         val uri=selected ?: return
         if(separating || advancedBusy || pendingExport != null) return
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        separationCancelled = cancel
         val instrumentSelection = selectedInstruments.toSet()
         val generation = importGeneration
         val previousBase = baseCache
@@ -1048,7 +1063,7 @@ class MainActivity : AppCompatActivity() {
                     val requested = models.map { it.sha }.toSet()
                     val base = previousBase?.takeIf { it.generation == generation && it.six == six && validCached(it.output) }?.output
                         ?: StemSeparator(this@MainActivity).separate(uri, File(filesDir,"stems/"+java.util.UUID.randomUUID()),
-                            cancelled={job?.isActive==false},progress={done,total ->
+                            cancelled={job?.isActive==false || cancel.get()},progress={done,total ->
                                 runOnUiThread { if(importGeneration==generation) status.text="Separating: "+(done*100/total)+"%" }
                             },optionalModel=model,sourceNames=if(six) ModelManager.sources else StemSeparator.names)
                     completedBase = BaseCache(generation,six,base)
@@ -1058,11 +1073,12 @@ class MainActivity : AppCompatActivity() {
                             it.drum == drumsRequested && it.models == requested && validCached(it.output) }
                         cached?.output ?: run {
                             val refined=AdvancedStemPipeline().refine(base.files,File(filesDir,"stems/refined-"+java.util.UUID.randomUUID()),
-                                if(drumsRequested) manager.drumInstalled else null,models,cancelled={job?.isActive==false},
+                                if(drumsRequested) manager.drumInstalled else null,models,cancelled={job?.isActive==false || cancel.get()},
                                 progress={name,done,total->runOnUiThread{if(importGeneration==generation) status.text="Refining $name: $done/$total"}})
                             StemSeparator.Output(base.frames,refined.active)
                         }
                     } else base
+                    if (cancel.get()) throw java.util.concurrent.CancellationException("Separation cancelled")
                     completedRefined = RefinedCache(generation,six,drumsRequested,requested,output)
                     output
                 }
@@ -1070,7 +1086,8 @@ class MainActivity : AppCompatActivity() {
             if(importGeneration==generation) {
                 completedBase?.let { baseCache = it }
                 completedRefined?.let { refinedCache = it }
-                result.onSuccess { output ->
+                if (cancel.get()) status.text = "Separation cancelled. Previous completed stems are retained."
+                else result.onSuccess { output ->
                     invalidateGroup()
                     clearReplacement()
                     if (playingStem) releasePlayback()
@@ -1096,17 +1113,22 @@ class MainActivity : AppCompatActivity() {
                     }
                 }.onFailure { status.text=it.message ?: "Separation failed" }
             }
+            separationCancelled = null
             separating=false
             separate.isEnabled=selected!=null
         }
     }
     private fun identifyInstruments() {
         val uri=selected ?: return
+        if (identificationJob?.isActive == true || separating || advancedBusy) return
+        val generation = importGeneration
+        val epoch = ++detectionEpoch
         identify.isEnabled=false
         status.text="Analyzing instruments offline..."
-        lifecycleScope.launch {
-            val result=withContext(Dispatchers.IO) { runCatching { InstrumentDetector(this@MainActivity).detect(uri) } }
-            if(selected==uri) {
+        identificationJob = lifecycleScope.launch {
+            val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            val result=withContext(Dispatchers.IO) { runCatching { InstrumentDetector(this@MainActivity).detect(uri,{job?.isActive==false}) } }
+            if(selected==uri && generation==importGeneration && epoch==detectionEpoch) {
                 result.onSuccess { hits ->
                     instruments.removeAllViews()
                     status.text=if(hits.isEmpty()) "No confident instrument candidates." else "Select instrument candidates for separation and replacement. Scores are model estimates."
@@ -1119,7 +1141,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }.onFailure { status.text=it.message ?: "Instrument analysis failed" }
             }
-            identify.isEnabled=selected!=null
+            if (epoch==detectionEpoch) identify.isEnabled=selected!=null
         }
     }
     private fun preview() {
@@ -1154,6 +1176,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun inspectAudio() {
         val uri = selected ?: return
+        val generation = importGeneration
         inspect.isEnabled = false
         lifecycleScope.launch {
             val report = withContext(Dispatchers.IO) {
@@ -1175,7 +1198,7 @@ class MainActivity : AppCompatActivity() {
                         "\nAsset presence does not establish inference compatibility."
                 }.getOrElse { it.message ?: "Inspection failed." }
             }
-            if (selected == uri) {
+            if (selected == uri && generation == importGeneration) {
                 estimatedBpm = Regex("Estimated BPM: ([0-9]+(?:[.,][0-9]+)?)").find(report)?.groupValues?.get(1)?.replace(',','.')?.toDoubleOrNull()
                 estimatedKey = Regex("Estimated key: ([^\\n]+)").find(report)?.groupValues?.get(1)?.takeUnless { it == "uncertain" }
                 status.text = report
