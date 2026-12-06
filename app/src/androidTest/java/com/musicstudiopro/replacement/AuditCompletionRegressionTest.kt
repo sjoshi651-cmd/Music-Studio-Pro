@@ -87,6 +87,46 @@ class AuditCompletionRegressionTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun sameLengthMixCorruptionIsRebuilt() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(context.cacheDir,"audit-mix-hash-"+UUID.randomUUID()).apply { mkdir() }
+        try {
+            val pcm=File(root,"track.pcm").apply { writeBytes(byteArrayOf(1,0,1,0)) }
+            val renderer=FullTrackRenderer(File(root,"mixes"))
+            val tracks=listOf(PcmMixRenderer.Track(pcm))
+            val mix=renderer.render(tracks,44100,1)
+            val expected=mix.readBytes()
+            java.io.RandomAccessFile(mix,"rw").use { it.seek(44);it.writeByte(99) }
+            assertTrue(AlignedWav.valid(mix,44100,1))
+            assertEquals(mix,renderer.render(tracks,44100,1))
+            assertArrayEquals(expected,mix.readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun approvedExportJournalSurvivesNewRecoveryInstance() {
+        // Test application's private context, not a user's target-app preferences.
+        val context=InstrumentationRegistry.getInstrumentation().context
+        val root=File(context.cacheDir,"replacement-full-mixes")
+        val pcm=File(context.cacheDir,"audit-pcm-"+UUID.randomUUID()).apply { writeBytes(byteArrayOf(2,0,2,0)) }
+        val journal=ExportRecovery(context)
+        var mix: File?=null
+        try {
+            val rendered=FullTrackRenderer(root).render(listOf(PcmMixRenderer.Track(pcm)),44100,1)
+            mix=rendered
+            journal.save(rendered,"content://example/original")
+            val recovered=requireNotNull(ExportRecovery(context).load())
+            assertEquals(rendered.canonicalFile,recovered.file.canonicalFile)
+            assertEquals("content://example/original",recovered.sourceUri)
+            assertEquals(FullTrackRenderer.sha256(rendered),recovered.sha256)
+            journal.clear()
+            assertNull(ExportRecovery(context).load())
+        } finally {
+            journal.clear()
+            mix?.let { File(it.parentFile,it.name+".sha256").delete();it.delete() }
+            pcm.delete()
+        }
+    }
+
     @Test fun pendingExportRecoveryRejectsChangedAndOutOfScopeFiles() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(context.cacheDir,"audit-export-"+UUID.randomUUID())
