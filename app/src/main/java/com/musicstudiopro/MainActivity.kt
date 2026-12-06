@@ -553,7 +553,7 @@ class MainActivity : AppCompatActivity() {
                 pendingExport = com.musicstudiopro.replacement.ExportSafety.recover(cacheDir,path,
                     state.getLong("export.bytes"),state.getLong("export.modified"))
                 exportGeneration = importGeneration
-                replacementSourceUri = state.getString("export.source")
+                pendingExportSource = state.getString("export.source")
             }
         } }
         startupCleanupRunning = true
@@ -873,14 +873,18 @@ class MainActivity : AppCompatActivity() {
     private var replacementContainer: LinearLayout? = null
     private var replacementSourceUri: String? = null
     private var pendingExport: File? = null
+    private var pendingExportSource: String? = null
     private var exportGeneration = -1L
     private val wavExport = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
         val file = pendingExport
         val generation = exportGeneration
+        val sourceUri = pendingExportSource
+        val protectedUris = listOfNotNull(selected,sourceUri?.let { Uri.parse(it) })
         pendingExport = null
+        pendingExportSource = null
         exportGeneration = -1L
         if (uri == null || file == null || generation != importGeneration) return@registerForActivityResult
-        if (uri == selected || uri.toString() == replacementSourceUri || !file.isFile) {
+        if (uri in protectedUris || !file.isFile) {
             status.text = "Choose a new export document; original audio is protected."
             return@registerForActivityResult
         }
@@ -894,7 +898,6 @@ class MainActivity : AppCompatActivity() {
                         val frames = com.musicstudiopro.replacement.AlignedWav.frames(file)
                         require(expected == 44 + frames*4)
                         val written = file.inputStream().buffered().use { input ->
-                            val protectedUris = listOfNotNull(selected,replacementSourceUri?.let { Uri.parse(it) })
                             val fd = com.musicstudiopro.replacement.ExportSafety.openNew(contentResolver,uri,protectedUris)
                             val out = android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd)
                             out.use { output ->
@@ -945,12 +948,13 @@ class MainActivity : AppCompatActivity() {
         if (operationBusy()) return
         try {
             com.musicstudiopro.replacement.ExportRecovery(this).save(file,sourceUri)
-            replacementSourceUri = sourceUri
+            pendingExportSource = sourceUri
             pendingExport = file
             exportGeneration = importGeneration
             wavExport.launch("Music-Studio-Pro-final.wav")
         } catch(e: Exception) {
             pendingExport = null
+            pendingExportSource = null
             exportGeneration = -1L
             status.text = e.message ?: "Cannot open export picker"
         }
@@ -970,6 +974,7 @@ class MainActivity : AppCompatActivity() {
         replacementContainer?.let { stems.removeView(it) }
         replacementContainer = null
         pendingExport = null
+        pendingExportSource = null
         exportGeneration = -1L
     }
     private fun showReplacement(originals: Map<String,File>, midi: Map<String,File>, id: String, sourceUri: String?) {
@@ -1388,7 +1393,7 @@ class MainActivity : AppCompatActivity() {
             outState.putString("export.path",file.absolutePath)
             outState.putLong("export.bytes",file.length())
             outState.putLong("export.modified",file.lastModified())
-            outState.putString("export.source",replacementSourceUri ?: selected?.toString())
+            outState.putString("export.source",pendingExportSource)
         }
         super.onSaveInstanceState(outState)
     }
