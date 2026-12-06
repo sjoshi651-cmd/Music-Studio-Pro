@@ -31,12 +31,14 @@ class FullTrackRenderer(private val cache: File) {
         val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val output = File(cache, "$key.wav")
         if (cancelled()) throw java.util.concurrent.CancellationException()
-        if (output.isFile && output.length() == 44 + frames * 4) {
+        if (AlignedWav.valid(output,rate,frames)) {
             progress(1.0)
             return output
         }
         if (output.exists()) check(output.delete())
+        check(cache.usableSpace >= 44 + frames * 4 + 16L*1024*1024) { "Insufficient space for mix" }
         PcmMixRenderer.render(tracks, output, rate, frames, cancelled, progress)
+        check(AlignedWav.valid(output,rate,frames)) { "Invalid rendered WAV" }
         return output
     }
 }
