@@ -767,10 +767,12 @@ class MainActivity : AppCompatActivity() {
         var playbackPanel: com.musicstudiopro.replacement.FullMixPlaybackPanel? = null
         var bollywoodView: LinearLayout? = null
         var bollywoodJob: kotlinx.coroutines.Job? = null
+        var bollywoodRenderJob: kotlinx.coroutines.Job? = null
         var bollywoodSaveJob: kotlinx.coroutines.Job? = null
         var bollywoodPreview: com.musicstudiopro.bollywood.BollywoodPreviewPanel? = null
         fun closeBollywood() {
             bollywoodJob?.cancel()
+            bollywoodRenderJob?.cancel()
             bollywoodPreview?.close(); bollywoodPreview = null
             bollywoodView?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
             bollywoodView = null
@@ -939,6 +941,11 @@ class MainActivity : AppCompatActivity() {
                                                         val host = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
                                                         bollywoodView = host
                                                         panel.addView(host)
+                                                        val cancel = Button(this@MainActivity).apply {
+                                                            text = "Cancel loading Bollywood sounds"
+                                                            setOnClickListener { closeBollywood(); status.text = "Bollywood loading cancelled. Replacement is safe." }
+                                                        }
+                                                        host.addView(cancel)
                                                         bollywoodJob = lifecycleScope.launch {
                                                             try {
                                                                 bollywoodSaveJob?.join()
@@ -975,6 +982,7 @@ class MainActivity : AppCompatActivity() {
                                                                 }, { status.text = "Saved Bollywood settings unreadable" })
                                                                 val editor = com.musicstudiopro.bollywood.BollywoodLayerPanel(this@MainActivity, layerSession, entries, estimatedBpm,
                                                                     {
+                                                                        bollywoodRenderJob?.cancel()
                                                                         bollywoodPreview?.let { it.close(); host.removeView(it.view) }
                                                                         bollywoodPreview = null
                                                                         status.text = "Bollywood layers changed"
@@ -994,13 +1002,20 @@ class MainActivity : AppCompatActivity() {
                                                                         if (!advancedBusy && !separating && bollywoodView === host && entries.isNotEmpty()) {
                                                                             bollywoodPreview?.let { it.close(); host.removeView(it.view) }
                                                                             bollywoodPreview = null
-                                                                            val dest = File.createTempFile("preview-", ".wav", cacheDir)
-                                                                            check(dest.delete())
-                                                                            com.musicstudiopro.replacement.PreviewFileOwnership.retain(file)
                                                                             advancedBusy = true
-                                                                            bollywoodJob = lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                                                            cancel.text = "Cancel Bollywood render"
+                                                                            cancel.isEnabled = true
+                                                                            cancel.setOnClickListener { bollywoodRenderJob?.cancel(); cancel.isEnabled = false; status.text = "Cancelling Bollywood render..." }
+                                                                            bollywoodRenderJob = lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                                                                 var accepted = false
+                                                                                var owned = false
+                                                                                var pending: File? = null
                                                                                 try {
+                                                                                    val dest = File.createTempFile("preview-", ".wav", cacheDir)
+                                                                                    pending = dest
+                                                                                    check(dest.delete()) { "Cannot prepare preview storage" }
+                                                                                    com.musicstudiopro.replacement.PreviewFileOwnership.retain(file)
+                                                                                    owned = true
                                                                                     val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                                                                                     status.text = "Rendering Bollywood mix..."
                                                                                     withContext(Dispatchers.IO) {
@@ -1016,20 +1031,39 @@ class MainActivity : AppCompatActivity() {
                                                                                         accepted = true
                                                                                         status.text = "Bollywood A/B preview ready"
                                                                                     }
-                                                                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                                                                                catch (e: Exception) { status.text = e.message ?: "Bollywood render failed" }
-                                                                                finally {
-                                                                                    if (!accepted) dest.delete()
-                                                                                    com.musicstudiopro.replacement.PreviewFileOwnership.release(file)
+                                                                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                                                                    if (bollywoodView === host && generation == importGeneration) status.text = "Bollywood render cancelled. Settings retained."
+                                                                                    throw e
+                                                                                } catch (e: Exception) {
+                                                                                    if (bollywoodView === host && generation == importGeneration) status.text = (e.message ?: "Bollywood render failed") + ". Edit settings and retry, or skip."
+                                                                                } catch (e: OutOfMemoryError) {
+                                                                                    if (bollywoodView === host && generation == importGeneration) status.text = "Not enough memory. Shorten layers or skip Bollywood sounds."
+                                                                                } finally {
+                                                                                    if (!accepted) pending?.delete()
+                                                                                    if (owned) com.musicstudiopro.replacement.PreviewFileOwnership.release(file)
                                                                                     advancedBusy = false
+                                                                                    cancel.isEnabled = false
                                                                                 }
                                                                             }
+                                                                        } else if (bollywoodView === host) {
+                                                                            status.text = if (entries.isEmpty()) "Verified SSCANINDIA SoundFont unavailable. Import it or skip." else "Another operation is running. Retry when it finishes."
                                                                         }
                                                                     },
                                                                     { closeBollywood(); status.text = "Bollywood skipped. Export confirmed replacement." })
+                                                                cancel.isEnabled = false
                                                                 host.addView(editor.view)
                                                             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                                                            catch (e: Exception) { status.text = e.message ?: "Bollywood catalog failed" }
+                                                            catch (e: Exception) {
+                                                                if (bollywoodView === host && generation == importGeneration) {
+                                                                    closeBollywood()
+                                                                    status.text = (e.message ?: "Bollywood catalog failed") + ". Reopen the editor to retry or export replacement."
+                                                                }
+                                                            } catch (e: OutOfMemoryError) {
+                                                                if (bollywoodView === host && generation == importGeneration) {
+                                                                    closeBollywood()
+                                                                    status.text = "Not enough memory to open Bollywood sounds. Replacement is safe."
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 })
