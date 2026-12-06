@@ -79,10 +79,20 @@ class BollywoodAudioRenderer {
                     val raw = File(work,"note.pcm")
                     require(sound.cycleMs in 40..120000)
                     val cycle = (sound.cycleMs*44100/1000).toInt()
-                    requireMemory(cycle, sound.sourceBpm, layer.targetBpm)
+                    val streaming = layer.targetBpm != null && layer.targetBpm != sound.sourceBpm
+                    val target = if (streaming) BollywoodTempoSync.targetFrames(cycle,requireNotNull(sound.sourceBpm),requireNotNull(layer.targetBpm)) else cycle
+                    if (streaming) {
+                        require(cycle >= 1764)
+                        require(parent.usableSpace >= cycle*4L + target*8L + frames*4L + 16L*1024*1024) { "Insufficient tempo processing storage" }
+                    } else requireMemory(cycle, sound.sourceBpm, null)
                     midi(sound,mid)
                     FluidSynthEngine().render(soundFont,mid,raw,44100,cycle.toLong(),layer.bank,layer.program,cancelled)
-                    requireMemory(cycle, sound.sourceBpm, layer.targetBpm)
+                    val tempo = File(work,"tempo.f32")
+                    val loop = if (streaming) {
+                        val count = BollywoodTempoSync.stretchFile(raw,tempo,cycle,requireNotNull(sound.sourceBpm),requireNotNull(layer.targetBpm),cancelled)
+                        BollywoodLoopEngine.prepareDisk(tempo,count,layer,frames)
+                    } else {
+                    requireMemory(cycle, sound.sourceBpm, null)
                     val samples = FloatArray(cycle*2)
                     DataInputStream(raw.inputStream().buffered()).use { input ->
                         val count = minOf(samples.size.toLong(),raw.length()/2).toInt()
@@ -91,8 +101,10 @@ class BollywoodAudioRenderer {
                             samples[i] = java.lang.Short.reverseBytes(input.readShort()).toFloat()/32768f
                         }
                     }
+                    BollywoodLoopEngine.prepare(samples,layer,frames,sound.sourceBpm,cancelled,takeOwnership = true)
+                    }
+                    loop.use {
                     mid.delete(); raw.delete()
-                    val loop = BollywoodLoopEngine.prepare(samples,layer,frames,sound.sourceBpm,cancelled,takeOwnership = true)
                     val left = (layer.volume * (1.0-maxOf(0.0,layer.pan))).toFloat()
                     val right = (layer.volume * (1.0+minOf(0.0,layer.pan))).toFloat()
                     var pos = loop.startFrame
@@ -110,6 +122,8 @@ class BollywoodAudioRenderer {
                         mix.write(bytes,0,n*8)
                         pos += n
                     }
+                    }
+                    tempo.delete()
                 }
                 // Global peak protection avoids hard clipping; unchanged mix stays at unity.
                 var peak = 1f
