@@ -6,7 +6,7 @@ import java.util.concurrent.CancellationException
 /** Offline stereo PCM tempo adjustment. Source BPM must be supplied or verified by caller. */
 object BollywoodTempoSync {
     fun targetFrames(sourceFrames: Int, sourceBpm: Double, targetBpm: Double): Int {
-        require(sourceFrames > 0 && sourceBpm in 30.0..300.0 && targetBpm in 30.0..300.0)
+        require(sourceFrames in 1..44100*120 && sourceBpm in 30.0..300.0 && targetBpm in 30.0..300.0)
         val frames = sourceFrames.toDouble() * sourceBpm / targetBpm
         require(frames <= 44100 * 120.0) { "Synchronized loop exceeds two-minute limit" }
         return frames.roundToInt().coerceAtLeast(1)
@@ -71,7 +71,7 @@ object BollywoodTempoSync {
                     sourceBpm: Double, targetBpm: Double, cancelled: () -> Boolean = { false }): Int {
         require(sourceFrames in 1764..44100*120)
         require(sourceBpm != targetBpm)
-        require(source.isFile && source.length() % 4L == 0L && source.length() <= sourceFrames*4L)
+        require(source.isFile && source.length() > 0 && source.length() % 4L == 0L && source.length() <= sourceFrames*4L)
         require(!destination.exists() && source.canonicalFile != destination.canonicalFile)
         val length = targetFrames(sourceFrames, sourceBpm, targetBpm)
         val window = 1764
@@ -84,13 +84,18 @@ object BollywoodTempoSync {
         val inputBuffer = java.nio.ByteBuffer.wrap(candidateBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val outputBuffer = java.nio.ByteBuffer.wrap(outputBytes)
         fun checkCancel() { if (cancelled()) throw CancellationException() }
+        val parent = requireNotNull(destination.absoluteFile.parentFile)
+        require(parent.isDirectory && parent.usableSpace >= length*8L) { "Insufficient tempo output storage" }
+        checkCancel()
+        check(destination.createNewFile()) { "Tempo destination already exists" }
         var complete = false
         try {
             java.io.RandomAccessFile(source,"r").use { input ->
+                val sourceBytes = input.length()
                 destination.outputStream().buffered().use { output ->
                     fun load(start: Int, frames: Int) {
                         candidates.fill(0f,0,frames*2)
-                        val bytes = minOf(frames*4L,(input.length()-start*4L).coerceAtLeast(0)).toInt()
+                        val bytes = minOf(frames*4L,(sourceBytes-start*4L).coerceAtLeast(0)).toInt()
                         input.seek(start*4L)
                         input.readFully(candidateBytes,0,bytes)
                         inputBuffer.clear()
@@ -118,6 +123,7 @@ object BollywoodTempoSync {
                         var best = expected
                         var bestScore = Double.NEGATIVE_INFINITY
                         for (candidate in low..high step 8) {
+                            if ((candidate-low)%128 == 0) checkCancel()
                             var dot = 0.0; var aa = 0.0; var bb = 0.0
                             for (i in 0 until overlap step 8) {
                                 for (ch in 0..1) {
@@ -140,6 +146,7 @@ object BollywoodTempoSync {
                         out += hop
                     }
                 }
+                check(input.length() == sourceBytes) { "Tempo source length changed" }
             }
             checkCancel()
             check(destination.length() == length*8L)
