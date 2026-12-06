@@ -21,13 +21,19 @@ class MainActivity : AppCompatActivity() {
     private var autoStart = true
     private var draggingStem = false
     private var stemControls: StemControls? = null
+    private var loopBoundsMs: IntRange? = null
     private val playbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private data class StemControls(val toggle: Button, val seek: SeekBar, val time: TextView,
         val back: Button, val forward: Button)
     private val playbackTick = object : Runnable {
         override fun run() {
+            val p = player
+            val bounds = loopBoundsMs
+            if (bounds != null && playbackReady && p != null) runCatching {
+                if (p.isPlaying && p.currentPosition >= bounds.last) p.seekTo(bounds.first.toLong(),MediaPlayer.SEEK_CLOSEST)
+            }
             refreshStemControls()
-            playbackHandler.postDelayed(this, 250)
+            playbackHandler.postDelayed(this, 100)
         }
     }
     private fun clock(ms: Int): String {
@@ -63,6 +69,7 @@ class MainActivity : AppCompatActivity() {
             it.forward.isEnabled = false
         }
         stemControls = null
+        loopBoundsMs = null
         activeStem = null
         playingStem = false
         playbackReady = false
@@ -160,6 +167,7 @@ class MainActivity : AppCompatActivity() {
         var currentFile = file
         var startPosition = 0
         var looping = false
+        var segment: IntRange? = null
         var eligible = true
         val toggle = Button(this).apply { text = "Play" }
         val seek = SeekBar(this).apply { isEnabled = false; max = 0 }
@@ -203,7 +211,8 @@ class MainActivity : AppCompatActivity() {
                             seek.isEnabled = onCompleted == null
                             back.isEnabled = onCompleted == null
                             forward.isEnabled = onCompleted == null
-                            it.isLooping = looping
+                            it.isLooping = looping && segment == null
+                            loopBoundsMs = if (looping) segment else null
                             val position = startPosition.coerceIn(0,(it.duration-1).coerceAtLeast(0))
                             startPosition = 0
                             if (position > 0) {
@@ -213,7 +222,13 @@ class MainActivity : AppCompatActivity() {
                             refreshStemControls()
                         }
                     }
-                    next.setOnCompletionListener { if (player === it) { refreshStemControls(); if (eligible && currentFile == file && !looping) onCompleted?.invoke() } }
+                    next.setOnCompletionListener { if (player === it) {
+                        val bounds = segment
+                        if (looping && bounds != null && autoStart) {
+                            it.setOnSeekCompleteListener { p -> if (player === p && autoStart && looping) p.start() }
+                            it.seekTo(bounds.first.toLong(),MediaPlayer.SEEK_CLOSEST)
+                        } else { refreshStemControls(); if (eligible && currentFile == file && !looping) onCompleted?.invoke() }
+                    } }
                     next.setOnErrorListener { p, _, _ ->
                         if (player === p) { releasePlayback(); status.text = "Stem preview failed" }
                         true
@@ -237,34 +252,75 @@ class MainActivity : AppCompatActivity() {
             }
         })
         if (comparison != null || onCompleted != null) {
-            if (comparison != null) parent.addView(Button(this).apply {
+            val ab = if (comparison != null) Button(this).apply {
                 text = "A/B: original"
                 setOnClickListener {
                     startPosition = if (stemControls === controls && playbackReady) player?.currentPosition ?: 0 else 0
-                    currentFile = if (currentFile == file) comparison else file
+                    currentFile = if (currentFile == file) requireNotNull(comparison) else file
                     eligible = false
                     text = if (currentFile == file) "A/B: original" else "A/B: replacement"
                     releasePlayback()
                     toggle.performClick()
                 }
-            })
+            } else null
+            ab?.let { parent.addView(it) }
             val loop = Button(this).apply {
                 text = "Loop: off"
                 setOnClickListener {
                     looping = !looping
                     eligible = false
-                    if (stemControls === controls && playbackReady) player?.isLooping = looping
-                    text = if (looping) "Loop: on (whole track)" else "Loop: off"
+                    if (stemControls === controls && playbackReady) {
+                        player?.isLooping = looping && segment == null
+                        loopBoundsMs = if (looping) segment else null
+                    }
+                    text = if (looping) (if(segment == null) "Loop: on (whole track)" else "Loop: on (region)") else "Loop: off"
                 }
             }
             parent.addView(loop)
+            parent.addView(Button(this).apply {
+                text = "Set loop region"
+                setOnClickListener {
+                    if (stemControls !== controls || !playbackReady) {
+                        status.text = "Play the preview before setting a loop region."
+                        return@setOnClickListener
+                    }
+                    val duration = player?.duration ?: return@setOnClickListener
+                    val start = EditText(this@MainActivity).apply { hint = "Start (seconds)"; inputType = 8194; setText("0") }
+                    val end = EditText(this@MainActivity).apply { hint = "End (seconds)"; inputType = 8194; setText((duration/1000.0).toString()) }
+                    val fields = LinearLayout(this@MainActivity).apply { orientation=LinearLayout.VERTICAL; addView(start);addView(end) }
+                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Loop region").setView(fields)
+                        .setNegativeButton("Cancel",null).setNeutralButton("Whole track") { _,_ ->
+                            segment=null
+                            if (stemControls === controls && playbackReady) { loopBoundsMs=null;player?.isLooping=looping }
+                            loop.text=if(looping) "Loop: on (whole track)" else "Loop: off"
+                        }.setPositiveButton("Apply") { _,_ ->
+                            val a=start.text.toString().toDoubleOrNull()
+                            val b=end.text.toString().toDoubleOrNull()
+                            if (a==null || b==null || !a.isFinite() || !b.isFinite() || a<0 || b*1000>duration || b-a<0.5) {
+                                status.text="Choose a valid loop at least 0.5 seconds long."
+                            } else if(stemControls === controls && playbackReady) {
+                                val first=(a*1000).toInt()
+                                val last=(b*1000).toInt()
+                                segment=first..last
+                                eligible=false
+                                looping=true
+                                player?.isLooping=false
+                                loopBoundsMs=segment
+                                seekStem(first)
+                                loop.text="Loop: on (region)"
+                            }
+                        }.show()
+                }
+            })
             parent.addView(Button(this).apply {
                 text = "Restart full replacement / mix preview"
                 setOnClickListener {
                     currentFile = file
                     startPosition = 0
                     looping = false
+                    segment = null
                     eligible = true
+                    ab?.text = "A/B: original"
                     loop.text = "Loop: off"
                     releasePlayback()
                     toggle.performClick()
