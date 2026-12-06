@@ -527,6 +527,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { resumeMidiBatch() }
         })
         root.addView(Button(this).apply {
+            text = "Reopen last completed MIDI / replacement session"
+            setOnClickListener { reopenCompletedReplacement() }
+        })
+        root.addView(Button(this).apply {
             text = "MIDI checkpoint storage"
             setOnClickListener { showMidiCheckpointStorage() }
         })
@@ -715,9 +719,10 @@ class MainActivity : AppCompatActivity() {
     private var refinedCache: RefinedCache? = null
     private fun validCached(output: StemSeparator.Output): Boolean =
         output.frames > 0 && output.files.isNotEmpty() &&
-            output.files.values.all { it.isFile && it.length() == 44 + output.frames * 4 }
+            output.files.values.all { com.musicstudiopro.replacement.AlignedWav.valid(it,44100,output.frames) }
     private var replacementPanel: com.musicstudiopro.replacement.ReplacementPanel? = null
     private var replacementContainer: LinearLayout? = null
+    private var replacementSourceUri: String? = null
     private var pendingExport: File? = null
     private var exportGeneration = -1L
     private val wavExport = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
@@ -726,7 +731,7 @@ class MainActivity : AppCompatActivity() {
         pendingExport = null
         exportGeneration = -1L
         if (uri == null || file == null || generation != importGeneration) return@registerForActivityResult
-        if (uri == selected || !file.isFile) {
+        if (uri == selected || uri.toString() == replacementSourceUri || !file.isFile) {
             status.text = "Choose a new export document; original audio is protected."
             return@registerForActivityResult
         }
@@ -737,7 +742,8 @@ class MainActivity : AppCompatActivity() {
                     runCatching {
                         val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                         val expected = file.length()
-                        require(expected > 44)
+                        val frames = com.musicstudiopro.replacement.AlignedWav.frames(file)
+                        require(expected == 44 + frames*4)
                         val written = file.inputStream().buffered().use { input ->
                             val out = contentResolver.openOutputStream(uri,"wt") ?: error("Cannot open export document")
                             out.use { output ->
@@ -755,10 +761,29 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         check(written == expected) { "Incomplete WAV export" }
+                        file.inputStream().buffered().use { original ->
+                            val reopened = contentResolver.openInputStream(uri) ?: error("Cannot reopen exported WAV")
+                            reopened.buffered().use { copy ->
+                                val a = ByteArray(65536)
+                                val b = ByteArray(65536)
+                                var remaining = expected
+                                val readA = java.io.DataInputStream(original)
+                                val readB = java.io.DataInputStream(copy)
+                                while (remaining > 0) {
+                                    if (job?.isActive == false) throw java.util.concurrent.CancellationException()
+                                    val n = minOf(remaining,a.size.toLong()).toInt()
+                                    readA.readFully(a,0,n)
+                                    readB.readFully(b,0,n)
+                                    check((0 until n).all { a[it]==b[it] }) { "Export verification mismatch" }
+                                    remaining -= n
+                                }
+                                check(readB.read() == -1) { "Unexpected trailing export bytes" }
+                            }
+                        }
                     }
                 }
                 if (generation == importGeneration) status.text = result.fold(
-                    { "Final WAV saved to selected document." },
+                    { "Final WAV saved and verified against the rendered file." },
                     { "Export failed; destination may contain an incomplete file. " + (it.message ?: "") })
             } finally { advancedBusy = false }
         }
@@ -766,19 +791,21 @@ class MainActivity : AppCompatActivity() {
     private fun clearReplacement() {
         replacementPanel?.dispose()
         replacementPanel = null
+        replacementSourceUri = null
         replacementContainer?.let { stems.removeView(it) }
         replacementContainer = null
         pendingExport = null
         exportGeneration = -1L
     }
-    private fun showReplacement(originals: Map<String,File>, midi: Map<String,File>) {
+    private fun showReplacement(originals: Map<String,File>, midi: Map<String,File>, id: String, sourceUri: String?) {
         if (originals.isEmpty() || midi.isEmpty() || !midi.keys.all { it in originals }) return
-        val frames = (originals.values.first().length() - 44) / 4
-        if (frames <= 0 || originals.values.any { !it.isFile || it.length() != 44 + frames*4 }) {
+        val frames = runCatching { com.musicstudiopro.replacement.AlignedWav.frames(originals.values.first()) }.getOrDefault(0L)
+        if (frames <= 0 || originals.values.any { !com.musicstudiopro.replacement.AlignedWav.valid(it,44100,frames) }) {
             status.text = "Aligned original stems unavailable; separate the source again."
             return
         }
         clearReplacement()
+        replacementSourceUri = sourceUri
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         replacementContainer = container
         stems.addView(container)
@@ -796,7 +823,26 @@ class MainActivity : AppCompatActivity() {
                     try { wavExport.launch("Music-Studio-Pro-final.wav") }
                     catch(e: Exception) { pendingExport = null; exportGeneration = -1L; status.text = e.message ?: "Cannot open export picker" }
                 }
-            })
+            },
+            { tracks -> com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(id,tracks) })
+    }
+    private fun reopenCompletedReplacement() {
+        if (separating || advancedBusy || pendingExport != null) return
+        advancedBusy = true
+        lifecycleScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    runCatching { com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity).load() }
+                }
+            } finally { advancedBusy = false }
+            result.onSuccess { saved ->
+                invalidateGroup()
+                releasePlayback()
+                showReplacement(saved.originals,saved.midi,saved.id,saved.sourceUri)
+                status.text = "Saved MIDI session reopened. No AI conversion needed."
+                replacementPanel?.restoreChoices(saved.choices)
+            }.onFailure { status.text = it.message ?: "Unable to reopen MIDI session" }
+        }
     }
     private var midiJob: kotlinx.coroutines.Job? = null
     private var estimatedBpm: Double? = null
@@ -808,7 +854,7 @@ class MainActivity : AppCompatActivity() {
                 if (separating || advancedBusy || pendingExport != null || midiJob?.isActive == true) return@setOnClickListener
                 val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
                 if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
-                startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey,files)
+                startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey,files,selected?.toString())
             }
         })
     }
@@ -872,10 +918,10 @@ class MainActivity : AppCompatActivity() {
                     file.lastModified()==entry.getLong("modified")) { "Saved original stem missing or changed: $name" }
                 name to file
             }
-            startMidiBatch(chosen,obj.getDouble("bpm"),obj.optString("key").takeIf{it.isNotEmpty()},originals)
+            startMidiBatch(chosen,obj.getDouble("bpm"),obj.optString("key").takeIf{it.isNotEmpty()},originals,obj.optString("source").takeIf { it.isNotBlank() })
         } catch (e: Exception) { status.text=e.message ?: "Cannot recover MIDI session" }
     }
-    private fun startMidiBatch(chosen: List<Pair<String,File>>, bpm: Double, key: String?, originals: Map<String,File>) {
+    private fun startMidiBatch(chosen: List<Pair<String,File>>, bpm: Double, key: String?, originals: Map<String,File>, sourceUri: String?) {
                 val generation = importGeneration
                 val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
                 val entries = org.json.JSONArray()
@@ -888,7 +934,7 @@ class MainActivity : AppCompatActivity() {
                     all.put(org.json.JSONObject().put("name",name).put("path",file.absolutePath)
                         .put("bytes",file.length()).put("modified",file.lastModified()))
                 }
-                val pending = org.json.JSONObject().put("stems",entries).put("originals",all).put("bpm",bpm).put("key",key ?: "")
+                val pending = org.json.JSONObject().put("stems",entries).put("originals",all).put("bpm",bpm).put("key",key ?: "").put("source",sourceUri.orEmpty())
                 if (!recovery.edit().putString("pending",pending.toString()).commit()) {
                     status.text="Could not save MIDI recovery session."
                     return
@@ -930,20 +976,31 @@ class MainActivity : AppCompatActivity() {
                                         runOnUiThread { if(importGeneration==generation) dialog.setMessage(
                                             "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
                                     }
-                                    if(job?.isActive==false) throw java.util.concurrent.CancellationException()
+                                    if(job?.isActive==false || paused.get()) throw java.util.concurrent.CancellationException()
                                     MidiWriter.write(notes,destination,bpm,key)
                                     // Keep checkpoints until explicit cleanup; never remove original stems.
                                 }
                                 directory
                             }
                         }
-                        if(result.isSuccess && !paused.get()) recovery.edit().remove("pending").commit()
+
                         if(importGeneration==generation) status.text = result.fold(
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else "MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else it.message ?: "MIDI conversion failed"})
                         if (result.isSuccess && !paused.get() && importGeneration == generation) {
                             val completed = chosen.associate { it.first to File(directory,it.first+".mid") }
-                            if (completed.values.all { MidiWriter.isComplete(it) }) showReplacement(originals,completed)
+                            if (completed.values.all { MidiWriter.isComplete(it) }) {
+                                if (originals.isNotEmpty()) {
+                                    runCatching {
+                                        com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity)
+                                            .complete(digest,originals,completed,sourceUri)
+                                    }.onSuccess { showReplacement(originals,completed,digest,sourceUri) }
+                                     .onFailure { status.text = it.message ?: "Unable to persist completed MIDI session" }
+                                } else {
+                                    recovery.edit().remove("pending").commit()
+                                    status.text = "Legacy MIDI conversion completed; separate the original song again for full-track replacement."
+                                }
+                            } else status.text = "Incomplete MIDI output; resume saved conversion."
                         }
                     } finally {
                         dialog.dismiss()
