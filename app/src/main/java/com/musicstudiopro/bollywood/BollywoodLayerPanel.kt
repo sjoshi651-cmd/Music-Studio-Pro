@@ -120,6 +120,30 @@ class BollywoodLayerPanel(
         val target=field("Target BPM (blank disables sync)",layer.targetBpm)
         button(root,"Use song BPM") { if(songBpm!=null) target.setText(songBpm.toString()) }
         val repeat=CheckBox(context).apply { text="Repeat / loop"; isChecked=layer.repeat; root.addView(this) }
+        root.addView(TextView(context).apply { text="Sound placement preview (edit timing above)" })
+        val placement = BollywoodTimelineView(context,session.durationMs,{},{}).apply {
+            isEnabled=false
+        }
+        root.addView(placement,LinearLayout.LayoutParams(-1,-2))
+        val presetName = entries.firstOrNull { it.preset.bank==layer.bank && it.preset.program==layer.program }?.preset?.name ?: "Sound"
+        fun updatePlacement() {
+            val first = start.text.toString().toLongOrNull() ?: return
+            val last = end.text.toString().toLongOrNull() ?: return
+            val cycleValue = cycle.text.toString().toLongOrNull() ?: return
+            if(first<0 || last<=first || last>session.durationMs || cycleValue !in 40..120000) return
+            val sourceValue=source.text.toString().toDoubleOrNull()?.takeIf { it in 30.0..300.0 }
+            val targetValue=target.text.toString().toDoubleOrNull()?.takeIf { it in 30.0..300.0 }
+            placement.setLayers(listOf(layer.copy(startMs=first,endMs=last,cycleMs=cycleValue,
+                sourceBpm=sourceValue,targetBpm=targetValue,repeat=repeat.isChecked)),listOf(presetName))
+        }
+        val timingWatcher=object: android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { updatePlacement() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        }
+        listOf(start,end,cycle,source,target).forEach { it.addTextChangedListener(timingWatcher) }
+        repeat.setOnCheckedChangeListener { _,_ -> updatePlacement() }
+        updatePlacement()
         val error=TextView(context); root.addView(error)
         val scroll=ScrollView(context).apply { addView(root) }
         val dialog=AlertDialog.Builder(context).setTitle("Sound layer settings").setView(scroll)
