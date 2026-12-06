@@ -6,6 +6,22 @@ import java.io.DataOutputStream
 import kotlin.math.roundToLong
 
 object MidiWriter {
+    /** Verify the exact single-track format emitted by this writer before reusing a saved file. */
+    fun isComplete(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 26) return false
+        java.io.RandomAccessFile(file,"r").use { input ->
+            fun tag() = ByteArray(4).also { input.readFully(it) }.toString(Charsets.US_ASCII)
+            require(tag() == "MThd" && input.readInt() == 6)
+            require(input.readUnsignedShort() == 0 && input.readUnsignedShort() == 1)
+            require(input.readUnsignedShort() == 960 && tag() == "MTrk")
+            val bytes = input.readInt().toLong() and 0xffffffffL
+            require(bytes >= 4 && file.length() == 22 + bytes)
+            input.seek(file.length()-4)
+            require(input.readInt() == 0x00ff2f00)
+            true
+        }
+    }.getOrDefault(false)
+
     private data class Event(val tick: Long, val order: Int, val bytes: ByteArray)
     fun write(notes: List<BasicPitchEngine.Note>, output: File, bpm: Double = 120.0, key: String? = null) {
         require(bpm.isFinite() && bpm in 20.0..300.0)
