@@ -53,7 +53,8 @@ class BollywoodLoopEngine private constructor(
     companion object {
         fun prepare(input: FloatArray, layer: BollywoodLayerSession.Layer,
                     songFrames: Long, sourceBpm: Double? = null,
-                    cancelled: () -> Boolean = { false }): BollywoodLoopEngine {
+                    cancelled: () -> Boolean = { false },
+                    takeOwnership: Boolean = false): BollywoodLoopEngine {
             require(songFrames in 1..Long.MAX_VALUE / 44100)
             require(input.isNotEmpty() && input.size % 2 == 0 && input.size <= 44100 * 120 * 2)
             require(layer.startMs >= 0 && layer.endMs > layer.startMs)
@@ -66,7 +67,7 @@ class BollywoodLoopEngine private constructor(
                 BollywoodTempoSync.stretch(input, requireNotNull(sourceBpm) {
                     "Source BPM required for tempo synchronization"
                 }, layer.targetBpm, cancelled)
-            } else input.copyOf()
+            } else if (takeOwnership) input else input.copyOf()
             if (cancelled()) throw CancellationException()
             return BollywoodLoopEngine(pcm, start, end, layer.repeat)
         }
