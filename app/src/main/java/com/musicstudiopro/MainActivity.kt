@@ -433,6 +433,9 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { com.musicstudiopro.replacement.TemporaryWorkspaces.cleanupAtProcessStartup(cacheDir) }
+        }
         val prefs=getSharedPreferences("advanced-models",MODE_PRIVATE)
         useDrum=prefs.getBoolean("drums",false)
         chosenRoformer.addAll(prefs.getStringSet("models",emptySet()).orEmpty())
@@ -802,7 +805,7 @@ class MainActivity : AppCompatActivity() {
         stems.addView(Button(this).apply {
             text = "5. Convert selected stems to MIDI"
             setOnClickListener {
-                if (separating || advancedBusy || midiJob?.isActive == true) return@setOnClickListener
+                if (separating || advancedBusy || pendingExport != null || midiJob?.isActive == true) return@setOnClickListener
                 val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
                 if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
                 startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey,files)
@@ -841,7 +844,7 @@ class MainActivity : AppCompatActivity() {
         builder.show()
     }
     private fun resumeMidiBatch() {
-        if (separating || advancedBusy || midiJob?.isActive == true) return
+        if (separating || advancedBusy || pendingExport != null || midiJob?.isActive == true) return
         try {
             val saved = getSharedPreferences("midi-recovery",MODE_PRIVATE).getString("pending",null)
                 ?: error("No pending MIDI conversion.")
@@ -918,7 +921,11 @@ class MainActivity : AppCompatActivity() {
                                     val (name,file) = entry
                                     if (paused.get()) break
                                     val destination = File(directory,name+".mid")
-                                    if (destination.isFile && destination.length()>22) continue
+                                    if (MidiWriter.isComplete(destination)) continue
+                                    if (destination.exists()) {
+                                        val quarantine = File(directory,name+".invalid-"+java.util.UUID.randomUUID())
+                                        check(destination.renameTo(quarantine)) { "Cannot quarantine incomplete MIDI: $name" }
+                                    }
                                     val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false || paused.get()},File(directory,name+".pitch-checkpoint")) { samples ->
                                         runOnUiThread { if(importGeneration==generation) dialog.setMessage(
                                             "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
@@ -936,7 +943,7 @@ class MainActivity : AppCompatActivity() {
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else it.message ?: "MIDI conversion failed"})
                         if (result.isSuccess && !paused.get() && importGeneration == generation) {
                             val completed = chosen.associate { it.first to File(directory,it.first+".mid") }
-                            if (completed.values.all { it.isFile && it.length()>22 }) showReplacement(originals,completed)
+                            if (completed.values.all { MidiWriter.isComplete(it) }) showReplacement(originals,completed)
                         }
                     } finally {
                         dialog.dismiss()
