@@ -492,14 +492,14 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        savedInstanceState?.getString("export.path")?.let { path ->
+        savedInstanceState?.let { state -> state.getString("export.path")?.let { path ->
             runCatching {
                 pendingExport = com.musicstudiopro.replacement.ExportSafety.recover(cacheDir,path,
-                    savedInstanceState.getLong("export.bytes"),savedInstanceState.getLong("export.modified"))
+                    state.getLong("export.bytes"),state.getLong("export.modified"))
                 exportGeneration = importGeneration
-                replacementSourceUri = savedInstanceState.getString("export.source")
+                replacementSourceUri = state.getString("export.source")
             }
-        }
+        } }
         startupCleanupRunning = true
         val protectedExport = pendingExport
         lifecycleScope.launch {
