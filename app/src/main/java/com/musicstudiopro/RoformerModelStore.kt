@@ -38,9 +38,24 @@ class RoformerModelStore(private val context:Context) {
                 }
             }
             copy(manifestUri,manifest,65536)
-            installed().firstOrNull { it.sha==expectedSha }?.let { existing ->
-                if (runCatching { ModelManager.verifyDigest(existing.file,expectedSha) }.isSuccess) return existing
+            // Explicit reinstall can repair corrupt copies on either mounted volume.
+            var verified: RoformerEngine.Model? = null
+            for (volume in roots()) {
+                for (dir in volume.listFiles().orEmpty().filter { it.isDirectory && it.name.endsWith("-"+expectedSha) }) {
+                    val valid=runCatching {
+                        val old=RoformerEngine.Model.read(File(dir,"model.onnx"),File(dir,"manifest.json"))
+                        require(old.sha==expectedSha && !old.diagnostic && dir.name==old.target+"-"+old.sha)
+                        ModelManager.verifyDigest(old.file,expectedSha)
+                        old
+                    }.getOrNull()
+                    if(valid!=null) {
+                        if(verified==null)verified=valid
+                    } else {
+                        check(dir.renameTo(File(volume,"corrupt-"+java.util.UUID.randomUUID()))) { "Cannot quarantine corrupt model" }
+                    }
+                }
             }
+            verified?.let { return it }
             copy(modelUri,model,800L*1024*1024)
             val m=RoformerEngine.Model.read(model,manifest)
             require(m.sha==expectedSha && !m.diagnostic)
