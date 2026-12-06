@@ -4,6 +4,48 @@ import java.io.RandomAccessFile
 
 object SoundFontPresets {
     data class Preset(val name: String, val bank: Int, val program: Int)
+    /** Standard replacement must not select the dedicated Indian sound bank.
+     * Inspect the original name marker and bounded SF2 INFO fields (including INAM),
+     * so legacy UUID imports with identifying metadata are also excluded.
+     */
+    fun isReservedName(name: String): Boolean =
+        name.lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }.contains("sscanindia")
+
+    fun allowedForStandardReplacement(file: File): Boolean {
+        if (isReservedName(file.name)) return false
+        return runCatching {
+            RandomAccessFile(file, "r").use { f ->
+                fun tag() = ByteArray(4).also { f.readFully(it) }.toString(Charsets.US_ASCII)
+                fun u32() = Integer.reverseBytes(f.readInt()).toLong() and 0xffffffffL
+                require(tag() == "RIFF")
+                val end = 8L + u32()
+                require(end in 12L..f.length() && tag() == "sfbk")
+                while (f.filePointer + 8 <= end) {
+                    val type = tag()
+                    val size = u32()
+                    val stop = f.filePointer + size
+                    require(stop + (size and 1L) <= end)
+                    if (type == "LIST" && size >= 4 && tag() == "INFO") {
+                        while (f.filePointer + 8 <= stop) {
+                            val field = tag()
+                            val bytes = u32()
+                            val pos = f.filePointer
+                            require(pos + bytes + (bytes and 1L) <= stop)
+                            if (field in setOf("INAM", "ICMT", "IPRD", "IENG")) {
+                                require(bytes <= 65536)
+                                val value = ByteArray(bytes.toInt()).also { f.readFully(it) }
+                                    .toString(Charsets.ISO_8859_1)
+                                if (isReservedName(value)) return@use false
+                            }
+                            f.seek(pos + bytes + (bytes and 1L))
+                        }
+                    }
+                    f.seek(stop + (size and 1L))
+                }
+                true
+            }
+        }.getOrDefault(false)
+    }
     fun read(file: File): List<Preset> = RandomAccessFile(file, "r").use { f ->
         fun tag() = ByteArray(4).also { f.readFully(it) }.toString(Charsets.US_ASCII)
         fun u16() = f.readUnsignedByte() or (f.readUnsignedByte() shl 8)
