@@ -4,9 +4,9 @@ import android.content.Context
 import java.io.File
 import java.security.MessageDigest
 
-/** Local identity registry for explicitly named reserved banks.
- * A learned digest excludes future byte-identical copies even after a rename.
- * It is not a substitute for independently verifying the original SSCANINDIA asset.
+/** Permanent identity pin for the supplied SSCANINDIA bank, plus locally learned
+ * identities for other explicitly named reserved banks. Byte-identical copies
+ * remain excluded after renaming or clearing application preferences.
  */
 class ReservedSoundFonts(context: Context) {
     private val prefs=context.getSharedPreferences("reserved-soundfont-identities",Context.MODE_PRIVATE)
@@ -34,7 +34,16 @@ class ReservedSoundFonts(context: Context) {
     fun allows(file: File, cancelled: () -> Boolean = {false}): Boolean {
         if(!SoundFontPresets.allowedForStandardReplacement(file)) return false
         val hashes=known()
-        return hashes.isEmpty() || digest(file,cancelled) !in hashes
+        // Size is only a fast path for the pinned identity, never an identity by itself.
+        if (file.length() != SSCANINDIA_BYTES && hashes.isEmpty()) return true
+        return !isReservedDigest(digest(file,cancelled),hashes)
     }
-    companion object { private val lock=Any() }
+    companion object {
+        private val lock=Any()
+        // Google Drive metadata for the original supplied by the project owner.
+        const val SSCANINDIA_SHA256 = "50297f0182d4b67f27069ef477986b4fbc9c35a44ed4a358216512ff7e96d42d"
+        const val SSCANINDIA_BYTES = 256616602L
+        fun isReservedDigest(sha256: String, learned: Set<String> = emptySet()): Boolean =
+            sha256.equals(SSCANINDIA_SHA256,true) || sha256.lowercase(java.util.Locale.ROOT) in learned
+    }
 }
