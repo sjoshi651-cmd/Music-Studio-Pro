@@ -18,10 +18,13 @@ class BollywoodLayerPanel(
     val view = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val status = TextView(context)
+    private val timeline = BollywoodTimelineView(context,session.durationMs,{ edit(it,false) },{ session.update(it); changed() })
     init {
         view.addView(TextView(context).apply { text = "Add New Bollywood Sound (optional)"; textSize = 20f })
         view.addView(status)
         button(view,"Add sound layer") { choose() }
+        view.addView(TextView(context).apply { text = "Timeline: tap to edit, drag to move, drag edges to trim." })
+        view.addView(timeline,LinearLayout.LayoutParams(-1,-2))
         view.addView(rows)
         button(view,"Undo") { if(session.undo()) changed() }
         button(view,"Redo") { if(session.redo()) changed() }
@@ -40,6 +43,8 @@ class BollywoodLayerPanel(
     }
     private fun changed() { refresh(); onChanged() }
     private fun refresh() {
+        val layers = session.snapshot()
+        timeline.setLayers(layers,layers.map { layer -> entries.firstOrNull { it.preset.bank==layer.bank && it.preset.program==layer.program }?.preset?.name ?: "Unavailable preset" })
         rows.removeAllViews()
         status.text = if(entries.isEmpty()) "Verified SSCANINDIA SoundFont not found. Import it or skip."
             else "${session.snapshot().size} additional layers"
@@ -90,8 +95,24 @@ class BollywoodLayerPanel(
             }
         }
         val start=field("Start (ms)",layer.startMs); val end=field("End (ms)",layer.endMs)
-        val volume=field("Volume (0–2)",layer.volume); val pan=field("Pan (-1 to 1)",layer.pan)
-        val pitch=field("Pitch semitones (-24 to 24)",layer.transpose)
+        fun slider(label: String, maximum: Int, initial: Int, display: (Int)->String): SeekBar {
+            val title = TextView(context)
+            root.addView(title)
+            return SeekBar(context).apply {
+                max=maximum; progress=initial.coerceIn(0,maximum)
+                title.text="$label: ${display(progress)}"
+                contentDescription=label
+                setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { title.text="$label: ${display(value)}" }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+                root.addView(this)
+            }
+        }
+        val volume=slider("Volume",200,kotlin.math.round(layer.volume*100).toInt()) { "$it%" }
+        val pan=slider("Pan",200,kotlin.math.round(layer.pan*100).toInt()+100) { if(it==100) "Center" else if(it<100) "Left ${100-it}%" else "Right ${it-100}%" }
+        val pitch=slider("Pitch",48,layer.transpose+24) { "${it-24} semitones" }
         val note=field("MIDI trigger note (0–127; verify by listening)",layer.note)
         val cycle=field("Source cycle duration (ms)",layer.cycleMs)
         val velocity=field("Velocity (1–127)",layer.velocity)
@@ -108,8 +129,8 @@ class BollywoodLayerPanel(
                 runCatching {
                     fun optional(f: EditText): Double? = f.text.toString().trim().let { if(it.isEmpty()) null else it.toDouble() }
                     val next=layer.copy(startMs=start.text.toString().toLong(),endMs=end.text.toString().toLong(),
-                        volume=volume.text.toString().toDouble(),pan=pan.text.toString().toDouble(),
-                        transpose=pitch.text.toString().toInt(),note=note.text.toString().toInt(),
+                        volume=volume.progress/100.0,pan=(pan.progress-100)/100.0,
+                        transpose=pitch.progress-24,note=note.text.toString().toInt(),
                         cycleMs=cycle.text.toString().toLong(),velocity=velocity.text.toString().toInt(),
                         sourceBpm=optional(source),targetBpm=optional(target),repeat=repeat.isChecked)
                     if(adding) session.add(next) else session.update(next)
