@@ -24,7 +24,8 @@ class ReplacementPanel(
     private val status: (String) -> Unit,
     private val stopPlayback: () -> Unit,
     private val play: (File, LinearLayout, () -> Unit) -> Unit,
-    private val export: (File) -> Unit
+    private val export: (File) -> Unit,
+    private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {}
 ) {
     private val originals = originals.toSortedMap()
     private val midi = midi.toMap()
@@ -37,6 +38,15 @@ class ReplacementPanel(
     private var finalMix: File? = null
     private var finalListened = false
     private var revision = 0L
+    private val cancelButton = Button(activity).apply {
+        text = "Cancel replacement operation"
+        visibility = android.view.View.GONE
+        setOnClickListener {
+            isEnabled = false
+            status("Cancelling at the next processing boundary...")
+            job?.cancel()
+        }
+    }
 
     init {
         require(this.midi.keys.all { it in this.originals })
@@ -44,6 +54,7 @@ class ReplacementPanel(
         parent.addView(TextView(activity).apply {
             text = "Only converted MIDI stems can be replaced. Originals are retained. Listen to each replacement before confirming it."
         })
+        parent.addView(cancelButton)
         parent.addView(rows)
         parent.addView(preview)
         refresh()
@@ -54,6 +65,32 @@ class ReplacementPanel(
         revision++
         job?.cancel()
         parent.removeAllViews()
+    }
+
+    fun restoreChoices(saved: Map<String,ReplacementSession.Instrument>) {
+        if (saved.isEmpty()) return
+        worker("Restoring saved replacement choices...", { cancelled ->
+            val synth = InstrumentSynthesis(activity.applicationContext)
+            val available = synth.soundFonts().associateBy { it.canonicalPath }
+            saved.mapNotNull { (id,instrument) ->
+                if (cancelled()) throw java.util.concurrent.CancellationException()
+                if (id !in midi) return@mapNotNull null
+                val file = runCatching { available[File(instrument.soundFontId).canonicalPath] }.getOrNull() ?: return@mapNotNull null
+                val preset = runCatching { synth.presets(file).firstOrNull { it.bank==instrument.bank && it.program==instrument.program } }.getOrNull() ?: return@mapNotNull null
+                Triple(id,instrument,InstrumentSynthesis.Choice(file,preset))
+            }
+        }) { restored ->
+            for ((id,instrument,choice) in restored) {
+                choices[instrument] = choice
+                session.select(id,instrument)
+            }
+            refresh()
+            status("Restored "+restored.size+"/"+saved.size+" replacement choices. Preview and confirm again; missing SoundFonts remain original.")
+        }
+    }
+
+    private fun persistChoices() {
+        runCatching { saveChoices(session.snapshot()) }.onFailure { status(it.message ?: "Could not save replacement choices") }
     }
 
     private fun usable() = !disposed && job?.isActive != true && canStart()
@@ -95,16 +132,17 @@ class ReplacementPanel(
                 }
                 button(rows, "Keep original $id") {
                     session.keepOriginal(id)
+                    persistChoices()
                     invalidatePreview()
                     refresh()
                 }
             }
         }
         button(rows, "Undo selection") {
-            if (session.undo()) { invalidatePreview(); refresh() }
+            if (session.undo()) { persistChoices(); invalidatePreview(); refresh() }
         }
         button(rows, "Redo selection") {
-            if (session.redo()) { invalidatePreview(); refresh() }
+            if (session.redo()) { persistChoices(); invalidatePreview(); refresh() }
         }
         button(rows, "7. Preview complete mix", session.readyForFinalMix()) { previewMix() }
         button(rows, "8. Export final WAV", finalListened && finalMix?.isFile == true) {
@@ -115,13 +153,19 @@ class ReplacementPanel(
     private fun <T> worker(message: String, task: (() -> Boolean) -> T, done: (T) -> Unit) {
         if (!usable()) return
         busyChanged(true)
+        cancelButton.visibility = android.view.View.VISIBLE
+        cancelButton.isEnabled = true
         status(message)
         job = activity.lifecycleScope.launch {
             try {
                 val running = kotlin.coroutines.coroutineContext[Job]
                 val result = withContext(Dispatchers.IO) { runCatching { task { running?.isActive == false } } }
                 if (!disposed) result.onSuccess(done).onFailure { status(it.message ?: "Replacement operation failed") }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!disposed) status("Replacement operation cancelled. Original audio and choices are retained.")
+                throw e
             } finally {
+                cancelButton.visibility = android.view.View.GONE
                 busyChanged(false)
             }
         }
@@ -148,6 +192,7 @@ class ReplacementPanel(
                             val selected = ReplacementSession.Instrument(file.absolutePath, preset.bank, preset.program)
                             choices[selected] = InstrumentSynthesis.Choice(file, preset)
                             session.select(id, selected)
+                            persistChoices()
                             invalidatePreview()
                             refresh()
                         }.setNegativeButton("Cancel", null).show()
