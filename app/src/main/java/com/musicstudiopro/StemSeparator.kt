@@ -52,15 +52,8 @@ class StemSeparator(private val context: Context) {
             }
             check(frames>0)
             require(frames<= (0xffffffffL-36)/4) { "WAV size limit exceeded" }
-            val model=optionalModel ?: File(context.cacheDir,"htdemucs.onnx")
-            if(!model.exists()) {
-                require(optionalModel==null)
-                val tmp=File.createTempFile("demucs-", ".tmp",context.cacheDir)
-                try {
-                    context.assets.open("models/htdemucs.onnx").use { src -> tmp.outputStream().use { src.copyTo(it) } }
-                    check(tmp.renameTo(model))
-                } finally { tmp.delete() }
-            }
+            val model=optionalModel ?: BundledAssetCache.get(context,"models/htdemucs.onnx",File(context.cacheDir,"htdemucs.onnx"),cancelled)
+            require(model.isFile)
             require(directory.usableSpace >= sourceNames.size.toLong()*(44+frames*4)+16L*1024*1024) { "Insufficient storage for separated stems" }
             val files=sourceNames.associateWith { File(directory,it+".wav") }
             val outputs=mutableListOf<DataOutputStream>()
