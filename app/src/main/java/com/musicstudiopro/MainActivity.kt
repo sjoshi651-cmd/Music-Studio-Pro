@@ -767,6 +767,7 @@ class MainActivity : AppCompatActivity() {
         var playbackPanel: com.musicstudiopro.replacement.FullMixPlaybackPanel? = null
         var bollywoodView: LinearLayout? = null
         var bollywoodJob: kotlinx.coroutines.Job? = null
+        var bollywoodSaveJob: kotlinx.coroutines.Job? = null
         var bollywoodPreview: com.musicstudiopro.bollywood.BollywoodPreviewPanel? = null
         fun closeBollywood() {
             bollywoodJob?.cancel()
@@ -946,11 +947,41 @@ class MainActivity : AppCompatActivity() {
                                                                 }
                                                                 if (bollywoodView !== host || generation != importGeneration || !host.isAttachedToWindow) return@launch
                                                                 val layerSession = com.musicstudiopro.bollywood.BollywoodLayerSession(audio.frames*1000/44100)
+                                                                val store = com.musicstudiopro.bollywood.BollywoodHistoryStore(File(filesDir,"bollywood-history"))
+                                                                com.musicstudiopro.replacement.PreviewFileOwnership.retain(file)
+                                                                val recovery = try {
+                                                                    withContext(Dispatchers.IO) {
+                                                                        val md = java.security.MessageDigest.getInstance("SHA-256")
+                                                                        file.inputStream().buffered().use { input ->
+                                                                            val bytes = ByteArray(65536)
+                                                                            while (true) {
+                                                                                val n = input.read(bytes)
+                                                                                if (n < 0) break
+                                                                                md.update(bytes,0,n)
+                                                                            }
+                                                                        }
+                                                                        val key = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                                                                        key to runCatching { store.load(key) }
+                                                                    }
+                                                                } finally { com.musicstudiopro.replacement.PreviewFileOwnership.release(file) }
+                                                                if (bollywoodView !== host || generation != importGeneration || !host.isAttachedToWindow) return@launch
+                                                                recovery.second.fold({ saved ->
+                                                                    if (saved != null) runCatching { layerSession.restore(saved) }.onFailure {
+                                                                        status.text = "Saved Bollywood settings invalid"
+                                                                    }
+                                                                }, { status.text = "Saved Bollywood settings unreadable" })
                                                                 val editor = com.musicstudiopro.bollywood.BollywoodLayerPanel(this@MainActivity, layerSession, entries, estimatedBpm,
                                                                     {
                                                                         bollywoodPreview?.let { it.close(); host.removeView(it.view) }
                                                                         bollywoodPreview = null
                                                                         status.text = "Bollywood layers changed"
+                                                                        val snapshot = layerSession.history()
+                                                                        val previous = bollywoodSaveJob
+                                                                        bollywoodSaveJob = lifecycleScope.launch {
+                                                                            previous?.join()
+                                                                            val saved = withContext(Dispatchers.IO) { runCatching { store.save(recovery.first,snapshot) } }
+                                                                            saved.onFailure { status.text = "Bollywood history save failed: " + it.message }
+                                                                        }
                                                                     },
                                                                     { revision, sounds ->
                                                                         if (!advancedBusy && !separating && bollywoodView === host && entries.isNotEmpty()) {
