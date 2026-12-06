@@ -52,10 +52,10 @@ class BasicPitchEngine(private val context: Context) {
                 val magic = journal.readInt()
                 val hash = ByteArray(32)
                 journal.readFully(hash)
-                if (magic != 0x42503103 || !hash.contentEquals(identity!!)) journal.setLength(0)
+                if (magic != 0x42503104 || !hash.contentEquals(identity!!)) journal.setLength(0)
             } else journal.setLength(0)
             if (journal.length()==0L) {
-                journal.writeInt(0x42503103); journal.write(identity!!)
+                journal.writeInt(0x42503104); journal.write(identity!!)
             }
             journal.setLength(header+(journal.length()-header)/record*record)
         }
