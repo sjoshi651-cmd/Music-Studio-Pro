@@ -24,13 +24,22 @@ object DriveRoformerDownloads {
                 require(it.bytes in 1L..800L*1024*1024)
             }
         }
-        require(entries.map{it.target}.toSet().size==53)
+        require(entries.map{it.target}.toSet()==AdvancedStemPipeline.allTargets)
+        require(entries.flatMap { listOf(it.modelId,it.manifestId) }.distinct().size==106)
+        require(entries.map { it.sha }.distinct().size==53)
+        require(entries.map { it.manifestSha }.distinct().size==53)
         return entries
     }
     @Synchronized fun install(context:Context,entry:Entry,token:String,paused:()->Boolean,progress:(Long,Long)->Unit):RoformerEngine.Model {
         require(token.isNotBlank())
         val store=RoformerModelStore(context)
-        store.installed().firstOrNull{it.sha==entry.sha}?.let{if(runCatching{ModelManager.verifyDigest(it.file,entry.sha)}.isSuccess)return it}
+        store.installed().firstOrNull{it.sha==entry.sha}?.let {
+            if(runCatching {
+                require(it.target==entry.target && it.file.length()==entry.bytes)
+                ModelManager.verifyDigest(it.file,entry.sha)
+                ModelManager.verifyDigest(File(it.file.parentFile,"manifest.json"),entry.manifestSha)
+            }.isSuccess)return it
+        }
         val base=if(store.preferSd()) context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
             android.os.Environment.isExternalStorageRemovable(it) && android.os.Environment.getExternalStorageState(it)==android.os.Environment.MEDIA_MOUNTED
         } ?: error("SD card unavailable") else context.filesDir
