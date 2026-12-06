@@ -22,8 +22,8 @@ of a commit or a test source file.
   the app; verify no incomplete MIDI or WAV is presented as a completed result.
 - Test local and remote SoundFont imports, internal/SD copies and bundled assets. Check that
   SSCANINDIA is excluded from standard selection and synthesis while remaining installed.
-  An already-renamed legacy copy with no identifying SF2 metadata cannot be identified by
-  the name/metadata rule alone; establish its trusted SHA-256 using the original file.
+  Test an already-renamed byte-identical copy with no identifying metadata against the
+  permanently pinned SHA-256 from the original owner's Drive file, including clean app preferences.
 - Verify preview completion gates, undo/redo, source selection invalidation, backgrounding
   and activity recreation. Reopen the last completed MIDI session and verify restored draft
   SoundFont choices require fresh preview/confirmation. A pending Android document-picker
@@ -54,5 +54,5 @@ written tests are not equivalent to passing runtime tests.
   and native operations must reach their cooperative cancellation boundaries before stopping.
 - Test same-file preview controls, stale UI results after reimporting an identical URI, and
   cancellation during bundled SoundFont extraction. Verify resumed source URI export protection.
-- Named reserved SF2 imports and installed named banks now learn a local SHA-256 identity, excluding byte-identical renamed copies. The independent legacy SSCANINDIA checksum gap remains until the original trusted file is available.
+- Named reserved SF2 imports and installed named banks now learn a local SHA-256 identity, excluding byte-identical renamed copies. The supplied original SSCANINDIA identity is now pinned; runtime checks of the original and renamed copies remain pending.
 - No successful Android compilation or runtime test is asserted by these source-only commits.
