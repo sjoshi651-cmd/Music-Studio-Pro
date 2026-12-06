@@ -2,7 +2,6 @@ package com.musicstudiopro.replacement
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.provider.DocumentsContract
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -50,6 +49,10 @@ object VerifiedWavExport {
                 ?: throw IOException("Cannot verify saved WAV")
             check(saved == actual) { "Saved WAV did not match the confirmed mix" }
             ExportWavValidation.validate(source)
+            val confirmed = source.inputStream().buffered().use { transfer(it) }
+            check(confirmed == actual && source.length()==length && source.lastModified()==modified) {
+                "Confirmed source changed during export verification"
+            }
         } catch (e: Exception) {
             // Do not delete a provider document whose prior existence cannot be established.
             // Best effort truncate only after this export has opened it for writing.
