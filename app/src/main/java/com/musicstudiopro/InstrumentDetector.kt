@@ -36,9 +36,8 @@ class InstrumentDetector(private val context: Context) {
                     val input=session.inputNames.single()
                     val window=FloatArray(spec.size)
                     var used=0
-                    var phase=0L
-                    var sum=0.0
-                    var count=0
+                    var sourceRate=0
+                    var resampler: BasicPitchEngine.Resampler? = null
                     fun infer() {
                         check(!cancelled()) { "Cancelled" }
                         OnnxTensor.createTensor(env,FloatBuffer.wrap(window),longArrayOf(1,spec.size.toLong())).use { tensor ->
@@ -57,21 +56,21 @@ class InstrumentDetector(private val context: Context) {
                         used=0
                     }
                     AudioDecoder.decode(context,uri,cancelled) { pcm,rate,channels ->
-                        for (i in pcm.indices step channels) {
-                            var mono=0.0
-                            for(c in 0 until channels) mono+=pcm[i+c]
-                            sum+=mono/channels
-                            count++
-                            phase+=spec.rate
-                            val sample=(sum/count).toFloat()
-                            while(phase>=rate) {
-                                phase-=rate
+                        if (sourceRate==0) {
+                            sourceRate=rate
+                            resampler=BasicPitchEngine.Resampler(rate,spec.rate) { sample ->
                                 window[used++]=sample
                                 if(used==window.size) infer()
                             }
-                            if(phase<spec.rate) { sum=0.0; count=0 }
+                        }
+                        require(rate==sourceRate)
+                        for (i in pcm.indices step channels) {
+                            var mono=0.0
+                            for(c in 0 until channels) mono+=pcm[i+c]
+                            resampler!!.accept((mono/channels).toFloat())
                         }
                     }
+                    resampler?.finish()
                     if(used>0) { window.fill(0f,used); infer() }
                 }
             }
