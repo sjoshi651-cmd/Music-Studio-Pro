@@ -13,7 +13,8 @@ class BollywoodLoopEngine private constructor(
     private val repeat: Boolean,
     private val rawPcm16: Boolean = false
 ) : java.io.Closeable {
-    private val diskBytes = if (disk != null) ByteArray(4096*8) else null
+    private val diskBytes = if (disk != null) ByteArray(4096*(if(rawPcm16) 4 else 8)) else null
+    private val diskLength = disk?.length() ?: 0L
     private val diskBuffer = diskBytes?.let { java.nio.ByteBuffer.wrap(it).order(if (rawPcm16) java.nio.ByteOrder.LITTLE_ENDIAN else java.nio.ByteOrder.BIG_ENDIAN) }
     private val tail = if (disk != null) FloatArray(minOf(220,cycleFrames/8)*2) else null
     init {
@@ -26,7 +27,7 @@ class BollywoodLoopEngine private constructor(
             val bytes = requireNotNull(diskBytes)
             val buffer = requireNotNull(diskBuffer)
             if (rawPcm16) {
-                val available = minOf(frames*4L,(file.length()-offset*4L).coerceAtLeast(0)).toInt()
+                val available = minOf(frames*4L,(diskLength-offset*4L).coerceAtLeast(0)).toInt()
                 file.seek(offset*4L)
                 file.readFully(bytes,0,available)
                 buffer.clear()
@@ -57,7 +58,9 @@ class BollywoodLoopEngine private constructor(
             readCycle(offset,destination,dest,n)
             // Smooth the join without changing cycle length or musical timing.
             val fade = minOf(220, cycleFrames / 8)
-            if (fade > 1) {
+            val needsFade = frame-startFrame < fade || audibleEndFrame-(frame+n) < fade ||
+                (repeat && frame-startFrame >= cycleFrames && offset < fade)
+            if (fade > 1 && needsFade) {
                 for (i in 0 until n) {
                     val absolute = frame + i
                     val phase = offset + i
