@@ -45,8 +45,14 @@ class BollywoodAudioRenderer {
             output.canonicalFile != soundFont.canonicalFile)
         val parent = requireNotNull(output.absoluteFile.parentFile)
         require(parent.isDirectory || parent.mkdirs())
-        val frames = (base.length()-44)/4
+        val baseLength = base.length()
+        val baseModified = base.lastModified()
+        val fontLength = soundFont.length()
+        val fontModified = soundFont.lastModified()
+        val frames = (baseLength-44)/4
         require(sounds.map { it.layer.id }.distinct().size == sounds.size)
+        val validation = BollywoodLayerSession((frames*1000/44100).coerceAtLeast(1))
+        validation.restore(BollywoodLayerSession.History(sounds.map { it.layer.copy(note=it.note,cycleMs=it.cycleMs,sourceBpm=it.sourceBpm,velocity=it.velocity) },emptyList(),emptyList()))
         if (sounds.isNotEmpty()) require(BollywoodSoundCatalog.verified(soundFont, cancelled)) { "Verified SSCANINDIA SoundFont is missing or invalid" }
         checkCancel(cancelled)
         val presets = if (sounds.isEmpty()) emptyList() else SoundFontPresets.read(soundFont)
@@ -75,6 +81,7 @@ class BollywoodAudioRenderer {
                 for (sound in sounds) {
                     checkCancel(cancelled)
                     val layer = sound.layer
+                    require(soundFont.length()==fontLength && soundFont.lastModified()==fontModified) { "SoundFont changed during rendering" }
                     require(layer.volume in 0.0..2.0 && layer.pan in -1.0..1.0 && layer.transpose in -24..24)
                     require(presets.any { it.bank == layer.bank && it.program == layer.program }) { "Selected Bollywood preset is unavailable" }
                     val mid = File(work,"note.mid")
@@ -148,7 +155,9 @@ class BollywoodAudioRenderer {
             }
             checkCancel(cancelled)
             ExportWavValidation.validate(tmp)
-            check(tmp.length()==base.length()) { "Rendered WAV duration differs from replacement" }
+            check(base.length()==baseLength && base.lastModified()==baseModified) { "Replacement audio changed during rendering" }
+            if(sounds.isNotEmpty()) check(soundFont.length()==fontLength && soundFont.lastModified()==fontModified) { "SoundFont changed during rendering" }
+            check(tmp.length()==baseLength) { "Rendered WAV duration differs from replacement" }
             checkCancel(cancelled)
             check(!output.exists() && tmp.renameTo(output)) { "Cannot publish completed Bollywood preview" }
             return output
