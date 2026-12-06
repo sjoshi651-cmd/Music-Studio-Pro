@@ -22,7 +22,7 @@ object OrphanPreviewCleanup {
                 // Only direct generated files; never follow symlinks or nested directories.
                 val children = entry.listFiles() ?: continue
                 if (children.all { it.isFile && it.canonicalFile == it.absoluteFile &&
-                    it.name.matches(Regex(if (entry.name.startsWith("bollywood-")) "(mix\\.f32|mix\\.wav|note\\.mid|note\\.pcm)" else "(track-[0-9]+\\.pcm|drum-[0-9]+\\.mid|midi-[0-9]+\\.part)")) }) {
+                    it.name.matches(Regex(if (entry.name.startsWith("bollywood-")) "(mix\\.f32|tempo\\.f32|mix\\.wav|note\\.mid|note\\.pcm)" else "(track-[0-9]+\\.pcm|drum-[0-9]+\\.mid|midi-[0-9]+\\.part)")) }) {
                     children.forEach { it.delete() }
                     entry.delete()
                 }
