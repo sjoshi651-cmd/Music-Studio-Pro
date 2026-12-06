@@ -765,6 +765,13 @@ class MainActivity : AppCompatActivity() {
         val historyStore = com.musicstudiopro.replacement.ReplacementHistoryStore(File(filesDir, "replacement-history"))
         var historyKey: String? = null
         var playbackPanel: com.musicstudiopro.replacement.FullMixPlaybackPanel? = null
+        var bollywoodView: LinearLayout? = null
+        var bollywoodJob: kotlinx.coroutines.Job? = null
+        fun closeBollywood() {
+            bollywoodJob?.cancel()
+            bollywoodView?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+            bollywoodView = null
+        }
         var saveJob: kotlinx.coroutines.Job? = null
         fun persist() {
             val key = historyKey ?: return
@@ -785,6 +792,7 @@ class MainActivity : AppCompatActivity() {
         panel.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: android.view.View) {}
             override fun onViewDetachedFromWindow(v: android.view.View) {
+                closeBollywood()
                 playbackPanel?.close()
                 playbackPanel = null
             }
@@ -830,12 +838,14 @@ class MainActivity : AppCompatActivity() {
                             historyKey = key
                         }
                         val controller = com.musicstudiopro.replacement.ReplacementSelectionController(session, catalog)
+                        closeBollywood()
                         playbackPanel?.close()
                         playbackPanel = null
                         while (panel.childCount > 1) panel.removeViewAt(1)
                         val summary = TextView(this@MainActivity)
                         panel.addView(summary)
                         fun refresh() {
+                            closeBollywood()
                             playbackPanel?.let { it.close(); panel.removeView(it.view) }; playbackPanel = null
                             summary.text = session.snapshot().joinToString("\n") { track ->
                                 val label = track.instrument?.let { instrument ->
@@ -865,6 +875,7 @@ class MainActivity : AppCompatActivity() {
                             text = "7. Render full A/B preview"
                             setOnClickListener {
                                 if (advancedBusy || separating || generation != importGeneration) return@setOnClickListener
+                                closeBollywood()
                                 playbackPanel?.let { it.close(); panel.removeView(it.view) }; playbackPanel = null
                                 val frames = (files.values.first().length()-44)/4
                                 val preview = com.musicstudiopro.replacement.FullMixPreview(session, frames*1000/44100)
@@ -919,6 +930,29 @@ class MainActivity : AppCompatActivity() {
                                                 releasePlayback()
                                                 val controls = com.musicstudiopro.replacement.FullMixPlaybackPanel(this@MainActivity, preview, request, audio, { persist() }, { file ->
                                                     exportConfirmedWav(file)
+                                                }, { file ->
+                                                    if (!advancedBusy && !separating && generation == importGeneration) {
+                                                        closeBollywood()
+                                                        val host = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                                                        bollywoodView = host
+                                                        panel.addView(host)
+                                                        bollywoodJob = lifecycleScope.launch {
+                                                            try {
+                                                                val entries = withContext(Dispatchers.IO) {
+                                                                    val fonts = com.musicstudiopro.replacement.InstrumentSynthesis(this@MainActivity).soundFonts()
+                                                                    com.musicstudiopro.bollywood.BollywoodSoundCatalog.discover(fonts)
+                                                                }
+                                                                if (bollywoodView !== host || generation != importGeneration || !host.isAttachedToWindow) return@launch
+                                                                val layerSession = com.musicstudiopro.bollywood.BollywoodLayerSession(audio.frames*1000/44100)
+                                                                val editor = com.musicstudiopro.bollywood.BollywoodLayerPanel(this@MainActivity, layerSession, entries, estimatedBpm,
+                                                                    { status.text = "Bollywood layers changed" },
+                                                                    { _, _ -> status.text = "Bollywood preview renderer connection pending" },
+                                                                    { closeBollywood(); status.text = "Bollywood skipped. Export confirmed replacement." })
+                                                                host.addView(editor.view)
+                                                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                                            catch (e: Exception) { status.text = e.message ?: "Bollywood catalog failed" }
+                                                        }
+                                                    }
                                                 })
                                                 playbackPanel = controls
                                                 panel.addView(controls.view)
