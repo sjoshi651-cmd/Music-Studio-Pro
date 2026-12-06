@@ -31,10 +31,22 @@ class ModelManager(private val context:Context) {
     private fun existing(name:String):File? = (listOf(internalDirectory)+sdDirectories())
         .map { File(it,name) }.firstOrNull { it.isFile }
     private fun locate(name:String):File = existing(name) ?: File(internalDirectory,name)
+    private fun verifiedOrQuarantine(name: String, sha: String): File? {
+        val candidates=(listOf(internalDirectory)+sdDirectories()).map { File(it,name) }
+        var valid: File? = null
+        for(file in candidates.filter { it.isFile }) {
+            try { verifyDigest(file,sha); if(valid==null)valid=file }
+            catch(e: IllegalArgumentException) {
+                val bad=File(file.parentFile,file.name+".corrupt-"+java.util.UUID.randomUUID())
+                check(file.renameTo(bad)) { "Cannot quarantine corrupt model" }
+            }
+        }
+        return valid
+    }
     val drumInstalled:File get()=locate("drumsep_v2.onnx")
     @Synchronized fun importDrum(uri:Uri):File = context.contentResolver.openInputStream(uri)!!.use { installDrum(it) }
     @Synchronized fun installDrum(input:InputStream):File {
-        existing("drumsep_v2.onnx")?.let { verifyDigest(it,DrumSepEngine.SHA);return it }
+        verifiedOrQuarantine("drumsep_v2.onnx",DrumSepEngine.SHA)?.let { return it }
         val directory=destination();check(directory.isDirectory || directory.mkdirs())
         val target=File(directory,"drumsep_v2.onnx")
         require(directory.usableSpace>=168050967L)
@@ -94,7 +106,7 @@ class ModelManager(private val context:Context) {
         return context.contentResolver.openInputStream(uri)!!.use { install(it) }
     }
     @Synchronized fun install(input:InputStream):File {
-        existing("htdemucs_6s.onnx")?.let { verifyDigest(it,SHA);return it }
+        verifiedOrQuarantine("htdemucs_6s.onnx",SHA)?.let { return it }
         val directory=destination();check(directory.isDirectory || directory.mkdirs())
         val target=File(directory,"htdemucs_6s.onnx")
         require(directory.usableSpace>=300000000L)
