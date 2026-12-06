@@ -13,6 +13,18 @@ class BollywoodLayerSession(val durationMs: Long) {
         val note: Int = 60, val cycleMs: Long = 1000,
         val sourceBpm: Double? = null, val velocity: Int = 100
     )
+    data class History(val current: List<Layer>, val undo: List<List<Layer>>, val redo: List<List<Layer>>)
+    fun history() = History(snapshot(), undo.toList(), redo.toList())
+    fun restore(history: History) {
+        for (state in listOf(history.current) + history.undo + history.redo) {
+            state.forEach { validate(it) }
+            require(state.map { it.id }.distinct().size == state.size)
+        }
+        layers = history.current.toList()
+        undo.clear(); history.undo.forEach { undo.addLast(it.toList()) }
+        redo.clear(); history.redo.forEach { redo.addLast(it.toList()) }
+        revision++
+    }
     private var layers = emptyList<Layer>()
     private val undo = java.util.ArrayDeque<List<Layer>>()
     private val redo = java.util.ArrayDeque<List<Layer>>()
