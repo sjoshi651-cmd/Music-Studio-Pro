@@ -4,6 +4,7 @@ import android.content.Context
 import com.musicstudiopro.FluidSynthEngine
 import com.musicstudiopro.soundpacks.SoundFontPresets
 import com.musicstudiopro.soundpacks.SoundPackManager
+import com.musicstudiopro.soundpacks.ReservedSoundFonts
 import java.io.File
 import java.io.RandomAccessFile
 
@@ -42,16 +43,21 @@ class InstrumentSynthesis(private val context: Context) {
             }
             file
         }
-        return (bundled + SoundPackManager(context).installed()).filter { it.isFile &&
-            it.name.endsWith(".sf2",true) && SoundFontPresets.allowedForStandardReplacement(it) }.distinctBy { it.canonicalPath }
+        val installed = SoundPackManager(context).installed()
+        val reserved = ReservedSoundFonts(context)
+        for (file in installed.filter { SoundFontPresets.isReservedName(it.name) }) {
+            reserved.rememberNamed(file.name,reserved.digest(file,cancelled))
+        }
+        return (bundled + installed).filter { it.isFile &&
+            it.name.endsWith(".sf2",true) && reserved.allows(it,cancelled) }.distinctBy { it.canonicalPath }
     }
     fun presets(file: File): List<SoundFontPresets.Preset> =
-        if (SoundFontPresets.allowedForStandardReplacement(file)) SoundFontPresets.read(file).filter { it.bank != 128 } else emptyList()
+        if (ReservedSoundFonts(context).allows(file)) SoundFontPresets.read(file).filter { it.bank != 128 } else emptyList()
     @Synchronized
     fun render(choice: Choice, midi: File, output: File, frames: Long,
                cancelled: () -> Boolean = { false }): File {
         require(frames in 1..(Long.MAX_VALUE/8-441000))
-        require(SoundFontPresets.allowedForStandardReplacement(choice.soundFont)) { "SoundFont unavailable for standard replacement" }
+        require(ReservedSoundFonts(context).allows(choice.soundFont,cancelled)) { "SoundFont unavailable for standard replacement" }
         require(choice.preset in presets(choice.soundFont))
         require(!output.exists())
         val parent = requireNotNull(output.absoluteFile.parentFile)
