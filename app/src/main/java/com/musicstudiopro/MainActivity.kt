@@ -18,29 +18,31 @@ class MainActivity : AppCompatActivity() {
     private val createWavDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
         val source = pendingWavExport
         pendingWavExport = null
-        if (source != null) {
-            if (uri == null) {
-                com.musicstudiopro.replacement.PreviewFileOwnership.release(source)
-            } else {
-                lifecycleScope.launch {
-                    try {
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                com.musicstudiopro.replacement.ExportWavValidation.validate(source)
-                                val output = requireNotNull(contentResolver.openOutputStream(uri, "wt"))
-                                output.use { out -> source.inputStream().buffered().use { it.copyTo(out) } }
-                            }
+        if (source == null) {
+            if (uri != null) status.text = "Export source unavailable. Render and confirm again."
+        } else if (uri == null) {
+            com.musicstudiopro.replacement.PreviewFileOwnership.release(source)
+            status.text = "Export cancelled. Confirmed mix unchanged."
+        } else {
+            wavExportInProgress = true
+            lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                try {
+                    status.text = "Saving and verifying final WAV..."
+                    val result = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching {
+                            com.musicstudiopro.replacement.VerifiedWavExport.copy(applicationContext.contentResolver,source,uri)
                         }
-                        status.text = result.fold({ "Final WAV saved successfully" }, { "WAV export failed: "+it.message })
-                    } finally {
-                        com.musicstudiopro.replacement.PreviewFileOwnership.release(source)
                     }
+                    if (!isDestroyed) status.text = result.fold({ "Final WAV saved and verified successfully" }, { "WAV export failed: "+it.message })
+                } finally {
+                    com.musicstudiopro.replacement.PreviewFileOwnership.release(source)
+                    wavExportInProgress = false
                 }
             }
         }
     }
     private fun exportConfirmedWav(file: File) {
-        check(pendingWavExport == null) { "An export is already pending" }
+        check(pendingWavExport == null && !wavExportInProgress) { "An export is already pending or running" }
         com.musicstudiopro.replacement.ExportWavValidation.validate(file)
         com.musicstudiopro.replacement.PreviewFileOwnership.retain(file)
         pendingWavExport = file
@@ -51,6 +53,9 @@ class MainActivity : AppCompatActivity() {
             com.musicstudiopro.replacement.PreviewFileOwnership.release(file)
             throw e
         }
+    }
+    companion object {
+        private var wavExportInProgress = false
     }
     private var player: MediaPlayer? = null
     private var playingStem = false
