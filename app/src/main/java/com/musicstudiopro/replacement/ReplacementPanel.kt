@@ -28,7 +28,7 @@ class ReplacementPanel(
 ) {
     private val originals = originals.toSortedMap()
     private val midi = midi.toMap()
-    private val session = ReplacementSession(this.originals.keys.toList())
+    private val session = ReplacementSession(this.originals.keys.toList(), originalsConfirmed = true)
     private val choices = mutableMapOf<ReplacementSession.Instrument, InstrumentSynthesis.Choice>()
     private val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val preview = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -40,7 +40,6 @@ class ReplacementPanel(
 
     init {
         require(this.midi.keys.all { it in this.originals })
-        this.originals.keys.forEach { session.keepOriginal(it) }
         parent.addView(TextView(activity).apply { text = "6. Replace instruments (experimental)" })
         parent.addView(TextView(activity).apply {
             text = "Only converted MIDI stems can be replaced. Originals are retained. Listen to each replacement before confirming it."
