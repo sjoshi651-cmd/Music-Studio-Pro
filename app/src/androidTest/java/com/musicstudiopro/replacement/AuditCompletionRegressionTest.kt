@@ -87,6 +87,30 @@ class AuditCompletionRegressionTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun multipleReplacementTracksPreserveUnselectedPcm() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(context.cacheDir,"audit-multi-mix-"+UUID.randomUUID()).apply { mkdir() }
+        try {
+            fun pcm(name:String,left:Int,right:Int):File=File(root,name).apply {
+                writeBytes(java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    .putShort(left.toShort()).putShort(right.toShort()).putShort(left.toShort()).putShort(right.toShort()).array())
+            }
+            val first=pcm("replacement-a.pcm",1000,-500)
+            val second=pcm("replacement-b.pcm",2000,1000)
+            val original=pcm("unselected.pcm",500,-250)
+            val originalBytes=original.readBytes()
+            val output=FullTrackRenderer(File(root,"mix")).render(
+                listOf(first,second,original).map { PcmMixRenderer.Track(it) },44100,2)
+            assertTrue(AlignedWav.valid(output,44100,2))
+            val data=java.nio.ByteBuffer.wrap(output.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            assertEquals(3500,data.getShort(44).toInt())
+            assertEquals(250,data.getShort(46).toInt())
+            assertEquals(3500,data.getShort(48).toInt())
+            assertEquals(250,data.getShort(50).toInt())
+            assertArrayEquals(originalBytes,original.readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun sameLengthMixCorruptionIsRebuilt() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(context.cacheDir,"audit-mix-hash-"+UUID.randomUUID()).apply { mkdir() }
