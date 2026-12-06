@@ -9,7 +9,9 @@ class BollywoodLayerSession(val durationMs: Long) {
         val startMs: Long, val endMs: Long,
         val volume: Double = 1.0, val pan: Double = 0.0,
         val transpose: Int = 0, val repeat: Boolean = false,
-        val targetBpm: Double? = null
+        val targetBpm: Double? = null,
+        val note: Int = 60, val cycleMs: Long = 1000,
+        val sourceBpm: Double? = null, val velocity: Int = 100
     )
     private var layers = emptyList<Layer>()
     private val undo = java.util.ArrayDeque<List<Layer>>()
@@ -24,6 +26,10 @@ class BollywoodLayerSession(val durationMs: Long) {
         require(layer.volume in 0.0..2.0 && layer.pan in -1.0..1.0)
         require(layer.transpose in -24..24)
         require(layer.targetBpm == null || layer.targetBpm in 30.0..300.0)
+        require(layer.note in 0..127 && layer.note + layer.transpose in 0..127)
+        require(layer.cycleMs in 40..120000 && layer.velocity in 1..127)
+        require(layer.sourceBpm == null || layer.sourceBpm in 30.0..300.0)
+        require(layer.targetBpm == null || layer.sourceBpm != null)
     }
     private fun change(next: List<Layer>) {
         next.forEach { validate(it) }
