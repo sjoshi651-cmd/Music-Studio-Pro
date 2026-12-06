@@ -70,6 +70,7 @@ jobs:
             sleep 10
           done
           test -s "$archive"
+          echo "bd857239cceb9ac22e1b3702910b2639f77159be8262ea922a25fd34e66c8141  $archive" | sha256sum -c -
           python - "$archive" <<'PY'
           import zipfile, sys, struct, pathlib, tempfile, subprocess
           with zipfile.ZipFile(sys.argv[1]) as z:
@@ -165,18 +166,18 @@ jobs:
       - name: Download Basic Pitch
         run: |
           dest=app/src/main/assets/models/nmp.onnx
-          if curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 120 https://raw.githubusercontent.com/spotify/basic-pitch/fa5997af0a8210982619003269994a1be25eddf3/basic_pitch/saved_models/icassp_2022/nmp.onnx -o "$dest.tmp"; then
-            mv "$dest.tmp" "$dest"
-          else
+          for attempt in 1 2 3; do
+            if gdown 1_mxilWhXmP1kJiBP0NiRZEUhGwuxgeoN -O "$dest.tmp" && echo "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec  $dest.tmp" | sha256sum -c -; then
+              mv "$dest.tmp" "$dest"
+              break
+            fi
             rm -f "$dest.tmp"
-            for attempt in 1 2 3; do
-              if gdown 1_mxilWhXmP1kJiBP0NiRZEUhGwuxgeoN -O "$dest.tmp"; then
-                mv "$dest.tmp" "$dest"
-                break
-              fi
-              rm -f "$dest.tmp"
-              sleep 10
-            done
+            sleep 10
+          done
+          if [ ! -s "$dest" ]; then
+            curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 120 https://raw.githubusercontent.com/spotify/basic-pitch/fa5997af0a8210982619003269994a1be25eddf3/basic_pitch/saved_models/icassp_2022/nmp.onnx -o "$dest.tmp"
+            echo "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec  $dest.tmp" | sha256sum -c -
+            mv "$dest.tmp" "$dest"
           fi
           test -s "$dest"
           python -c 'import onnx; onnx.checker.check_model("app/src/main/assets/models/nmp.onnx")'
