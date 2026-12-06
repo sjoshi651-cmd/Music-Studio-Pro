@@ -199,6 +199,9 @@ jobs:
         run: |
           python .github/scripts/asset-integrity.py
 
+      - name: Verify native input dependencies for both ABIs
+        run: python .github/scripts/native-preflight.py "$RUNNER_TEMP/fluidsynth-android.zip" app/libs/onnxruntime-android-1.32.0.aar
+
       - name: Verify downloaded files
         run: |
           python - <<'PY'
@@ -317,11 +320,13 @@ jobs:
           apk = next(pathlib.Path("app/build/outputs/apk/debug").glob("*.apk"))
           with zipfile.ZipFile(apk) as z:
               names = z.namelist()
-              expected = ["libmusicstudio_synth.so", "libfluidsynth.so", "libfluidsynth-assetloader.so", "libFLAC.so", "liboboe.so", "libogg.so", "libopus.so", "libsndfile.so", "libvorbis.so", "libvorbisenc.so", "libvorbisfile.so"]
+              expected = ["libmusicstudio_synth.so", "libfluidsynth.so", "libfluidsynth-assetloader.so", "libFLAC.so", "liboboe.so", "libogg.so", "libopus.so", "libsndfile.so", "libvorbis.so", "libvorbisenc.so", "libvorbisfile.so", "libonnxruntime.so", "libonnxruntime4j_jni.so", "libc++_shared.so"]
               for lib in expected:
                   assert names.count("lib/arm64-v8a/" + lib) == 1, lib
+              assert z.testzip() is None, "Corrupted APK"
               print("Native APK packaging verified")
           PY
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK to GitHub
         id: apk_artifact
