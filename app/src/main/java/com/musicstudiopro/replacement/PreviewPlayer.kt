@@ -8,7 +8,8 @@ import android.os.Looper
 
 /** Main-thread playback controller for already rendered, timeline-aligned audio. */
 class PreviewPlayer(private val context: Context, private val onError: (String) -> Unit,
-                    private val onHeard: (ReplacementSession.PreviewTicket) -> Unit) : AutoCloseable {
+                    private val onHeard: (ReplacementSession.PreviewTicket) -> Unit,
+                    private val beforePlay: () -> Unit = {}) : AutoCloseable {
     enum class Mode { ORIGINAL, REPLACEMENT }
     private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
@@ -59,6 +60,7 @@ class PreviewPlayer(private val context: Context, private val onError: (String) 
     fun play(nextMode: Mode = mode) {
         val uri = (if (nextMode == Mode.ORIGINAL) original else replacement) ?: return
         val position = if (prepared && !seeking && !completed) player?.currentPosition ?: savedPosition else savedPosition
+        beforePlay()
         active?.takeIf { it !== this }?.pause()
         releasePlayer()
         active = this
