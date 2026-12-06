@@ -15,16 +15,23 @@ class BollywoodPreviewPanel(context: Context, base: File, private val modified: 
     private val confirm = Button(context).apply { text="Confirm Bollywood mix"; isEnabled=false }
     private val save = Button(context).apply { text="Export final WAV"; isEnabled=false }
     private var closed=false
+    private var heard=false
+    private var confirmed=false
     private val player = PreviewPlayer(context,{ status.text=it },{
-        if(!closed && current()) confirm.isEnabled=true
+        if(!closed && current()) { heard=true; confirm.isEnabled=true; status.text="Modified preview heard. Confirm or edit layers." }
     })
     init {
+        com.musicstudiopro.replacement.ExportWavValidation.validate(base)
+        com.musicstudiopro.replacement.ExportWavValidation.validate(modified)
+        require(base.length()==modified.length()) { "Preview durations differ" }
+        require(base.canonicalFile!=modified.canonicalFile)
         player.setSources(Uri.fromFile(base),Uri.fromFile(modified),
             ReplacementSession.PreviewTicket("bollywood",0L,null))
         view.addView(status)
         fun button(label:String, action:()->Unit) {
             view.addView(Button(context).apply { text=label; setOnClickListener {
-                if(!closed && current()) action()
+                if(!closed && current()) runCatching { action() }.onFailure { status.text=it.message ?: "Playback failed" }
+                else status.text="Layers changed. Render a new preview."
             } })
         }
         button("A — Confirmed replacement") { player.play(PreviewPlayer.Mode.ORIGINAL) }
@@ -33,13 +40,20 @@ class BollywoodPreviewPanel(context: Context, base: File, private val modified: 
         button("Restart") { player.seek(0) }
         view.addView(confirm); view.addView(save)
         confirm.setOnClickListener {
-            if(!closed && current()) { save.isEnabled=true; status.text="Bollywood mix confirmed" }
+            if(!closed && current() && heard) { confirmed=true; save.isEnabled=true; status.text="Bollywood mix confirmed" }
         }
-        save.setOnClickListener { if(!closed && current()) export(modified) }
+        save.setOnClickListener {
+            if(!closed && current() && confirmed) runCatching {
+                com.musicstudiopro.replacement.ExportWavValidation.validate(modified)
+                player.pause()
+                export(modified)
+            }.onFailure { status.text=it.message ?: "Export failed" }
+        }
+        status.text="Listen to A or B."
     }
     override fun close() {
         if(closed)return
-        closed=true; player.close(); confirm.isEnabled=false; save.isEnabled=false
+        closed=true; confirmed=false; player.close(); confirm.isEnabled=false; save.isEnabled=false
         PreviewFileOwnership.closePreview(modified)
     }
 }
