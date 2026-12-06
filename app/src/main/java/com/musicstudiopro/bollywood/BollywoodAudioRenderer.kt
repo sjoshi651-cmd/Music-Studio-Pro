@@ -52,6 +52,11 @@ class BollywoodAudioRenderer {
         check(work.mkdirs())
         val tmp = File(work,"mix.wav")
         try {
+            val bytes = ByteArray(4096*8)
+            val pcmBytes = ByteArray(4096*4)
+            val buffer = java.nio.ByteBuffer.wrap(bytes)
+            val pcm = java.nio.ByteBuffer.wrap(pcmBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val block = FloatArray(4096*2)
             // Accumulate in a disk-backed float mix, one layer at a time.
             val acc = File(work,"mix.f32")
             require(parent.usableSpace >= frames*12 + 64L*1024*1024) { "Insufficient mixing storage" }
@@ -59,12 +64,10 @@ class BollywoodAudioRenderer {
                 RandomAccessFile(base,"r").use { input ->
                     input.seek(44)
                     repeatBlocks(frames,cancelled) { _, n ->
-                        val bytes = ByteArray(n*4)
-                        input.readFully(bytes)
-                        val source = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                        val floats = java.nio.ByteBuffer.allocate(n*8)
-                        repeat(n*2) { floats.putFloat(source.getShort().toFloat()/32768f) }
-                        mix.write(floats.array())
+                        input.readFully(pcmBytes,0,n*4)
+                        pcm.clear(); buffer.clear()
+                        repeat(n*2) { buffer.putFloat(pcm.getShort().toFloat()/32768f) }
+                        mix.write(bytes,0,n*8)
                     }
                 }
                 for (sound in sounds) {
@@ -74,9 +77,12 @@ class BollywoodAudioRenderer {
                     require(presets.any { it.bank == layer.bank && it.program == layer.program })
                     val mid = File(work,"note.mid")
                     val raw = File(work,"note.pcm")
-                    midi(sound,mid)
+                    require(sound.cycleMs in 40..120000)
                     val cycle = (sound.cycleMs*44100/1000).toInt()
+                    requireMemory(cycle, sound.sourceBpm, layer.targetBpm)
+                    midi(sound,mid)
                     FluidSynthEngine().render(soundFont,mid,raw,44100,cycle.toLong(),layer.bank,layer.program,cancelled)
+                    requireMemory(cycle, sound.sourceBpm, layer.targetBpm)
                     val samples = FloatArray(cycle*2)
                     DataInputStream(raw.inputStream().buffered()).use { input ->
                         val count = minOf(samples.size.toLong(),raw.length()/2).toInt()
@@ -93,18 +99,15 @@ class BollywoodAudioRenderer {
                     while (pos < loop.audibleEndFrame) {
                         checkCancel(cancelled)
                         val n = minOf(4096L,loop.audibleEndFrame-pos).toInt()
-                        val block = FloatArray(n*2)
                         loop.read(pos,block,cancelled)
                         mix.seek(pos*8)
-                        val bytes = ByteArray(n*8)
-                        mix.readFully(bytes)
-                        val buffer = java.nio.ByteBuffer.wrap(bytes)
-                        for (i in block.indices) {
+                        mix.readFully(bytes,0,n*8)
+                        for (i in 0 until n*2) {
                             val value = buffer.getFloat(i*4) + block[i]*(if(i%2==0) left else right)
                             buffer.putFloat(i*4,value)
                         }
                         mix.seek(pos*8)
-                        mix.write(bytes)
+                        mix.write(bytes,0,n*8)
                         pos += n
                     }
                 }
@@ -112,9 +115,8 @@ class BollywoodAudioRenderer {
                 var peak = 1f
                 mix.seek(0)
                 repeatBlocks(frames,cancelled) { _, n ->
-                    val bytes = ByteArray(n*8)
-                    mix.readFully(bytes)
-                    val buffer = java.nio.ByteBuffer.wrap(bytes)
+                    mix.readFully(bytes,0,n*8)
+                    buffer.clear()
                     repeat(n*2) { peak = maxOf(peak,abs(buffer.getFloat())) }
                 }
                 mix.seek(0)
@@ -123,15 +125,13 @@ class BollywoodAudioRenderer {
                     DataInputStream(base.inputStream()).use { it.readFully(header) }
                     out.write(header)
                     repeatBlocks(frames,cancelled) { _, n ->
-                        val bytes = ByteArray(n*8)
-                        mix.readFully(bytes)
-                        val buffer = java.nio.ByteBuffer.wrap(bytes)
-                        val pcm = java.nio.ByteBuffer.allocate(n*4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        mix.readFully(bytes,0,n*8)
+                        buffer.clear(); pcm.clear()
                         repeat(n*2) {
                             val value = (buffer.getFloat()/peak*32768f).roundToInt().coerceIn(-32768,32767)
                             pcm.putShort(value.toShort())
                         }
-                        out.write(pcm.array())
+                        out.write(pcmBytes,0,n*4)
                     }
                 }
             }
@@ -140,7 +140,24 @@ class BollywoodAudioRenderer {
             check(tmp.length()==base.length())
             check(!output.exists() && tmp.renameTo(output))
             return output
+        } catch (e: OutOfMemoryError) {
+            throw IOException("Not enough memory to render sound. Shorten the loop or close other apps.", e)
         } finally { work.deleteRecursively() }
+    }
+
+    private fun requireMemory(cycle: Int, sourceBpm: Double?, targetBpm: Double?) {
+        val target = if (targetBpm == null) 0 else BollywoodTempoSync.targetFrames(cycle, requireNotNull(sourceBpm), targetBpm)
+        val runtime = Runtime.getRuntime()
+        val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        require(fitsHeap(cycle, target, available)) { "Insufficient heap for sound loop; shorten the cycle or reduce tempo stretching" }
+    }
+
+    companion object {
+        internal fun fitsHeap(cycle: Int, target: Int, available: Long): Boolean {
+            require(cycle > 0 && target >= 0)
+            val required = (cycle.toLong() + target.toLong()) * 8L
+            return available >= 16L*1024*1024 && required <= (available - 16L*1024*1024)/2
+        }
     }
 
     private fun repeatBlocks(frames: Long, cancelled: () -> Boolean, block: (Long,Int) -> Unit) {
