@@ -59,10 +59,15 @@ class BollywoodAudioRenderer {
                 RandomAccessFile(base,"r").use { input ->
                     input.seek(44)
                     repeatBlocks(frames,cancelled) { _, n ->
-                        repeat(n*2) { mix.writeFloat(java.lang.Short.reverseBytes(input.readShort()).toFloat()/32768f) }
+                        val bytes = ByteArray(n*4)
+                        input.readFully(bytes)
+                        val source = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        val floats = java.nio.ByteBuffer.allocate(n*8)
+                        repeat(n*2) { floats.putFloat(source.getShort().toFloat()/32768f) }
+                        mix.write(floats.array())
                     }
                 }
-                for ((index,sound) in sounds.withIndex()) {
+                for (sound in sounds) {
                     checkCancel(cancelled)
                     val layer = sound.layer
                     require(layer.volume in 0.0..2.0 && layer.pan in -1.0..1.0 && layer.transpose in -24..24)
@@ -91,26 +96,42 @@ class BollywoodAudioRenderer {
                         val block = FloatArray(n*2)
                         loop.read(pos,block,cancelled)
                         mix.seek(pos*8)
-                        for (i in block.indices) block[i] = mix.readFloat() + block[i]*(if(i%2==0) left else right)
+                        val bytes = ByteArray(n*8)
+                        mix.readFully(bytes)
+                        val buffer = java.nio.ByteBuffer.wrap(bytes)
+                        for (i in block.indices) {
+                            val value = buffer.getFloat(i*4) + block[i]*(if(i%2==0) left else right)
+                            buffer.putFloat(i*4,value)
+                        }
                         mix.seek(pos*8)
-                        block.forEach { mix.writeFloat(it) }
+                        mix.write(bytes)
                         pos += n
                     }
                 }
                 // Global peak protection avoids hard clipping; unchanged mix stays at unity.
                 var peak = 1f
                 mix.seek(0)
-                repeatBlocks(frames,cancelled) { _, n -> repeat(n*2) { peak = maxOf(peak,abs(mix.readFloat())) } }
+                repeatBlocks(frames,cancelled) { _, n ->
+                    val bytes = ByteArray(n*8)
+                    mix.readFully(bytes)
+                    val buffer = java.nio.ByteBuffer.wrap(bytes)
+                    repeat(n*2) { peak = maxOf(peak,abs(buffer.getFloat())) }
+                }
                 mix.seek(0)
                 DataOutputStream(tmp.outputStream().buffered()).use { out ->
                     val header = ByteArray(44)
                     DataInputStream(base.inputStream()).use { it.readFully(header) }
                     out.write(header)
                     repeatBlocks(frames,cancelled) { _, n ->
+                        val bytes = ByteArray(n*8)
+                        mix.readFully(bytes)
+                        val buffer = java.nio.ByteBuffer.wrap(bytes)
+                        val pcm = java.nio.ByteBuffer.allocate(n*4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                         repeat(n*2) {
-                            val value = (mix.readFloat()/peak*32768f).roundToInt().coerceIn(-32768,32767)
-                            out.writeShort(java.lang.Short.reverseBytes(value.toShort()).toInt())
+                            val value = (buffer.getFloat()/peak*32768f).roundToInt().coerceIn(-32768,32767)
+                            pcm.putShort(value.toShort())
                         }
+                        out.write(pcm.array())
                     }
                 }
             }
