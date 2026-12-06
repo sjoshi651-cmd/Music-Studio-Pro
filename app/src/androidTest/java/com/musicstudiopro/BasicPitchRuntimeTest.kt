@@ -36,6 +36,17 @@ class BasicPitchRuntimeTest {
             assertTrue(bytes.asList().windowed(5).any{it==listOf(0xff.toByte(),0x59.toByte(),2.toByte(),0.toByte(),0.toByte())})
         } finally { output.delete() }
     }
+    @Test fun enharmonicKeyMetadataIsNotDropped() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val file=File(context.cacheDir,"key-"+java.util.UUID.randomUUID()+".mid")
+        try {
+            MidiWriter.write(emptyList(),file,120.0,"D# major")
+            val bytes=file.readBytes()
+            assertTrue(bytes.asList().windowed(5).any {
+                it==listOf(0xff.toByte(),0x59.toByte(),2.toByte(),(-3).toByte(),0.toByte())
+            })
+        } finally { file.delete() }
+    }
     @Test fun actualModelInference() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val wav=File(context.cacheDir,"pitch-"+java.util.UUID.randomUUID()+".wav")
