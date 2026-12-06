@@ -941,9 +941,11 @@ class MainActivity : AppCompatActivity() {
                                                         panel.addView(host)
                                                         bollywoodJob = lifecycleScope.launch {
                                                             try {
+                                                                bollywoodSaveJob?.join()
+                                                                val recoveryJob = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                                                                 val entries = withContext(Dispatchers.IO) {
                                                                     val fonts = com.musicstudiopro.replacement.InstrumentSynthesis(this@MainActivity).soundFonts()
-                                                                    com.musicstudiopro.bollywood.BollywoodSoundCatalog.discover(fonts)
+                                                                    com.musicstudiopro.bollywood.BollywoodSoundCatalog.discover(fonts) { recoveryJob?.isActive == false }
                                                                 }
                                                                 if (bollywoodView !== host || generation != importGeneration || !host.isAttachedToWindow) return@launch
                                                                 val layerSession = com.musicstudiopro.bollywood.BollywoodLayerSession(audio.frames*1000/44100)
@@ -955,6 +957,7 @@ class MainActivity : AppCompatActivity() {
                                                                         file.inputStream().buffered().use { input ->
                                                                             val bytes = ByteArray(65536)
                                                                             while (true) {
+                                                                                if (recoveryJob?.isActive == false) throw kotlinx.coroutines.CancellationException()
                                                                                 val n = input.read(bytes)
                                                                                 if (n < 0) break
                                                                                 md.update(bytes,0,n)
@@ -977,10 +980,14 @@ class MainActivity : AppCompatActivity() {
                                                                         status.text = "Bollywood layers changed"
                                                                         val snapshot = layerSession.history()
                                                                         val previous = bollywoodSaveJob
-                                                                        bollywoodSaveJob = lifecycleScope.launch {
-                                                                            previous?.join()
-                                                                            val saved = withContext(Dispatchers.IO) { runCatching { store.save(recovery.first,snapshot) } }
-                                                                            saved.onFailure { status.text = "Bollywood history save failed: " + it.message }
+                                                                        bollywoodSaveJob = lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                                                            val saved = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                                                                previous?.join()
+                                                                                runCatching { store.save(recovery.first,snapshot) }
+                                                                            }
+                                                                            if (bollywoodView === host && generation == importGeneration) {
+                                                                                saved.onFailure { status.text = "Bollywood history save failed: " + it.message }
+                                                                            }
                                                                         }
                                                                     },
                                                                     { revision, sounds ->
