@@ -69,9 +69,10 @@ object AudioDecoder {
                                 AudioFormat.ENCODING_PCM_FLOAT -> 4
                                 else -> error("Unsupported decoded PCM encoding: $encoding")
                             }
+                            require(rate > 0 && channels in 1..32)
                             require(info.size % (bytes * channels) == 0)
                             val pcm = FloatArray(info.size / bytes) {
-                                if (bytes == 2) b.short / 32768f else b.float
+                                (if (bytes == 2) b.short / 32768f else b.float).also { require(it.isFinite()) { "Non-finite decoded PCM" } }
                             }
                             consume(pcm, rate, channels)
                             frames += pcm.size / channels
@@ -85,8 +86,8 @@ object AudioDecoder {
             check(frames > 0) { "Empty audio" }
             return Result(rate, channels, frames)
         } finally {
-            codec?.let { runCatching { it.stop() }; it.release() }
-            extractor.release()
+            try { codec?.let { runCatching { it.stop() }; it.release() } }
+            finally { extractor.release() }
         }
     }
 }
