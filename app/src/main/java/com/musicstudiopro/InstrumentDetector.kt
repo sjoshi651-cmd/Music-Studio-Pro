@@ -20,14 +20,7 @@ class InstrumentDetector(private val context: Context) {
         for (spec in specs) {
             val labels=context.assets.open("models/"+spec.labels).bufferedReader().use { it.readLines() }
             require(labels.size==spec.classes)
-            val model=File(context.cacheDir,spec.file)
-            if (!model.exists()) {
-                val tmp=File.createTempFile("model-", ".tmp",context.cacheDir)
-                try {
-                    context.assets.open("models/"+spec.file).use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                    check(tmp.renameTo(model))
-                } finally { tmp.delete() }
-            }
+            val model=BundledAssetCache.get(context,"models/"+spec.file,File(context.cacheDir,spec.file),cancelled)
             val env=OrtEnvironment.getEnvironment()
             val maxima=FloatArray(spec.classes)
             OrtSession.SessionOptions().use { options ->
