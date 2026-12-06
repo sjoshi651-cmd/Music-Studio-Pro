@@ -90,7 +90,7 @@ class MainActivity : AppCompatActivity() {
     private fun invalidateGroup() {
         groupEpoch++
         groupJob?.cancel()
-        groupJob = null
+        if (groupJob?.isCompleted != false) groupJob = null
         groupButton?.isEnabled = true
         if (activeStem?.parentFile?.name == "stem-group-mixes") releasePlayback()
         groupPanel?.removeAllViews()
@@ -1024,6 +1024,10 @@ class MainActivity : AppCompatActivity() {
                 if (operationBusy() || midiJob?.isActive == true) return@setOnClickListener
                 val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
                 if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
+                if (getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
+                    status.text = "A paused MIDI session exists. Resume it before starting a new conversion."
+                    return@setOnClickListener
+                }
                 startMidiBatch(chosen,estimatedBpm ?: 120.0,estimatedKey,files,selected?.toString())
             }
         })
@@ -1112,7 +1116,7 @@ class MainActivity : AppCompatActivity() {
                 // Stable batch identity includes immutable session stem paths and metadata.
                 val identity = chosen.sortedBy { it.first }.joinToString("|") {
                     it.first + ":" + it.second.absolutePath + ":" + it.second.length() + ":" + it.second.lastModified()
-                } + "|$bpm|$key|v2"
+                } + "|$bpm|$key|v3"
                 val digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
                     .joinToString("") { "%02x".format(it.toInt() and 255) }
                 val directory = File(filesDir,"midi/"+digest)
