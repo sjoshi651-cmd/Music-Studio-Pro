@@ -66,7 +66,11 @@ object TemporaryWorkspaces {
             val modified=file.lastModified()
             if (modified>0 && (modified<=now-COMPLETE_AGE_MS || (bytes>CACHE_LIMIT && old(file)))) {
                 val length=file.length()
-                if(file.delete()) { removed++; bytes-=length }
+                if(file.delete()) {
+                    removed++; bytes-=length
+                    val sidecar=File(file.parentFile,file.name+".sha256")
+                    if(sidecar.isFile && directChild(sidecar,file.parentFile!!)) sidecar.delete()
+                }
             }
         }
         return removed
