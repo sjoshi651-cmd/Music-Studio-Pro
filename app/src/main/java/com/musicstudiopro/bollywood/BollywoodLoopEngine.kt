@@ -10,10 +10,11 @@ class BollywoodLoopEngine private constructor(
     val cycleFrames: Int,
     val startFrame: Long,
     val endFrame: Long,
-    private val repeat: Boolean
+    private val repeat: Boolean,
+    private val rawPcm16: Boolean = false
 ) : java.io.Closeable {
     private val diskBytes = if (disk != null) ByteArray(4096*8) else null
-    private val diskBuffer = diskBytes?.let { java.nio.ByteBuffer.wrap(it) }
+    private val diskBuffer = diskBytes?.let { java.nio.ByteBuffer.wrap(it).order(if (rawPcm16) java.nio.ByteOrder.LITTLE_ENDIAN else java.nio.ByteOrder.BIG_ENDIAN) }
     private val tail = if (disk != null) FloatArray(minOf(220,cycleFrames/8)*2) else null
     init {
         if (tail != null && tail.isNotEmpty()) readCycle(cycleFrames-tail.size/2,tail,0,tail.size/2)
@@ -24,9 +25,17 @@ class BollywoodLoopEngine private constructor(
             val file = requireNotNull(disk)
             val bytes = requireNotNull(diskBytes)
             val buffer = requireNotNull(diskBuffer)
-            file.seek(offset*8L); file.readFully(bytes,0,frames*8)
-            buffer.clear()
-            repeat(frames*2) { dest[index+it] = buffer.getFloat() }
+            if (rawPcm16) {
+                val available = minOf(frames*4L,(file.length()-offset*4L).coerceAtLeast(0)).toInt()
+                file.seek(offset*4L)
+                file.readFully(bytes,0,available)
+                buffer.clear()
+                repeat(frames*2) { dest[index+it] = if (it < available/2) buffer.getShort().toFloat()/32768f else 0f }
+            } else {
+                file.seek(offset*8L); file.readFully(bytes,0,frames*8)
+                buffer.clear()
+                repeat(frames*2) { dest[index+it] = buffer.getFloat() }
+            }
         }
     }
     override fun close() { disk?.close() }
@@ -72,15 +81,16 @@ class BollywoodLoopEngine private constructor(
 
     companion object {
         fun prepareDisk(file: java.io.File, cycleFrames: Int, layer: BollywoodLayerSession.Layer,
-                        songFrames: Long): BollywoodLoopEngine {
-            require(cycleFrames in 1..44100*120 && file.length() == cycleFrames*8L)
+                        songFrames: Long, rawPcm16: Boolean = false): BollywoodLoopEngine {
+            require(cycleFrames in 1..44100*120 && file.isFile)
+            require(if (rawPcm16) file.length() in 4L..cycleFrames*4L && file.length()%4L == 0L else file.length() == cycleFrames*8L)
             require(songFrames in 1..Long.MAX_VALUE/44100)
             require(layer.startMs >= 0 && layer.endMs > layer.startMs && layer.endMs <= Long.MAX_VALUE/44100)
             val start = (layer.startMs*44.1).roundToLong()
             val end = minOf(songFrames,(layer.endMs*44.1).roundToLong())
             require(start < end)
             val disk = java.io.RandomAccessFile(file,"r")
-            try { return BollywoodLoopEngine(null,disk,cycleFrames,start,end,layer.repeat) }
+            try { return BollywoodLoopEngine(null,disk,cycleFrames,start,end,layer.repeat,rawPcm16) }
             catch (e: Throwable) { disk.close(); throw e }
         }
 
