@@ -312,7 +312,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Close",null).show()
     }
     private fun downloadDriveModels(entries:List<DriveRoformerDownloads.Entry>,token:String){
-        if(separating || advancedBusy || entries.isEmpty())return
+        if(operationBusy() || entries.isEmpty())return
         val queue=entries.distinctBy{it.sha}
         check(driveQueue().edit().putString("pending",queue.joinToString(","){it.sha}).commit())
         advancedBusy=true
@@ -385,6 +385,7 @@ class MainActivity : AppCompatActivity() {
                 .setMessage("Enter the independently trusted SHA-256, not a digest copied from an untrusted manifest.")
                 .setView(digest).setNegativeButton("Cancel",null)
                 .setPositiveButton("Install"){_,_->
+                    if (operationBusy()) return@setPositiveButton
                     val sha=digest.text.toString().trim().lowercase()
                     advancedBusy=true
                     status.text="Verifying production model..."
@@ -398,7 +399,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private val drumPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null && !separating && !advancedBusy) lifecycleScope.launch {
+        if(uri!=null && !operationBusy()) lifecycleScope.launch {
             advancedBusy=true
             status.text="Verifying DrumSep model..."
             val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importDrum(uri) } }
@@ -407,7 +408,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private val modelPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null && !separating && !advancedBusy) lifecycleScope.launch {
+        if(uri!=null && !operationBusy()) lifecycleScope.launch {
             advancedBusy=true
             status.text="Verifying optional AI model..."
             val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importModel(uri) } }
@@ -591,7 +592,7 @@ class MainActivity : AppCompatActivity() {
                 "6. Download HTDemucs 6-stem. Download DrumSep for individual drum separation.",
                 "7. For BS-RoFormer, open Download AI models > Google Drive > Authorize / refresh. After authorization, reopen Google Drive > Browse / download models.",
                 "8. Select models and tap Download selected, or Download all missing. To resume paused downloads, keep the same storage location.",
-                "9. Open Advanced Model Manager, select installed models and tap Apply. DrumSep processes drums only; BS-RoFormer processes the other stem only. Avoid overlapping group and individual models.",
+                "9. Open Advanced Model Manager, select installed models and tap Apply. DrumSep processes drums only; BS-RoFormer processes matching base stems. Avoid overlapping group and individual models.",
                 "10. Run Step 4 again and wait for processing to finish.",
                 "Instrument Library: import or download SF2 soundpacks.",
                 "Internet is needed only for optional downloads. Audio processing stays offline.",
@@ -707,19 +708,19 @@ class MainActivity : AppCompatActivity() {
         layout.addView(TextView(this).apply{text="Six-stem: "+if(manager.installed.isFile) "installed" else "required for refinement"})
         val drum=CheckBox(this).apply{text="DrumSep — drums only";isEnabled=manager.drumInstalled.isFile;isChecked=useDrum && isEnabled}
         layout.addView(drum)
-        layout.addView(TextView(this).apply{text="BS-RoFormer — other stem only. Select verified installed models. Group and individual overlaps are blocked. Runtime quality remains experimental."})
+        layout.addView(TextView(this).apply{text="BS-RoFormer — routes to matching base stems. Overlapping targets and DrumSep conflicts are blocked. Runtime quality remains experimental."})
         val boxes=installed.map{m->
             CheckBox(this).apply{
                 text=m.target+" ("+(m.file.length()/1048576)+" MiB)"
-                isEnabled=m.target in AdvancedStemPipeline.individualOther || m.target in AdvancedStemPipeline.groupOther
+                isEnabled=m.target in AdvancedStemPipeline.allTargets
                 isChecked=isEnabled && m.sha in chosenRoformer
                 layout.addView(this)
             }
         }
-        val allTargets=AdvancedStemPipeline.individualOther+AdvancedStemPipeline.groupOther+setOf("acoustic-guitar","back-vocal","bass","digital-piano","drums","electric-guitar","guitar","hh","kick","lead-vocal","piano","snare","toms","vocal")
+        val allTargets=AdvancedStemPipeline.allTargets
         val missing=allTargets-installed.map{it.target}.toSet()
         layout.addView(TextView(this).apply{text="Not installed ("+missing.size+"): "+missing.sorted().joinToString(", ")})
-        layout.addView(TextView(this).apply{text="Installed targets: "+installed.map{it.target}.distinct().size+"/53. Missing models remain optional; direct-stem and drum-family models are preserved but not used on other."})
+        layout.addView(TextView(this).apply{text="Installed targets: "+installed.map{it.target}.distinct().size+"/53. Missing models remain optional; all catalog targets have parent routes; runtime parity remains pending."})
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Advanced offline models")
             .setView(ScrollView(this).apply{addView(layout)})
             .setNeutralButton("Import production model"){_,_->roformerPicker.launch(arrayOf("*/*"))}
@@ -730,12 +731,12 @@ class MainActivity : AppCompatActivity() {
                         val chosen=installed.filterIndexed{i,_->boxes[i].isChecked}
                         runCatching{
                             require(manager.installed.isFile || (!drum.isChecked && chosen.isEmpty())){"Install six-stem model first"}
-                            AdvancedStemPipeline.validateTargets(chosen.map{it.target})
+                            AdvancedStemPipeline.validateTargets(chosen.map{it.target},drum.isChecked)
                         }.onSuccess{
                             useDrum=drum.isChecked
                             chosenRoformer.clear();chosenRoformer.addAll(chosen.map{it.sha})
                             getSharedPreferences("advanced-models",MODE_PRIVATE).edit().putBoolean("drums",useDrum).putStringSet("models",chosenRoformer.toSet()).apply()
-                            status.text="Advanced selection saved: "+chosen.size+" other models."
+                            status.text="Advanced selection saved: "+chosen.size+" specialist models."
                             dismiss()
                         }.onFailure{Toast.makeText(this@MainActivity,it.message ?: "Invalid selection",Toast.LENGTH_LONG).show()}
                     }
@@ -1068,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
                     if(model!=null) ModelManager.verifyDigest(model,ModelManager.SHA)
                     val six = model != null
                     val installed = RoformerModelStore(this@MainActivity).installed()
-                    val eligible = AdvancedStemPipeline.individualOther + AdvancedStemPipeline.groupOther
+                    val eligible = AdvancedStemPipeline.allTargets
                     val targets = instrumentSelection.mapNotNull { targetFor(it, eligible) }.toSet()
                     val automatic = installed.filter { it.target in targets }.distinctBy { it.target }
                     // Explicitly enabled models remain enabled; selected instruments add compatible installed targets.
@@ -1076,12 +1077,14 @@ class MainActivity : AppCompatActivity() {
                     require(models.size == configured.size) { "Selected model missing" }
                     for (candidate in automatic) {
                         if (models.any { it.target == candidate.target }) continue
-                        if (runCatching { AdvancedStemPipeline.validateTargets(models.map { it.target } + candidate.target) }.isSuccess)
+                        if (runCatching { AdvancedStemPipeline.validateTargets(models.map { it.target } + candidate.target,configuredDrums) }.isSuccess)
                             models.add(candidate)
                     }
                     val drumTargets = setOf("kick","snare","cymbals","toms")
                     val drumsRequested = configuredDrums || (manager.drumInstalled.isFile &&
+                        models.none { AdvancedStemPipeline.parentFor(it.target)=="drums" } &&
                         instrumentSelection.any { targetFor(it, drumTargets) != null })
+                    AdvancedStemPipeline.validateTargets(models.map { it.target },drumsRequested)
                     val requested = models.map { it.sha }.toSet()
                     val base = previousBase?.takeIf { it.generation == generation && it.six == six && validCached(it.output) }?.output
                         ?: StemSeparator(this@MainActivity).separate(uri, File(filesDir,"stems/"+java.util.UUID.randomUUID()),
@@ -1115,7 +1118,9 @@ class MainActivity : AppCompatActivity() {
                     if (playingStem) releasePlayback()
                     stems.removeAllViews()
                     selectedStems.clear()
-                    val mapped = instrumentSelection.mapNotNull { targetFor(it, output.files.keys) }.toSet()
+                    val mapped = instrumentSelection.mapNotNull { label ->
+                        targetFor(label, output.files.keys) ?: targetFor(label, AdvancedStemPipeline.allTargets)?.let { AdvancedStemPipeline.outputName(it) }?.takeIf { it in output.files }
+                    }.toSet()
                     val missing = instrumentSelection.filter { targetFor(it, output.files.keys) == null }
                     selectedStems.addAll(mapped)
                     status.text = output.files.size.toString() + " stems ready. " + mapped.size + " selected from identification." +
