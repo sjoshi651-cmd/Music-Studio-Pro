@@ -17,7 +17,7 @@ import org.json.JSONObject
 @RunWith(AndroidJUnit4::class)
 class SwParityRuntimeTest {
     companion object {
-        fun candidate(context:Context):MultiRoformerEngine.Model {
+        internal fun candidate(context:Context):MultiRoformerEngine.Model {
             val root=File(context.filesDir,"ai-models/multi-roformer/sw")
             val manifest=BundledAssetCache.get(context,"models/sw/manifest.json",File(root,"manifest.json"))
             val digest=MessageDigest.getInstance("SHA-256").digest(manifest.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) }
