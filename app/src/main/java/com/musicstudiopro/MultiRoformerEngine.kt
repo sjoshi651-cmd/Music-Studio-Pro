@@ -20,14 +20,18 @@ internal class MultiRoformerEngine {
     data class Model internal constructor(val kind:String, val graph:File, val stems:List<String>,
         val outputs:List<String>, val spec:RoformerSpectral.Spec)
 
-    fun readVerified(root:File, kind:String, manifestSha:String):Model {
+    fun readVerified(root:File, kind:String, manifestSha:String):Model = read(root,kind,manifestSha,true)
+
+    internal fun readCandidate(root:File, manifestSha:String):Model = read(root,"sw",manifestSha,false)
+
+    private fun read(root:File, kind:String, manifestSha:String, requireAndroid:Boolean):Model {
         require(kind=="sw") { "Only the six-stem SW checkpoint is supported" }
         val manifest=File(root,"manifest.json")
         require(manifest.isFile && manifest.length() in 1L..262144L)
         ModelManager.verifyDigest(manifest,manifestSha)
         val j=JSONObject(manifest.readText())
         require(j.getString("kind")==kind && j.getString("checkpoint_sha256")==SW_CHECKPOINT_SHA)
-        require(j.getBoolean("android_verified")) { "Android numerical parity required before activation" }
+        require(!requireAndroid || j.getBoolean("android_verified")) { "Android numerical parity required before activation" }
         require(j.getInt("sample_rate")==44100 && j.getInt("channels")==2)
         fun strings(key:String)=j.getJSONArray(key).let { a -> (0 until a.length()).map { a.getString(it) } }
         val stems=strings("stems")
@@ -60,6 +64,19 @@ internal class MultiRoformerEngine {
                 metric.getDouble("waveform_relative_l2") in 0.0..0.001)
         }
         return Model(kind,File(root,graphName),stems,outputs,spec)
+    }
+
+    /** Extract only the pinned bundle, using checksum-verified private cache files. */
+    fun bundled(context:Context,manifestSha:String,cancelled:()->Boolean):Model {
+        val root=File(context.filesDir,"ai-models/multi-roformer/sw")
+        val manifest=BundledAssetCache.get(context,"models/sw/manifest.json",File(root,"manifest.json"),cancelled)
+        ModelManager.verifyDigest(manifest,manifestSha)
+        val files=JSONObject(manifest.readText()).getJSONObject("files")
+        for(name in files.keys()) {
+            require(name.matches(Regex("[A-Za-z0-9_.-]+")) && name!="." && name!="..")
+            BundledAssetCache.get(context,"models/sw/"+name,File(root,name),cancelled)
+        }
+        return readVerified(root,"sw",manifestSha)
     }
 
     /** Stream decoded source into canonical, aligned PCM; no legacy separator is involved. */
