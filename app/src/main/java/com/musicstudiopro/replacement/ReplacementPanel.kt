@@ -23,7 +23,7 @@ class ReplacementPanel(
     private val busyChanged: (Boolean) -> Unit,
     private val status: (String) -> Unit,
     private val stopPlayback: () -> Unit,
-    private val play: (File, File?, LinearLayout, () -> Unit) -> Unit,
+    private val play: (File, File?, LinearLayout) -> Unit,
     private val export: (File) -> Unit,
     private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {}
 ) {
@@ -36,7 +36,6 @@ class ReplacementPanel(
     private var job: Job? = null
     private var disposed = false
     private var finalMix: File? = null
-    private var finalListened = false
     private var revision = 0L
     private val cancelButton = Button(activity).apply {
         text = "Cancel replacement operation"
@@ -52,7 +51,7 @@ class ReplacementPanel(
         require(this.midi.keys.all { it in this.originals })
         parent.addView(TextView(activity).apply { text = "6. Replace instruments (experimental)" })
         parent.addView(TextView(activity).apply {
-            text = "Only converted MIDI stems can be replaced. Originals are retained. Listen to each replacement before confirming it."
+            text = "Only converted MIDI stems can be replaced. Originals are retained. Render each replacement before confirming it. Listening is optional; seek freely."
         })
         parent.addView(cancelButton)
         parent.addView(rows)
@@ -98,7 +97,6 @@ class ReplacementPanel(
     private fun invalidatePreview() {
         revision++
         finalMix = null
-        finalListened = false
         stopPlayback()
         preview.removeAllViews()
     }
@@ -145,8 +143,9 @@ class ReplacementPanel(
             if (session.redo()) { persistChoices(); invalidatePreview(); refresh() }
         }
         button(rows, "7. Preview complete mix", session.readyForFinalMix()) { previewMix() }
-        button(rows, "8. Export final WAV", finalListened && finalMix?.isFile == true) {
-            finalMix?.takeIf { it.isFile }?.let(export)
+        button(rows, "8. Export final WAV", session.readyForFinalMix() && finalMix?.isFile == true) {
+            finalMix?.takeIf { session.readyForFinalMix() && AlignedWav.valid(it,44100,frames) }?.let(export)
+                ?: status("Render the current full mix again before export.")
         }
     }
 
@@ -214,13 +213,13 @@ class ReplacementPanel(
                 frames, cancelled)
         }) { file ->
             if (expected != revision) return@worker
-            status("Listen to the full replacement preview to enable confirmation.")
-            play(file, source, preview) {
-                if (!disposed && expected == revision && session.previewCompleted(ticket)) {
-                    status("Preview completed. Confirm $id or keep the original.")
-                    refresh()
-                }
+            if (disposed || !AlignedWav.valid(file,44100,frames) || !session.previewRendered(ticket)) {
+                status("Replacement preview unavailable or stale.")
+                return@worker
             }
+            status("Replacement ready. Confirm $id or listen to any portion (optional).")
+            refresh()
+            play(file, source, preview)
         }
     }
 
@@ -234,15 +233,14 @@ class ReplacementPanel(
             ReplacementMixEngine(activity.applicationContext).render(originals, selection, frames, cancelled)
         }) { file ->
             if (expected != revision) return@worker
-            finalMix = file
-            status("Listen to the full mix to enable WAV export.")
-            play(file, null, preview) {
-                if (!disposed && expected == revision && finalMix == file) {
-                    finalListened = true
-                    status("Full mix preview completed. WAV export is available.")
-                    refresh()
-                }
+            if (disposed || !session.readyForFinalMix() || !AlignedWav.valid(file,44100,frames)) {
+                status("Full mix unavailable or stale.")
+                return@worker
             }
+            finalMix = file
+            status("Full mix ready. Export WAV now or listen to any portion (optional).")
+            refresh()
+            play(file, null, preview)
         }
     }
 }
