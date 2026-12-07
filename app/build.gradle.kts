@@ -37,6 +37,13 @@ android {
     sourceSets.getByName("main").jniLibs.srcDir("src/main/cpp/fluidsynth/dependencies")
 
     val signingPath = System.getenv("MSP_KEYSTORE_PATH")
+    if (project.hasProperty("finalRelease")) {
+        require(!signingPath.isNullOrBlank() && file(signingPath).isFile) { "Final release requires the existing personal keystore" }
+        require(!System.getenv("MSP_KEYSTORE_PASSWORD").isNullOrBlank()) { "Missing signing store password" }
+        require(!System.getenv("MSP_KEY_PASSWORD").isNullOrBlank()) { "Missing signing key password" }
+        require((System.getenv("MSP_KEY_ALIAS") ?: "musicstudio") == "musicstudio") { "Unexpected signing alias" }
+        require(!project.hasProperty("runtimeEmulator")) { "Final release must target ARM64" }
+    }
     if (!signingPath.isNullOrBlank()) {
         signingConfigs.create("personal") {
             storeFile = file(signingPath)
