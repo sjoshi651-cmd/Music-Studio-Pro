@@ -1,5 +1,8 @@
 name: Audit original 53-model parity evidence
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit-original-parity.yml']
   workflow_run:
     workflows: ["All 53 Android production parity"]
     types: [completed]
@@ -9,13 +12,21 @@ permissions:
   actions: read
 jobs:
   audit:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.id == 47755835881
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.workflow_run.id == 47755835881
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Download all 53 original parity evidence artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: android-production-parity-*
+          path: original-parity-evidence
+          merge-multiple: false
+          github-token: ${{ github.token }}
+          run-id: '47755835881'
       - name: Verify original model results and exact coverage
         env:
           GH_TOKEN: ${{ github.token }}
