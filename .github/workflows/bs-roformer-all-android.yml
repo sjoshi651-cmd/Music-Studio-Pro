@@ -306,7 +306,11 @@ jobs:
           ram-size: 6144M
           disable-animations: true
           script: |
+            set -euo pipefail
+            rm -rf app/build/outputs/androidTest-results
+            adb logcat -c
             gradle -PruntimeEmulator connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.RoformerParityRuntimeTest -Pandroid.testInstrumentationRunnerArguments.roformerTarget=${{ matrix.target }} --stacktrace
+            python .github/scripts/regression-evidence.py 'com.musicstudiopro.RoformerParityRuntimeTest#productionParity' app/build/outputs/androidTest-results
             adb logcat -d -s RoformerParity:I '*:S' | tee parity-errors.txt
             test "$(grep -c 'relative L2=' parity-errors.txt)" -ge 3
 
