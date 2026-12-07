@@ -11,10 +11,10 @@ ROOT = Path("app/src/androidTest/java")
 FIXTURE_TESTS = {
     "com.musicstudiopro.RoformerParityRuntimeTest#productionParity",
     "com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference",
+    "com.musicstudiopro.SwParityRuntimeTest#sixOutputParity",
 }
 ISOLATED = {
     "com.musicstudiopro.DrumSepRuntimeTest",
-    "com.musicstudiopro.StemSeparatorRuntimeTest",
     "com.musicstudiopro.ModelManagerRuntimeTest",
 }
 
