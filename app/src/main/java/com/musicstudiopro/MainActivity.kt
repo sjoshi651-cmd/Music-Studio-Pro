@@ -646,10 +646,18 @@ class MainActivity : AppCompatActivity() {
                 val installed=ModelManager(this@MainActivity).drumInstalled.isFile
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Three-stage offline models")
-                    .setMessage("BS-RoFormer SW (6) and Mega (53): Android parity approval required.\nDrumSep: "+if(installed) "installed" else "required")
+                    .setMessage("BS-RoFormer SW (6): Android parity approval required.\nAudited specialists: 53 retained; Mega disabled.\nDrumSep: "+if(installed) "installed" else "required")
                     .setPositiveButton("Import DrumSep ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
                     .setNegativeButton("Close",null).show()
             }
+        })
+        root.addView(Button(this).apply {
+            text="Download audited specialist models"
+            setOnClickListener { showDriveConnection() }
+        })
+        root.addView(Button(this).apply {
+            text="Select Other specialist models"
+            setOnClickListener { showAdvancedModels() }
         })
         stems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(stems)
@@ -687,9 +695,9 @@ class MainActivity : AppCompatActivity() {
                 "1. Import audio: select a song from your phone. Use Play / pause original to listen.",
                 "2. Inspect audio: check BPM and key.",
                 "3. Identify instruments: wait for detection. Confidence scores are estimates.",
-                "4. Separate stems offline: SW separates six base stems; Mega 53 processes Other only; DrumSep processes Drums only.",
-                "Install approved SW and Mega models and DrumSep before running separation. The candidate will not use a legacy fallback.",
-                "Mega estimates may overlap. Preview them individually; use the six base stems for the current mix and MIDI selection.",
+                "4. Separate stems offline: SW separates six base stems; selected audited specialists process Other only; DrumSep processes Drums only.",
+                "Install approved SW, selected audited specialist models and DrumSep before running separation. The candidate will not use a legacy fallback.",
+                "Overlapping groups and individual targets cannot be selected together. Refined children and a residual replace their parent in the mix.",
                 "Instrument Library: import or download SF2 soundpacks.",
                 "Internet is needed only for optional downloads. Audio processing stays offline.",
                 "After separation: convert selected stems to MIDI (Step 5), choose and preview replacements (Step 6), preview the complete mix (Step 7), then export WAV (Step 8). These features require runtime verification."
@@ -797,48 +805,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun showAdvancedModels(){
-        if(operationBusy()){status.text="Wait for current processing.";return}
-        val manager=ModelManager(this)
-        val installed=RoformerModelStore(this).installed().sortedBy{it.target}
-        val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,16,24,16)}
-        layout.addView(TextView(this).apply{text="Six-stem: "+if(manager.installed.isFile) "installed" else "required for refinement"})
-        val drum=CheckBox(this).apply{text="DrumSep — drums only";isEnabled=manager.drumInstalled.isFile;isChecked=useDrum && isEnabled}
-        layout.addView(drum)
-        layout.addView(TextView(this).apply{text="BS-RoFormer — routes to matching base stems. Overlapping targets and DrumSep conflicts are blocked. Runtime quality remains experimental."})
-        val boxes=installed.map{m->
-            CheckBox(this).apply{
-                text=m.target+" ("+(m.file.length()/1048576)+" MiB)"
-                isEnabled=m.target in AdvancedStemPipeline.allTargets
-                isChecked=isEnabled && m.sha in chosenRoformer
+        if(operationBusy()) return
+        val installed=RoformerModelStore(this).installed().sortedBy { it.target }
+        val layout=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(24,16,24,16) }
+        layout.addView(TextView(this).apply {
+            text="All 53 audited models remain in the catalog. Stage 2 uses only Other targets. DrumSep owns Drums; group/individual overlap is blocked."
+        })
+        val boxes=installed.map { model ->
+            CheckBox(this).apply {
+                text=model.target
+                isEnabled=model.target in RoformerOnlyPipeline.otherTargets
+                isChecked=isEnabled && model.sha in chosenRoformer
                 layout.addView(this)
             }
         }
-        val allTargets=AdvancedStemPipeline.allTargets
-        val missing=allTargets-installed.map{it.target}.toSet()
-        layout.addView(TextView(this).apply{text="Not installed ("+missing.size+"): "+missing.sorted().joinToString(", ")})
-        layout.addView(TextView(this).apply{text="Installed targets: "+installed.map{it.target}.distinct().size+"/53. Missing models remain optional; all catalog targets have parent routes; runtime parity remains pending."})
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Advanced offline models")
-            .setView(ScrollView(this).apply{addView(layout)})
-            .setNeutralButton("Import production model"){_,_->roformerPicker.launch(arrayOf("*/*"))}
+        layout.addView(TextView(this).apply { text="Installed targets: "+installed.map { it.target }.distinct().size+"/53" })
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Other specialists")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNeutralButton("Import ONNX") { _,_ -> roformerPicker.launch(arrayOf("*/*")) }
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Apply",null).create().apply{
-                setOnShowListener{
-                    getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                        val chosen=installed.filterIndexed{i,_->boxes[i].isChecked}
-                        runCatching{
-                            require(manager.installed.isFile || (!drum.isChecked && chosen.isEmpty())){"Install six-stem model first"}
-                            AdvancedStemPipeline.validateTargets(chosen.map{it.target},drum.isChecked)
-                        }.onSuccess{
-                            useDrum=drum.isChecked
-                            chosenRoformer.clear();chosenRoformer.addAll(chosen.map{it.sha})
-                            getSharedPreferences("advanced-models",MODE_PRIVATE).edit().putBoolean("drums",useDrum).putStringSet("models",chosenRoformer.toSet()).apply()
-                            status.text="Advanced selection saved: "+chosen.size+" specialist models."
-                            dismiss()
-                        }.onFailure{Toast.makeText(this@MainActivity,it.message ?: "Invalid selection",Toast.LENGTH_LONG).show()}
+            .setPositiveButton("Apply",null).create().apply {
+                setOnShowListener {
+                    getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val chosen=installed.filterIndexed { i,_ -> boxes[i].isChecked }
+                        runCatching { RoformerOnlyPipeline.validateOtherTargets(chosen.map { it.target }) }
+                            .onSuccess {
+                                chosenRoformer.clear()
+                                chosenRoformer.addAll(chosen.map { it.sha })
+                                getSharedPreferences("advanced-models",MODE_PRIVATE).edit()
+                                    .putStringSet("models",chosenRoformer.toSet()).apply()
+                                status.text="Other specialist selection saved."
+                                dismiss()
+                            }.onFailure { status.text=it.message ?: "Overlapping targets" }
                     }
                 }
                 show()
             }
+    }
+    private fun requestedOtherTargets(configured:Set<String>, labels:Set<String>):Set<String> {
+        val catalog=DriveRoformerDownloads.parseCatalog(assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
+        val explicit=catalog.filter { it.sha in configured && it.target in RoformerOnlyPipeline.otherTargets }.map { it.target }.toSet()
+        val detected=labels.mapNotNull { InstrumentPreviewTarget.resolve(it) }.toSet()
+        return RoformerOnlyPipeline.selectTargets(explicit,detected)
     }
     // Session-only cache: importing audio invalidates the entire three-stage result.
     private var importGeneration = 0L
@@ -1195,6 +1203,8 @@ class MainActivity : AppCompatActivity() {
         separationCancelled=cancel
         val generation=importGeneration
         val cached=roformerCache
+        val configured=chosenRoformer.toSet()
+        val labels=selectedInstruments.toSet()
         val root=File(filesDir,"stems/roformer-"+java.util.UUID.randomUUID())
         var unpublished=false
         separating=true
@@ -1205,8 +1215,9 @@ class MainActivity : AppCompatActivity() {
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val result=withContext(Dispatchers.IO) {
                     runCatching {
-                        cached?.takeIf { it.generation==generation && it.output.valid() }?.output
-                            ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,
+                        val targets=requestedOtherTargets(configured,labels)
+                        cached?.takeIf { it.generation==generation && it.output.other.keys==targets && it.output.valid() }?.output
+                            ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,targets,
                                 cancelled={cancel.get() || job?.isActive==false},
                                 progress={stage,done,total->runOnUiThread {
                                     if(importGeneration==generation && !cancel.get())
@@ -1226,10 +1237,10 @@ class MainActivity : AppCompatActivity() {
                     releasePlayback()
                     stems.removeAllViews()
                     selectedStems.clear()
-                    val base=output.base
-                    selectedStems.addAll(selectedInstruments.mapNotNull { targetFor(it,base.keys) })
-                    status.text="6 base stems, 53 Other estimates and 4 drum stems ready."
-                    stems.addView(TextView(this@MainActivity).apply { text="Six base stems — mix and MIDI selection" })
+                    val base=output.active
+                    selectedStems.addAll(labels.mapNotNull { targetFor(it,base.keys) })
+                    status.text="Non-overlapping mix ready: "+base.size+" active stems. Other specialists: "+output.other.size
+                    stems.addView(TextView(this@MainActivity).apply { text="Active stems — mix and MIDI selection" })
                     addGroupPreview(base)
                     addMidiConversion(base)
                     for((name,file) in base) {
@@ -1243,14 +1254,10 @@ class MainActivity : AppCompatActivity() {
                         })
                         addStemPreview(file)
                     }
-                    // Mega targets overlap by design; do not sum all 53 into the mix.
-                    for((title,files) in listOf("Mega 53 — Other only (individual preview)" to output.other,
-                        "DrumSep — Drums only (individual preview)" to output.drums)) {
-                        stems.addView(TextView(this@MainActivity).apply { text=title })
-                        for((name,file) in files) {
-                            stems.addView(TextView(this@MainActivity).apply { text=name })
-                            addStemPreview(file)
-                        }
+                    stems.addView(TextView(this@MainActivity).apply { text="Preserved parent previews (not included in active mix)" })
+                    for((name,file) in output.base.filterKeys { it !in output.active }) {
+                        stems.addView(TextView(this@MainActivity).apply { text=name })
+                        addStemPreview(file)
                     }
                 }.onFailure { status.text=it.message ?: "RoFormer separation failed" }
             } finally {
@@ -1337,6 +1344,8 @@ class MainActivity : AppCompatActivity() {
         val generation = importGeneration
         val epoch = detectionEpoch
         val cached=roformerCache
+        val configured=chosenRoformer.toSet()
+        val labels=selectedInstruments.toSet()
         val root=File(filesDir,"stems/roformer-"+java.util.UUID.randomUUID())
         val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
         auditionCancel = cancel
@@ -1360,8 +1369,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     checkCancelled()
-                    val output=cached?.takeIf { it.generation==generation && it.output.valid() }?.output
-                        ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,cancelled,::progress)
+                    val targets=requestedOtherTargets(configured,labels+label)
+                    val output=cached?.takeIf { it.generation==generation && it.output.other.keys==targets && it.output.valid() }?.output
+                        ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,targets,cancelled,::progress)
                             .also { unpublished=true }
                     checkCancelled()
                     val baseName=InstrumentPreviewTarget.baseName(target)
