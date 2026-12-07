@@ -25,7 +25,7 @@ class DrumSepRuntimeTest {
     }
     @Test fun multiWindowInference() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val model=context.assets.open("models/drumsep_test.onnx").use { ModelManager(context).installDrum(it) }
+        val model=context.assets.open("models/drumsep_v2.onnx").use { ModelManager(context).installDrum(it) }
         val input=File.createTempFile("drum-input",".wav",context.cacheDir)
         val dir=File(context.cacheDir,"drum-"+java.util.UUID.randomUUID())
         val frames=DrumSepEngine.W+4096
