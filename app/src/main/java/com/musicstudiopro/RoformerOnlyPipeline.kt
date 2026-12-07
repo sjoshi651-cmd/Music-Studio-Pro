@@ -63,8 +63,14 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             JSONObject(context.assets.open("multi-roformer-approved.json").bufferedReader().use { it.readText() })
         }.getOrElse { error("BS-RoFormer SW Android verification is pending. No legacy fallback.") }
         val engine=MultiRoformerEngine()
-        val modelRoot=File(context.filesDir,"ai-models/multi-roformer")
-        val sw=engine.readVerified(File(modelRoot,"sw"),"sw",pins.getString("sw_manifest_sha256"))
+        val sw=engine.bundled(context,pins.getString("sw_manifest_sha256"),cancelled)
+        return separateUsing(uri,dir,targets,sw,cancelled,progress)
+    }
+
+    internal fun separateUsing(uri:Uri,dir:File,targets:Set<String>,sw:MultiRoformerEngine.Model,
+        cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->}):Output {
+        validateOtherTargets(targets)
+        val engine=MultiRoformerEngine()
         val catalog=DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
             .associateBy { it.target }
         val installed=RoformerModelStore(context).installed()
@@ -77,8 +83,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             ModelManager.verifyDigest(model.file,entry.sha)
             model
         }
-        val drum=ModelManager(context).drumInstalled
-        require(drum.isFile) { "Install verified DrumSep ONNX before separation." }
+        val drum=BundledAssetCache.get(context,"models/drumsep_v2.onnx",File(context.filesDir,"ai-models/drumsep_v2.onnx"),cancelled)
         ModelManager.verifyDigest(drum,DrumSepEngine.SHA)
         require(dir.mkdirs())
         try {
