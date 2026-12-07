@@ -1,0 +1,81 @@
+name: Verify remaining primary asset binaries
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checksum:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install download client
+        run: python -m pip install gdown==5.2.0
+      - name: Download and independently hash exact pinned assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import json
+          import subprocess
+          import tempfile
+          import os
+          from pathlib import Path
+
+          assets = [
+              ("htdemucs.onnx",
+               "68d0bf16428ef66e692cdff8a9ccf28f1ef3f69440d57e58605a4cc55fcc5e74",
+               316446953,
+               ["gdown", "1aqS7rO2u1lWBK9Ki6yuFF3ugHo3oJI5N", "-O"]),
+              ("panns-cnn14-3s.onnx",
+               "f8d75f78a2d3884e8e1f8976d9e63d8c80752dc242b377e6fa0282988d94cb0e",
+               327327994,
+               ["gdown", "1CWygCFQUO15F8gyl618EEX6Ref96la0w", "-O"]),
+              ("Cnn14_16k.onnx.data",
+               "d95f724232bb60b78c8e9ef3e031a599e00be33e8347fbbd6472f6e1348e6a8b",
+               None,
+               ["curl", "--fail", "--location", "--retry", "3", "--connect-timeout", "30",
+                "https://huggingface.co/Vaytl/PANNs_CNN14_ONNX/resolve/7516fd3e0bde9323c0e4d6a49f777a76b1403e4c/Cnn14_16k.onnx.data", "-o"]),
+          ]
+          results = []
+          with tempfile.TemporaryDirectory() as tmp:
+              for name, expected, expected_size, command in assets:
+                  path = Path(tmp) / name
+                  row = {"asset": name, "expected_sha256": expected,
+                         "expected_size": expected_size, "status": "ERROR"}
+                  try:
+                      subprocess.run(command + [str(path)], check=True, timeout=420)
+                      row["observed_size"] = path.stat().st_size
+                      with path.open("rb") as stream:
+                          row["observed_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+                      size_ok = row["observed_size"] > 0 and (
+                          expected_size is None or row["observed_size"] == expected_size)
+                      row["status"] = "MATCH" if size_ok and row["observed_sha256"] == expected else "MISMATCH"
+                  except (OSError, subprocess.SubprocessError) as exc:
+                      row["error"] = type(exc).__name__
+                  finally:
+                      path.unlink(missing_ok=True)
+                  results.append(row)
+                  print(json.dumps(row), flush=True)
+          report = {"commit": os.environ.get("GITHUB_SHA"), "assets": results}
+          Path("primary-asset-checksums.json").write_text(json.dumps(report, indent=2) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Independent binary SHA-256 results\n\n")
+              for row in results:
+                  summary.write(f"- {row['asset']}: {row['status']} — {row.get('observed_sha256', 'not obtained')}\n")
+          if any(row["status"] != "MATCH" for row in results):
+              raise SystemExit("One or more independent binary comparisons failed.")
+          PY
+      - name: Preserve checksum evidence (not model binaries)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: primary-asset-checksums
+          path: primary-asset-checksums.json
+          if-no-files-found: error
