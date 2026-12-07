@@ -54,16 +54,25 @@ class SourceSafetyRegressionTest {
     }
 
     @Test fun namedReservedBankDigestExcludesByteIdenticalRenamedCopy() = scratch { dir ->
-        val context=InstrumentationRegistry.getInstrumentation().context
-        val registry=com.musicstudiopro.soundpacks.ReservedSoundFonts(context)
-        val original=File(dir,"SSCANINDIA.sf2").apply { writeBytes(sf2("Unique title "+UUID.randomUUID())) }
-        val renamed=File(dir,"renamed.sf2")
-        original.copyTo(renamed)
-        assertTrue(SoundFontPresets.allowedForStandardReplacement(renamed))
-        registry.rememberNamed(original.name,registry.digest(original))
-        assertFalse(com.musicstudiopro.soundpacks.ReservedSoundFonts(context).allows(renamed))
-        val different=File(dir,"different.sf2").apply { writeBytes(sf2("Other "+UUID.randomUUID())) }
-        assertTrue(registry.allows(different))
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix="audit-reserved-"+UUID.randomUUID()+"-"
+        val context=object : android.content.ContextWrapper(target) {
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+                target.getSharedPreferences(prefix+name,mode)
+        }
+        try {
+            val registry=com.musicstudiopro.soundpacks.ReservedSoundFonts(context)
+            val original=File(dir,"SSCANINDIA.sf2").apply { writeBytes(sf2("Unique title "+UUID.randomUUID())) }
+            val renamed=File(dir,"renamed.sf2")
+            original.copyTo(renamed)
+            assertTrue(SoundFontPresets.allowedForStandardReplacement(renamed))
+            registry.rememberNamed(original.name,registry.digest(original))
+            assertFalse(com.musicstudiopro.soundpacks.ReservedSoundFonts(context).allows(renamed))
+            val different=File(dir,"different.sf2").apply { writeBytes(sf2("Other "+UUID.randomUUID())) }
+            assertTrue(registry.allows(different))
+        } finally {
+            target.deleteSharedPreferences(prefix+"reserved-soundfont-identities")
+        }
     }
 
     @Test fun generatedMidiMustHaveCompleteHeaderTrackAndEndMarker() = scratch { dir ->
