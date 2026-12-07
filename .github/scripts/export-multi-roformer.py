@@ -10,10 +10,10 @@ sys.path.insert(0, '/tmp/mss-training')
 from models.bs_roformer.bs_roformer import BSRoformer
 pathlib.Path('reports/upstream-revision.txt').write_text(subprocess.check_output(['git','-C','/tmp/mss-training','rev-parse','HEAD'],text=True))
 import os
-kind=os.environ["MODEL_KIND"]
+kind="sw"
+assert os.environ.get("MODEL_KIND","sw")=="sw", "Only SW conversion is supported"
 sources={
- "sw":("FractalSurfer/BS-RoFormer-SW-6stem","2b98254b19bdab07ce225d884ec4aa9dd8aafce1","BS-Rofo-SW-Fixed.ckpt","BS-Rofo-SW-Fixed.yaml","24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e",699412152,6),
- "mega":("oulianov/mvsep_mega_53","911881e9f5c306e3f4f021fc6c4f61890ef32955","mvsep_mega_model_bs_roformer_53_stems_v1.ckpt","mvsep_mega_model_bs_roformer_53_stems.yaml","c62820893bbf86d4e734f966bd142d9157cfc8bb8e79e9d8f9ea553f3ff3519f",1368919887,53)
+ "sw":("FractalSurfer/BS-RoFormer-SW-6stem","2b98254b19bdab07ce225d884ec4aa9dd8aafce1","BS-Rofo-SW-Fixed.ckpt","BS-Rofo-SW-Fixed.yaml","24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e",699412152,6)
 }
 repo,rev,checkpoint,config,sha,size,count=sources[kind]
 p=pathlib.Path(hf_hub_download(repo,checkpoint,revision=rev))
@@ -24,10 +24,7 @@ Loader.add_constructor("tag:yaml.org,2002:python/tuple",lambda l,n:tuple(l.const
 cfg=yaml.load(pathlib.Path(hf_hub_download(repo,config,revision=rev)).read_text(),Loader=Loader)
 names=list(cfg["training"]["instruments"])
 assert len(names)==count and len(set(names))==count
-if kind=="sw": assert names==["bass","drums","other","vocals","guitar","piano"]
-else:
-    catalog=json.loads(pathlib.Path("app/src/main/assets/private-model-catalog.json").read_text())
-    assert set(names)=={m["target"] for m in catalog["models"]}
+assert names==["bass","drums","other","vocals","guitar","piano"]
 args=dict(cfg["model"])
 args["flash_attn"]=False
 print("Architecture signature:",inspect.signature(BSRoformer),flush=True)
