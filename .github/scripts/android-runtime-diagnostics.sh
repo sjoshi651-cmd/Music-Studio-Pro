@@ -41,8 +41,8 @@ run_group() {
   if [ "$rc" -ne 0 ] || [ "$result" -ne 0 ]; then status=1; fi
 }
 python .github/scripts/regression-evidence.py > runtime-diagnostics/test-inventory.json || exit 1
-run_group regression-results regression-results '-Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest,com.musicstudiopro.StemSeparatorRuntimeTest,com.musicstudiopro.ModelManagerRuntimeTest,com.musicstudiopro.RoformerParityRuntimeTest#productionParity,com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference'
-for test in com.musicstudiopro.DrumSepRuntimeTest com.musicstudiopro.StemSeparatorRuntimeTest com.musicstudiopro.ModelManagerRuntimeTest; do
+run_group regression-results regression-results '-Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest,com.musicstudiopro.ModelManagerRuntimeTest,com.musicstudiopro.RoformerParityRuntimeTest#productionParity,com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference,com.musicstudiopro.SwParityRuntimeTest#sixOutputParity'
+for test in com.musicstudiopro.DrumSepRuntimeTest com.musicstudiopro.ModelManagerRuntimeTest; do
   run_group "$test" "$test" "-Pandroid.testInstrumentationRunnerArguments.class=$test"
 done
 fixtures=1
@@ -61,5 +61,5 @@ fi
 cat "$summary"
 adb shell dumpsys activity exit-info com.musicstudiopro || true
 adb logcat -b crash -d || true
-grep -Ei 'DemucsMemory|DrumSepMemory|lmkd.*kill|lowmemorykiller|Fatal signal|OutOfMemory' runtime-diagnostics/logcat.txt | tail -100 || true
+grep -Ei 'DrumSepMemory|lmkd.*kill|lowmemorykiller|Fatal signal|OutOfMemory' runtime-diagnostics/logcat.txt | tail -100 || true
 exit "$status"
