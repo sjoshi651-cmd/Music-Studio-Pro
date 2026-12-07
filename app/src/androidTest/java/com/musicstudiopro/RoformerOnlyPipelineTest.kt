@@ -63,6 +63,9 @@ class RoformerOnlyPipelineTest {
             assertTrue(runCatching {
                 MultiRoformerEngine().readVerified(root,"sw","0".repeat(64))
             }.isFailure)
+            val rejected=runCatching { MultiRoformerEngine().readVerified(root,"mega","0".repeat(64)) }.exceptionOrNull()
+            assertTrue(rejected is IllegalArgumentException)
+            assertEquals("Only the six-stem SW checkpoint is supported",rejected?.message)
         } finally { root.deleteRecursively() }
     }
 }
