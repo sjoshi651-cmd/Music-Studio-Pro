@@ -1,4 +1,4 @@
-name: RoFormer-only Android routing smoke test
+name: Audited specialists non-overlap smoke test
 on:
   push:
     branches: [roformer-only-pipeline]
@@ -164,7 +164,7 @@ jobs:
           spec=importlib.util.spec_from_file_location('evidence','.github/scripts/regression-evidence.py')
           m=importlib.util.module_from_spec(spec)
           spec.loader.exec_module(m)
-          result=m.verify(Path('app/build/outputs/androidTest-results'),{'com.musicstudiopro.RoformerOnlyPipelineTest#independentOutputsStayNamespacedAndAligned','com.musicstudiopro.RoformerOnlyPipelineTest#missingOrUnapprovedModelsCannotRun'})
+          result=m.verify(Path('app/build/outputs/androidTest-results'),{'com.musicstudiopro.RoformerOnlyPipelineTest#parentTracksAreReplacedAndOutputsStayAligned','com.musicstudiopro.RoformerOnlyPipelineTest#missingOrUnapprovedModelsCannotRun','com.musicstudiopro.RoformerOnlyPipelineTest#overlappingGroupsAndDrumTargetsAreRejected'})
           print(json.dumps(result,indent=2))
           assert result['status']=='PASS'
           PY
