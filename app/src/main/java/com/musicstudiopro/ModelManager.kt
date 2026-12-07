@@ -9,8 +9,6 @@ import java.security.MessageDigest
 
 class ModelManager(private val context:Context) {
     companion object {
-        const val URL="https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/52c122c298c21fb0c74e7f04fe6e5d9c1f6dceef/htdemucs_6s.onnx"
-        const val SHA="48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a"
         val sources=listOf("drums","bass","other","vocals","guitar","piano")
         fun verifyDigest(file:File, expected:String) {
             val digest=MessageDigest.getInstance("SHA-256")
@@ -82,10 +80,9 @@ class ModelManager(private val context:Context) {
             return target
         } finally {tmp.delete()}
     }
-    val installed:File get()=locate("htdemucs_6s.onnx")
-    @Synchronized fun copyToSelectedStorage(drum:Boolean):File {
-        val source=if(drum) drumInstalled else installed
-        val sha=if(drum) DrumSepEngine.SHA else SHA
+    @Synchronized fun copyDrumToSelectedStorage():File {
+        val source=drumInstalled
+        val sha=DrumSepEngine.SHA
         require(source.isFile) {"Model unavailable"}
         verifyDigest(source,sha)
         val directory=destination()
@@ -99,49 +96,6 @@ class ModelManager(private val context:Context) {
             require(tmp.length()==source.length())
             verifyDigest(tmp,sha)
             check(!target.exists() && tmp.renameTo(target))
-            return target
-        } finally { tmp.delete() }
-    }
-    fun importModel(uri:Uri):File {
-        return context.contentResolver.openInputStream(uri)!!.use { install(it) }
-    }
-    @Synchronized fun install(input:InputStream):File {
-        verifiedOrQuarantine("htdemucs_6s.onnx",SHA)?.let { return it }
-        val directory=destination();check(directory.isDirectory || directory.mkdirs())
-        val target=File(directory,"htdemucs_6s.onnx")
-        require(directory.usableSpace>=300000000L)
-        val tmp=File.createTempFile("six-stem-", ".tmp",directory)
-        try {
-            tmp.outputStream().buffered().use { out ->
-                val buffer=ByteArray(65536)
-                var total=0L
-                while(true) {
-                    val n=input.read(buffer); if(n<0) break
-                    total+=n
-                    require(total<=300_000_000L) { "Unexpected model size" }
-                    out.write(buffer,0,n)
-                }
-            }
-            verifyDigest(tmp,SHA)
-            val env=OrtEnvironment.getEnvironment()
-            OrtSession.SessionOptions().use { options ->
-                options.setIntraOpNumThreads(1)
-                options.setInterOpNumThreads(1)
-                options.setMemoryPatternOptimization(false)
-                options.setCPUArenaAllocator(false)
-                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
-                android.util.Log.i("DemucsMemory","six-stem validation session starting")
-                env.createSession(tmp.absolutePath,options).use { session ->
-                    android.util.Log.i("DemucsMemory","six-stem validation session ready")
-                    require(session.inputNames==setOf("mix") && session.outputNames==setOf("stems"))
-                    val i=session.inputInfo.getValue("mix").info as TensorInfo
-                    val o=session.outputInfo.getValue("stems").info as TensorInfo
-                    require(i.type==OnnxJavaType.FLOAT && o.type==OnnxJavaType.FLOAT)
-                    require(i.shape.contentEquals(longArrayOf(1,2,343980)))
-                    require(o.shape.size==4 && o.shape.indices.all { index -> o.shape[index] == -1L || o.shape[index] == longArrayOf(1,6,2,343980)[index] }) { "Unsupported six-stem output shape: ${o.shape.contentToString()}" }
-                }
-            }
-            check(tmp.renameTo(target))
             return target
         } finally { tmp.delete() }
     }
