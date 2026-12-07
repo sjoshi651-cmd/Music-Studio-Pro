@@ -8,7 +8,7 @@ import java.nio.file.Files
  */
 object TemporaryWorkspaces {
     private const val MAX_AGE_MS = 24L * 60 * 60 * 1000
-    private val workName = Regex("(group-pcm|replacement-work)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private val workName = Regex("(group-pcm|replacement-work|instrument-preview)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     private val partName = Regex("mix-[0-9]+\\.part")
     private val completeName = Regex("[0-9a-f]{64}\\.wav")
     private const val CACHE_LIMIT = 1024L*1024*1024
