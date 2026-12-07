@@ -28,9 +28,10 @@ internal object InstrumentPreviewTarget {
 
     fun existingName(target: String, names: Set<String>): String? {
         val refined = if (target == "cymbals") target else AdvancedStemPipeline.outputName(target)
+        val parent = baseName(target)
         return when {
             refined in names -> refined
-            baseName(target) in names -> baseName(target)
+            parent != null && parent in names -> parent
             else -> null
         }
     }
