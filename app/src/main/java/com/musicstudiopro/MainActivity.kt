@@ -520,16 +520,6 @@ class MainActivity : AppCompatActivity() {
             } finally { advancedBusy=false }
         }
     }
-    private val modelPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null && !operationBusy()) lifecycleScope.launch {
-            advancedBusy=true
-            status.text="Verifying optional AI model..."
-            try {
-                val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importModel(uri) } }
-                status.text=result.fold({ "Six-stem model installed. Processing remains offline." },{ it.message ?: "Model installation failed" })
-            } finally { advancedBusy=false }
-        }
-    }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             if (operationBusy()) return@registerForActivityResult
@@ -646,7 +636,7 @@ class MainActivity : AppCompatActivity() {
                 val installed=ModelManager(this@MainActivity).drumInstalled.isFile
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Three-stage offline models")
-                    .setMessage("BS-RoFormer SW (6): Android parity approval required.\nAudited specialists: 53 retained; Mega disabled.\nDrumSep: "+if(installed) "installed" else "required")
+                    .setMessage("BS-RoFormer SW (6) and DrumSep: bundled in verified release.\nAudited specialists: 53 retained.\nDrumSep cache: "+if(installed) "installed" else "required")
                     .setPositiveButton("Import DrumSep ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
                     .setNegativeButton("Close",null).show()
             }
@@ -727,8 +717,7 @@ class MainActivity : AppCompatActivity() {
         for(model in store.installed().sortedBy{it.target}){
             actions.add(model.target to {store.copyToSelectedStorage(model.sha).file})
         }
-        if(manager.installed.isFile)actions.add("HTDemucs 6-stem" to {manager.copyToSelectedStorage(false)})
-        if(manager.drumInstalled.isFile)actions.add("DrumSep" to {manager.copyToSelectedStorage(true)})
+        if(manager.drumInstalled.isFile)actions.add("DrumSep" to {manager.copyDrumToSelectedStorage()})
         if(actions.isEmpty()){status.text="No installed optional AI models";return}
         val destination=if(store.preferSd()) "SD card" else "internal storage"
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Copy to "+destination)
@@ -749,7 +738,7 @@ class MainActivity : AppCompatActivity() {
         val manager=ModelManager(this)
         val entries=ModelDownloadCatalog.entries
         val labels=entries.map{e->
-            val exists=if(e.id=="six")manager.installed.isFile else manager.drumInstalled.isFile
+            val exists=manager.drumInstalled.isFile
             e.title+" — "+if(exists)"installed (verify)" else "download, up to "+(e.limit/1000000)+" MB"
         }.toTypedArray()
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Optional model downloads")
