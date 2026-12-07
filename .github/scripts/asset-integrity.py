@@ -21,7 +21,7 @@ trusted = {
     "app/src/main/assets/soundfonts/GeneralUser-GS.sf2": "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe",
     "app/src/main/assets/soundfonts/LICENSE-GeneralUser-GS.txt": "7b32efefdf95ce38a043799f0659853ddc00fbaa14d8c50f0aca16b9b8b405be",
     "@fluid-archive": "bd857239cceb9ac22e1b3702910b2639f77159be8262ea922a25fd34e66c8141",
-    "app/src/main/assets/models/htdemucs.onnx": "68d0bf16428ef66e692cdff8a9ccf28f1ef3f69440d57e58605a4cc55fcc5e74",
+    "app/src/main/assets/models/drumsep_v2.onnx": "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a",
     "app/src/main/assets/models/Cnn14_16k.onnx": "ad56b79861aaecc29a27e3e47923954de81418a181135f4d94de8d1a15e0fa9c",
     "app/src/main/assets/models/panns-cnn14-3s.onnx": "f8d75f78a2d3884e8e1f8976d9e63d8c80752dc242b377e6fa0282988d94cb0e",
     "app/src/main/assets/models/yamnet.onnx": "98936f40391a8817375cc430d83060b2f63063410d1d8b6ca39658234a2a2bef",
@@ -33,7 +33,9 @@ assert isinstance(additional, dict)
 for key, value in additional.items():
     if key in trusted and value.lower() != trusted[key]:
         raise SystemExit("Refusing to override committed pin: " + key)
-    trusted[key] = value
+    if "demucs" not in key.lower():
+        trusted[key] = value
+assert not any('demucs' in p.name.lower() for p in paths), 'Obsolete separator asset present'
 observed = {}
 packaged = {}
 for p in paths + [archive]:
