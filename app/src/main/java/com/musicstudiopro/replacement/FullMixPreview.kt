@@ -42,12 +42,12 @@ class FullMixPreview(private val session: ReplacementSession, val durationMs: Lo
         return true
     }
     fun confirm(trackId: String) {
-        check(playable() != null && heard) { "Listen to the current full-track mix first" }
+        check(playable() != null) { "Render the current full-track mix first" }
         val ticket = session.previewTicket(trackId)
-        check(session.previewCompleted(ticket))
+        check(session.previewRendered(ticket))
         session.confirm(trackId)
     }
-    fun readyForExport(): Boolean = playable() != null && heard && session.readyForFinalMix()
+    fun readyForExport(): Boolean = playable() != null && session.readyForFinalMix()
     fun exportSource(): File {
         check(readyForExport()) { "Confirm the current full-track mix first" }
         return checkNotNull(playable()).audio
