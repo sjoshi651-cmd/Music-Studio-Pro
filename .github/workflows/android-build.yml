@@ -1,16 +1,24 @@
 name: Music Studio Pro APK Build
 
 on:
+  push:
+    branches: [final-build-candidate-2026-12-07]
+    paths: ['.github/workflows/android-build.yml']
   workflow_dispatch:
     inputs:
       roformer_reference_run:
         description: Successful production workflow run containing PyTorch fixtures
         required: true
+        default: '47087195291'
         type: string
 
 permissions:
   contents: read
   actions: read
+
+concurrency:
+  group: final-apk-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -204,6 +212,7 @@ jobs:
           TRUSTED_ASSET_SHA256: ${{ vars.MSP_TRUSTED_ASSET_SHA256 }}
         run: |
           python .github/scripts/asset-integrity.py
+          echo 'All pinned primary asset full-byte checksums passed.'
 
       - name: Verify native input dependencies for both ABIs
         run: python .github/scripts/native-preflight.py "$RUNNER_TEMP/fluidsynth-android.zip" app/libs/onnxruntime-android-1.32.0.aar
@@ -319,6 +328,7 @@ jobs:
           test "$(grep -c '^Signer #[0-9]* certificate SHA-1 digest:' "$RUNNER_TEMP/apk-signature.txt")" -eq 1
           sha256sum app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/final-apk-sha256.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/final-apk-source-commit.txt"
+          cat "$RUNNER_TEMP/final-apk-sha256.txt" "$RUNNER_TEMP/final-apk-source-commit.txt"
 
       - name: Remove temporary signing identity
         if: always()
@@ -341,22 +351,7 @@ jobs:
           PY
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
 
-      - name: Upload APK to GitHub
-        id: apk_artifact
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: Music-Studio-Pro-Release-Candidate
-          path: |
-            app/build/outputs/apk/release/app-release.apk
-            ${{ runner.temp }}/final-apk-sha256.txt
-            ${{ runner.temp }}/final-apk-source-commit.txt
-            ${{ runner.temp }}/apk-signature.txt
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Save signed APK to private Drive
-        if: steps.apk_artifact.outcome == 'failure'
+      - name: Save signed release candidate APK to private Drive
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -379,7 +374,7 @@ jobs:
               if status: print('APK upload:',int(status.progress()*100),'%',flush=True)
           assert int(result['size'])==apk.stat().st_size and result['sha256Checksum']==digest
           print('Private APK verified:',name,digest)
-          print('Private Drive link: https://drive.google.com/file/d/'+result['id']+'/view')
+          print('Release candidate saved to private Drive; source:',os.environ['GITHUB_SHA'])
           PY
 
       - name: Reclaim build intermediates before emulator
@@ -409,16 +404,14 @@ jobs:
           echo "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a  $dest" | sha256sum -c -
 
       - name: Download RoFormer reference artifacts
-        if: inputs.roformer_reference_run != ''
         uses: actions/download-artifact@v4
         with:
-          name: bs-roformer-production-pilot
+          name: bs-roformer-production-wind
           path: app/src/main/assets/roformer-test
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.roformer_reference_run }}
+          run-id: ${{ inputs.roformer_reference_run || '47087195291' }}
 
       - name: Verify reference fixtures
-        if: inputs.roformer_reference_run != ''
         run: |
           for f in wind-production.onnx model-manifest.json input.f32 spectral.f32 mask.f32 waveform.f32; do
             test -s "app/src/main/assets/roformer-test/$f"
@@ -441,21 +434,8 @@ jobs:
           disable-animations: true
           script: bash .github/scripts/android-runtime-diagnostics.sh
 
-      - name: Upload runtime test reports to GitHub
-        id: reports_artifact
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: FluidSynth-runtime-test-reports
-          path: |
-            app/build/reports/androidTests/
-            app/build/outputs/androidTest-results/
-            runtime-diagnostics/
-          if-no-files-found: warn
-
       - name: Save runtime test reports to private Drive
-        if: always() && steps.reports_artifact.outcome == 'failure'
+        if: always()
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -484,6 +464,6 @@ jobs:
               status,result=req.next_chunk(num_retries=5)
           assert int(result['size'])==archive.stat().st_size and result['sha256Checksum']==digest
           print('Private runtime reports verified:',name,digest)
-          print('Private reports link: https://drive.google.com/file/d/'+result['id']+'/view')
+          print('Runtime reports saved privately; source:',os.environ['GITHUB_SHA'])
           archive.unlink()
           PY
