@@ -10,14 +10,13 @@ import android.os.Environment
 object ModelDownloadCatalog {
     data class Entry(val id:String,val title:String,val url:String,val sha:String,val limit:Long)
     val entries=listOf(
-        Entry("six","HTDemucs6",ModelManager.URL,ModelManager.SHA,300_000_000L),
         Entry("drum","DrumSep",DrumSepEngine.URL,DrumSepEngine.SHA,168050967L)
     )
     class Paused:java.io.IOException("Download paused; partial file retained")
     @Synchronized fun install(context:Context,entry:Entry,cancelled:()->Boolean,progress:(Long,Long)->Unit){
         require(entry in entries)
         val manager=ModelManager(context)
-        val existing=if(entry.id=="six")manager.installed else manager.drumInstalled
+        val existing=manager.drumInstalled
         if(existing.isFile && runCatching { ModelManager.verifyDigest(existing,entry.sha) }.isSuccess)return
         val base=if(RoformerModelStore(context).preferSd())
             context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
@@ -80,7 +79,7 @@ object ModelDownloadCatalog {
                 checkPause()
                 try{ModelManager.verifyDigest(part,entry.sha)}catch(e:IllegalArgumentException){part.delete();throw e}
                 checkPause()
-                part.inputStream().use{if(entry.id=="six")manager.install(it) else manager.installDrum(it)}
+                part.inputStream().use{manager.installDrum(it)}
                 part.delete()
                 return
             }
