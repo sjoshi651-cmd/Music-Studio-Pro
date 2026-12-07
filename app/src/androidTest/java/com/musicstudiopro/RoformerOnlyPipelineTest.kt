@@ -12,7 +12,7 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RoformerOnlyPipelineTest {
-    @Test fun independentOutputsStayNamespacedAndAligned() {
+    @Test fun parentTracksAreReplacedAndOutputsStayAligned() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(context.cacheDir,"roformer-route-test-"+UUID.randomUUID())
         check(root.mkdirs())
@@ -23,18 +23,36 @@ class RoformerOnlyPipelineTest {
                 val dir=File(root,folder).apply { mkdir() }
                 return names.associateWith { name -> wav.copyTo(File(dir,name+".wav")) }
             }
-            val result=RoformerOnlyPipeline.Output(1,
-                files("base",MultiRoformerEngine.swNames),
-                files("other",AdvancedStemPipeline.allTargets),
-                files("drum",DrumSepEngine.names))
+            val base=files("base",MultiRoformerEngine.swNames)
+            val other=files("other",listOf("violin","flute"))
+            val drums=files("drum",DrumSepEngine.names)
+            val residuals=files("residual",listOf("other_residual","drums_residual"))
+            val active=base.filterKeys { it!="other" && it!="drums" }+other+drums+residuals
+            val result=RoformerOnlyPipeline.Output(1,base,other,drums,active)
             assertTrue(result.valid())
-            assertEquals(63,result.audition.size)
-            assertEquals(6,result.base.size)
-            assertNotEquals(result.audition["drums"],result.audition["other__drums"])
-            assertNotEquals(result.audition["other__kick"],result.audition["drum__kick"])
-            result.drums.getValue("kick").delete()
+            assertEquals(12,active.size)
+            assertFalse("other" in active)
+            assertFalse("drums" in active)
+            assertFalse(result.copy(active=active+("drums" to base.getValue("drums"))).valid())
+            assertFalse(result.copy(active=active+("other" to base.getValue("other"))).valid())
+            drums.getValue("kick").delete()
             assertFalse(result.valid())
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun overlappingGroupsAndDrumTargetsAreRejected() {
+        val invalid=listOf(listOf("strings","violin"),listOf("wind","woodwind"),
+            listOf("wind","trumpet"),listOf("strings","bowed_strings"),
+            listOf("percussion","tambourine"),listOf("kick"),listOf("guitar"),
+            listOf("flute","flute"))
+        for(targets in invalid) assertTrue(targets.toString(),
+            runCatching { RoformerOnlyPipeline.validateOtherTargets(targets) }.isFailure)
+        RoformerOnlyPipeline.validateOtherTargets(listOf("violin","flute","tambourine"))
+        assertEquals(setOf("violin","flute"),
+            RoformerOnlyPipeline.selectTargets(emptySet(),setOf("violin","strings","flute","wind","kick")))
+        assertEquals(setOf("strings","flute"),
+            RoformerOnlyPipeline.selectTargets(setOf("strings"),setOf("violin","flute")))
+        assertEquals(53,AdvancedStemPipeline.allTargets.size)
     }
 
     @Test fun missingOrUnapprovedModelsCannotRun() {
