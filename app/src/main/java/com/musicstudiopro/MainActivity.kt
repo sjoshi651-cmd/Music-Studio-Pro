@@ -541,8 +541,7 @@ class MainActivity : AppCompatActivity() {
             importGeneration++
             estimatedBpm = null
             estimatedKey = null
-            baseCache = null
-            refinedCache = null
+            roformerCache = null
             runCatching { contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             selected = uri
             selectedStems.clear()
@@ -631,7 +630,7 @@ class MainActivity : AppCompatActivity() {
         instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(instruments)
         separate = Button(this).apply {
-            text = "4. Separate stems offline"
+            text = "4. Separate stems offline — BS-RoFormer"
             isEnabled = false
             setOnClickListener { separateAudio() }
         }
@@ -643,37 +642,14 @@ class MainActivity : AppCompatActivity() {
         root.addView(Button(this).apply {
             text="AI Model Manager"
             setOnClickListener {
-                if(operationBusy()){status.text="Wait for current processing.";return@setOnClickListener}
-                val manager=ModelManager(this@MainActivity)
+                if(operationBusy()) return@setOnClickListener
+                val installed=ModelManager(this@MainActivity).drumInstalled.isFile
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Offline AI models")
-                    .setMessage("Four-stem: bundled\nSix-stem: "+(if(manager.installed.isFile) "installed" else "optional, 258 MB")+"\nAdds guitar and piano. Download only; no song upload.")
-                    .setPositiveButton("Download model") { _,_ ->
-                        startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(ModelManager.URL)))
-                    }
-                    .setNeutralButton("Import downloaded ONNX") { _,_ -> modelPicker.launch(arrayOf("*/*")) }
+                    .setTitle("Three-stage offline models")
+                    .setMessage("BS-RoFormer SW (6) and Mega (53): Android parity approval required.\nDrumSep: "+if(installed) "installed" else "required")
+                    .setPositiveButton("Import DrumSep ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
                     .setNegativeButton("Close",null).show()
             }
-        })
-        root.addView(Button(this).apply {
-            text="Optional DrumSep model"
-            setOnClickListener {
-                val manager=ModelManager(this@MainActivity)
-                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle("DrumSep experimental")
-                    .setMessage(if(manager.drumInstalled.isFile) "Installed; offline drum refinement." else "168 MB; download and import to enable experimental drum refinement.")
-                    .setPositiveButton("Download") { _,_ -> startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(DrumSepEngine.URL))) }
-                    .setNeutralButton("Import ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
-                    .setNegativeButton("Close",null).show()
-            }
-        })
-        root.addView(Button(this).apply{
-            text="Download AI models"
-            setOnClickListener{showDownloadCatalog()}
-        })
-        root.addView(Button(this).apply{
-            text="Advanced Model Manager"
-            setOnClickListener{showAdvancedModels()}
         })
         stems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(stems)
@@ -869,16 +845,10 @@ class MainActivity : AppCompatActivity() {
                 show()
             }
     }
-    // Session-only cache: importing any audio invalidates it, even if the URI is unchanged.
+    // Session-only cache: importing audio invalidates the entire three-stage result.
     private var importGeneration = 0L
-    private data class BaseCache(val generation: Long, val six: Boolean, val output: StemSeparator.Output)
-    private data class RefinedCache(val generation: Long, val six: Boolean, val drum: Boolean,
-        val models: Set<String>, val output: StemSeparator.Output)
-    private var baseCache: BaseCache? = null
-    private var refinedCache: RefinedCache? = null
-    private fun validCached(output: StemSeparator.Output): Boolean =
-        output.frames > 0 && output.files.isNotEmpty() &&
-            output.files.values.all { com.musicstudiopro.replacement.AlignedWav.valid(it,44100,output.frames) }
+    private data class PipelineCache(val generation:Long,val output:RoformerOnlyPipeline.Output)
+    private var roformerCache:PipelineCache?=null
     private var replacementPanel: com.musicstudiopro.replacement.ReplacementPanel? = null
     private var replacementContainer: LinearLayout? = null
     private var replacementSourceUri: String? = null
@@ -1226,90 +1196,51 @@ class MainActivity : AppCompatActivity() {
     private fun separateAudio() {
         val uri=selected ?: return
         if(operationBusy()) return
-        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
-        separationCancelled = cancel
-        val instrumentSelection = selectedInstruments.toSet()
-        val generation = importGeneration
-        val previousBase = baseCache
-        val previousRefined = refinedCache
-        val configured = chosenRoformer.toSet()
-        val configuredDrums = useDrum
-        var completedBase: BaseCache? = null
-        var completedRefined: RefinedCache? = null
+        val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
+        separationCancelled=cancel
+        val generation=importGeneration
+        val cached=roformerCache
+        val root=File(filesDir,"stems/roformer-"+java.util.UUID.randomUUID())
+        var unpublished=false
         separating=true
         separate.isEnabled=false
-        status.text="Separating audio offline..."
+        status.text="Preparing BS-RoFormer SW offline..."
         lifecycleScope.launch {
-            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-            val result=withContext(Dispatchers.IO) {
-                runCatching {
-                    val manager=ModelManager(this@MainActivity)
-                    val model=manager.installed.takeIf { it.isFile }
-                    if(model!=null) ModelManager.verifyDigest(model,ModelManager.SHA)
-                    val six = model != null
-                    val installed = RoformerModelStore(this@MainActivity).installed()
-                    val eligible = AdvancedStemPipeline.allTargets
-                    val targets = instrumentSelection.mapNotNull { targetFor(it, eligible) }.toSet()
-                    val automatic = installed.filter { it.target in targets }.distinctBy { it.target }
-                    // Explicitly enabled models remain enabled; selected instruments add compatible installed targets.
-                    val models = installed.filter { it.sha in configured }.toMutableList()
-                    require(models.size == configured.size) { "Selected model missing" }
-                    for (candidate in automatic) {
-                        if (models.any { it.target == candidate.target }) continue
-                        if (runCatching { AdvancedStemPipeline.validateTargets(models.map { it.target } + candidate.target,configuredDrums) }.isSuccess)
-                            models.add(candidate)
+            try {
+                val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                val result=withContext(Dispatchers.IO) {
+                    runCatching {
+                        cached?.takeIf { it.generation==generation && it.output.valid() }?.output
+                            ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,
+                                cancelled={cancel.get() || job?.isActive==false},
+                                progress={stage,done,total->runOnUiThread {
+                                    if(importGeneration==generation && !cancel.get())
+                                        status.text=stage+": "+(done*100/total)+"%"
+                                }}).also { unpublished=true }
                     }
-                    val drumTargets = setOf("kick","snare","cymbals","toms")
-                    val drumsRequested = configuredDrums || (manager.drumInstalled.isFile &&
-                        models.none { AdvancedStemPipeline.parentFor(it.target)=="drums" } &&
-                        instrumentSelection.any { targetFor(it, drumTargets) != null })
-                    AdvancedStemPipeline.validateTargets(models.map { it.target },drumsRequested)
-                    val requested = models.map { it.sha }.toSet()
-                    val base = previousBase?.takeIf { it.generation == generation && it.six == six && validCached(it.output) }?.output
-                        ?: StemSeparator(this@MainActivity).separate(uri, File(filesDir,"stems/"+java.util.UUID.randomUUID()),
-                            cancelled={job?.isActive==false || cancel.get()},progress={done,total ->
-                                runOnUiThread { if(importGeneration==generation) status.text="Separating: "+(done*100/total)+"%" }
-                            },optionalModel=model,sourceNames=if(six) ModelManager.sources else StemSeparator.names)
-                    completedBase = BaseCache(generation,six,base)
-                    val output = if(drumsRequested || requested.isNotEmpty()){
-                        require(six){"Six-stem model required for advanced separation"}
-                        val cached = previousRefined?.takeIf { it.generation == generation && it.six == six &&
-                            it.drum == drumsRequested && it.models == requested && validCached(it.output) }
-                        cached?.output ?: run {
-                            val refined=AdvancedStemPipeline().refine(base.files,File(filesDir,"stems/refined-"+java.util.UUID.randomUUID()),
-                                if(drumsRequested) manager.drumInstalled else null,models,cancelled={job?.isActive==false || cancel.get()},
-                                progress={name,done,total->runOnUiThread{if(importGeneration==generation) status.text="Refining $name: $done/$total"}})
-                            StemSeparator.Output(base.frames,refined.active)
-                        }
-                    } else base
-                    if (cancel.get()) throw java.util.concurrent.CancellationException("Separation cancelled")
-                    completedRefined = RefinedCache(generation,six,drumsRequested,requested,output)
-                    output
                 }
-            }
-            if(importGeneration==generation) {
-                completedBase?.let { baseCache = it }
-                completedRefined?.let { refinedCache = it }
-                if (cancel.get()) status.text = "Separation cancelled. Previous completed stems are retained."
-                else result.onSuccess { output ->
+                if(importGeneration!=generation || cancel.get()) {
+                    status.text="Separation cancelled. Previous stems retained."
+                    return@launch
+                }
+                result.onSuccess { output ->
+                    roformerCache=PipelineCache(generation,output)
+                    unpublished=false
                     invalidateGroup()
                     clearReplacement()
-                    if (playingStem) releasePlayback()
+                    releasePlayback()
                     stems.removeAllViews()
                     selectedStems.clear()
-                    val mapped = instrumentSelection.mapNotNull { label ->
-                        targetFor(label, output.files.keys) ?: targetFor(label, AdvancedStemPipeline.allTargets)?.let { AdvancedStemPipeline.outputName(it) }?.takeIf { it in output.files }
-                    }.toSet()
-                    val missing = instrumentSelection.filter { targetFor(it, output.files.keys) == null }
-                    selectedStems.addAll(mapped)
-                    status.text = output.files.size.toString() + " stems ready. " + mapped.size + " selected from identification." +
-                        (if (missing.isEmpty()) "" else "\nNo individual stem available: " + missing.joinToString())
-                    addGroupPreview(output.files)
-                    addMidiConversion(output.files)
-                    for((name,file) in output.files) {
+                    val base=output.base
+                    selectedStems.addAll(selectedInstruments.mapNotNull { targetFor(it,base.keys) })
+                    status.text="6 base stems, 53 Other estimates and 4 drum stems ready."
+                    stems.addView(TextView(this@MainActivity).apply { text="Six base stems — mix and MIDI selection" })
+                    addGroupPreview(base)
+                    addMidiConversion(base)
+                    for((name,file) in base) {
                         stems.addView(CheckBox(this@MainActivity).apply {
                             text=name
-                            isChecked = name in selectedStems
+                            isChecked=name in selectedStems
                             setOnCheckedChangeListener { _,checked ->
                                 invalidateGroup()
                                 if(checked) selectedStems.add(name) else selectedStems.remove(name)
@@ -1317,11 +1248,22 @@ class MainActivity : AppCompatActivity() {
                         })
                         addStemPreview(file)
                     }
-                }.onFailure { status.text=it.message ?: "Separation failed" }
+                    // Mega targets overlap by design; do not sum all 53 into the mix.
+                    for((title,files) in listOf("Mega 53 — Other only (individual preview)" to output.other,
+                        "DrumSep — Drums only (individual preview)" to output.drums)) {
+                        stems.addView(TextView(this@MainActivity).apply { text=title })
+                        for((name,file) in files) {
+                            stems.addView(TextView(this@MainActivity).apply { text=name })
+                            addStemPreview(file)
+                        }
+                    }
+                }.onFailure { status.text=it.message ?: "RoFormer separation failed" }
+            } finally {
+                if(unpublished) root.deleteRecursively()
+                separationCancelled=null
+                separating=false
+                separate.isEnabled=selected!=null
             }
-            separationCancelled = null
-            separating=false
-            separate.isEnabled=selected!=null
         }
     }
     private fun identifyInstruments() {
@@ -1372,7 +1314,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    private data class AuditionResult(val file: File, val scratch: File?, val base: BaseCache?)
+    private data class AuditionResult(val file:File,val output:RoformerOnlyPipeline.Output)
 
     private fun playIdentifiedInstrument(label: String, button: Button) {
         if (auditionLoading === button) {
@@ -1399,17 +1341,16 @@ class MainActivity : AppCompatActivity() {
         releasePlayback()
         val generation = importGeneration
         val epoch = detectionEpoch
-        val previousBase = baseCache
-        val previousRefined = refinedCache
+        val cached=roformerCache
+        val root=File(filesDir,"stems/roformer-"+java.util.UUID.randomUUID())
         val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
         auditionCancel = cancel
         auditionLoading = button
         button.text = "Cancel"
-        status.text = "Preparing $label offline..."
+        status.text = "Preparing $label offline (three-stage separation)..."
         auditionJob = lifecycleScope.launch {
             val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-            var ownedScratch: File? = null
-            var newBase: BaseCache? = null
+            var unpublished=false
             try {
                 val result = withContext(Dispatchers.IO) {
                     val cancelled = { cancel.get() || job?.isActive == false }
@@ -1424,59 +1365,28 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     checkCancelled()
-                    val cached = previousRefined?.takeIf { it.generation == generation && validCached(it.output) }?.output
-                    val cachedName = cached?.let { InstrumentPreviewTarget.existingName(target, it.files.keys) }
-                    if (cached != null && cachedName != null)
-                        return@withContext AuditionResult(cached.files.getValue(cachedName), null, null)
-                    val manager = ModelManager(this@MainActivity)
-                    val baseName = InstrumentPreviewTarget.baseName(target)
-                    val specialist = if (target == "cymbals" || baseName != null) null else
-                        RoformerModelStore(this@MainActivity).installed().firstOrNull { it.target == target && !it.diagnostic }
-                    val drumModel = if (target in DrumSepEngine.names && specialist == null && baseName == null)
-                        manager.drumInstalled.takeIf { it.isFile } else null
-                    require(baseName != null || specialist != null || drumModel != null) {
-                        "Install the $target separation model in AI Model Manager to preview $label."
-                    }
-                    val sixModel = manager.installed.takeIf { it.isFile }
-                    if (sixModel != null) ModelManager.verifyDigest(sixModel, ModelManager.SHA)
-                    val six = sixModel != null
-                    require(specialist == null || six) { "Install HTDemucs 6-stem in AI Model Manager first." }
-                    require(baseName == null || baseName in (if (six) ModelManager.sources else StemSeparator.names)) {
-                        "Install HTDemucs 6-stem in AI Model Manager to preview $label."
-                    }
-                    val base = previousBase?.takeIf { it.generation == generation && it.six == six && validCached(it.output) }?.output
-                        ?: StemSeparator(this@MainActivity).separate(uri, File(filesDir, "stems/"+java.util.UUID.randomUUID()),
-                            cancelled=cancelled, progress={ a,b -> progress("separation",a,b) },
-                            optionalModel=sixModel, sourceNames=if(six) ModelManager.sources else StemSeparator.names)
-                            .also { newBase = BaseCache(generation,six,it) }
+                    val output=cached?.takeIf { it.generation==generation && it.output.valid() }?.output
+                        ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,cancelled,::progress)
+                            .also { unpublished=true }
                     checkCancelled()
-                    val file = if (baseName != null) base.files.getValue(baseName) else {
-                        val dir = File(cacheDir, "instrument-preview-"+java.util.UUID.randomUUID())
-                        check(dir.mkdirs())
-                        ownedScratch = dir
-                        if (specialist != null) {
-                            val parent = AdvancedStemPipeline.parentFor(target)
-                            File(dir, "isolated.wav").also { out ->
-                                RoformerEngine().separate(specialist,base.files.getValue(parent),out,cancelled=cancelled,
-                                    progress={ a,b -> progress("refinement",a,b) })
-                            }
-                        } else {
-                            DrumSepEngine().separate(requireNotNull(drumModel),base.files.getValue("drums"),File(dir,"drums"),
-                                cancelled=cancelled,progress={ a,b -> progress("drum separation",a,b) }).getValue(target)
-                        }
+                    val baseName=InstrumentPreviewTarget.baseName(target)
+                    val file=when {
+                        target in output.drums -> output.drums.getValue(target)
+                        baseName!=null && baseName in output.base -> output.base.getValue(baseName)
+                        target in output.other -> output.other.getValue(target)
+                        else -> error("No individual estimate for $label")
                     }
-                    checkCancelled()
-                    require(com.musicstudiopro.replacement.AlignedWav.valid(file,44100,base.frames)) { "Invalid instrument preview" }
-                    AuditionResult(file,ownedScratch,newBase)
+                    require(com.musicstudiopro.replacement.AlignedWav.valid(file,44100,output.frames))
+                    AuditionResult(file,output)
                 }
                 if (cancel.get() || importGeneration != generation || detectionEpoch != epoch || auditionLoading !== button)
                     return@launch
-                result.base?.let { baseCache = it; newBase = null }
+                roformerCache=PipelineCache(generation,result.output)
+                unpublished=false
                 auditionLoading = null
                 auditionCancel = null
                 auditionButton = button
-                auditionScratch = result.scratch
-                ownedScratch = null
+                auditionScratch = null
                 playingStem = true
                 activeStem = result.file
                 button.text = "Loading..."
@@ -1506,9 +1416,7 @@ class MainActivity : AppCompatActivity() {
                     status.text = if (cancel.get() || e is java.util.concurrent.CancellationException) "Instrument preview cancelled."
                         else e.message ?: "Instrument preview failed."
             } finally {
-                ownedScratch?.deleteRecursively()
-                // Only unpublished, newly generated base outputs belong to this job.
-                newBase?.output?.files?.values?.firstOrNull()?.parentFile?.deleteRecursively()
+                if(unpublished) root.deleteRecursively()
                 if (auditionLoading === button) {
                     auditionLoading = null
                     button.text = "Play"
