@@ -50,7 +50,7 @@ for file in wind-production.onnx model-manifest.json input.f32 spectral.f32 mask
   if [ ! -s "app/src/main/assets/roformer-test/$file" ]; then fixtures=0; fi
 done
 if [ "$fixtures" -eq 1 ]; then
-  for test in 'com.musicstudiopro.RoformerParityRuntimeTest#productionParity' 'com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference'; do
+  for test in 'com.musicstudiopro.SwParityRuntimeTest#sixOutputParity' 'com.musicstudiopro.RoformerParityRuntimeTest#productionParity' 'com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference'; do
     run_group "${test%%#*}" "$test" "-Pandroid.testInstrumentationRunnerArguments.class=$test"
   done
 else
