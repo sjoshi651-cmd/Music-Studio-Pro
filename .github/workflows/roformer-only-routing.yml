@@ -1,4 +1,4 @@
-name: Audited specialists non-overlap smoke test
+name: SW-only and audited specialists non-overlap smoke test
 on:
   push:
     branches: [roformer-only-pipeline]
