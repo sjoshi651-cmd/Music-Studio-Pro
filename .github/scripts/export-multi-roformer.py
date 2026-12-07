@@ -71,6 +71,14 @@ h.remove()
 for hook in hooks: hook.remove()
 assert y.shape==(1,count,2,samples) and torch.isfinite(y).all()
 spectral=captured["spectral"]
+# Retain the exact independent PyTorch reference for Android, outside release assets.
+fixtures=pathlib.Path("sw-reference")
+fixtures.mkdir(exist_ok=True)
+np.asarray(x.numpy(),dtype="<f4").tofile(fixtures/"input.f32")
+np.asarray(spectral.numpy(),dtype="<f4").tofile(fixtures/"spectral.f32")
+for i,name in enumerate(names):
+    np.asarray(reference_masks[i].numpy(),dtype="<f4").tofile(fixtures/(name+"-mask.f32"))
+    np.asarray(y[:,i].numpy(),dtype="<f4").tofile(fixtures/(name+"-waveform.f32"))
 class Core(torch.nn.Module):
     def __init__(self,model):
         super().__init__()
