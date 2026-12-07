@@ -56,9 +56,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun releasePlayback() {
+        cancelInstrumentPreparation()
+        auditionButton?.apply { text = "Play"; isEnabled = true }
+        auditionButton = null
         val previous = player
         player = null
         runCatching { previous?.release() }
+        auditionScratch?.deleteRecursively()
+        auditionScratch = null
         stemControls?.let {
             it.toggle.text = "Play"
             it.toggle.isEnabled = true
@@ -338,6 +343,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stems: LinearLayout
     private var separating = false
     private var identificationJob: kotlinx.coroutines.Job? = null
+    private var auditionJob: kotlinx.coroutines.Job? = null
+    private var auditionCancel: java.util.concurrent.atomic.AtomicBoolean? = null
+    private var auditionLoading: Button? = null
+    private var auditionButton: Button? = null
+    private var auditionScratch: File? = null
+    private fun cancelInstrumentPreparation() {
+        auditionCancel?.set(true)
+        auditionLoading?.apply { text = "Play"; isEnabled = true }
+        auditionLoading = null
+    }
     private var detectionEpoch = 0L
     private var separationCancelled: java.util.concurrent.atomic.AtomicBoolean? = null
     private val selectedStems = linkedSetOf<String>()
@@ -347,7 +362,7 @@ class MainActivity : AppCompatActivity() {
     private var inspectionJob: kotlinx.coroutines.Job? = null
     private fun inferenceBusy() = identificationJob?.isCompleted == false || inspectionJob?.isCompleted == false
     private var startupCleanupRunning = false
-    private fun operationBusy() = startupCleanupRunning || separating || advancedBusy || pendingExport != null || inferenceBusy() || groupJob?.isCompleted == false
+    private fun operationBusy() = startupCleanupRunning || separating || advancedBusy || pendingExport != null || inferenceBusy() || groupJob?.isCompleted == false || auditionJob?.isCompleted == false
     private var driveToken:String?=null
     private val driveAuthorization=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
         advancedBusy=false
@@ -1296,6 +1311,7 @@ class MainActivity : AppCompatActivity() {
         if (operationBusy()) return
         val generation = importGeneration
         val epoch = ++detectionEpoch
+        if (auditionButton != null) releasePlayback()
         identify.isEnabled=false
         status.text="Analyzing instruments offline..."
         identificationJob = lifecycleScope.launch {
@@ -1306,10 +1322,21 @@ class MainActivity : AppCompatActivity() {
                     instruments.removeAllViews()
                     status.text=if(hits.isEmpty()) "No confident instrument candidates." else "Select instrument candidates for separation and replacement. Scores are model estimates."
                     for ((label, evidence) in hits.groupBy { it.label }) {
-                        instruments.addView(CheckBox(this@MainActivity).apply {
+                        val check = CheckBox(this@MainActivity).apply {
                             text=label+" — "+evidence.joinToString(" / ") { it.model.substringBefore(".onnx")+": "+(it.score*100).toInt()+"%" }
                             isChecked=label in selectedInstruments
                             setOnCheckedChangeListener { _, checked -> if(checked) selectedInstruments.add(label) else selectedInstruments.remove(label) }
+                        }
+                        val listen = Button(this@MainActivity).apply {
+                            text = "Play"
+                            contentDescription = "Play isolated $label"
+                            setOnClickListener { playIdentifiedInstrument(label, this) }
+                        }
+                        instruments.addView(LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = android.view.Gravity.CENTER_VERTICAL
+                            addView(check, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                            addView(listen, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                         })
                     }
                 }.onFailure { status.text=it.message ?: "Instrument analysis failed" }
@@ -1327,11 +1354,158 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+    private data class AuditionResult(val file: File, val scratch: File?, val base: BaseCache?)
+
+    private fun playIdentifiedInstrument(label: String, button: Button) {
+        if (auditionLoading === button) {
+            cancelInstrumentPreparation()
+            status.text = "Cancelling instrument preview..."
+            return
+        }
+        if (auditionButton === button) {
+            releasePlayback()
+            status.text = "Instrument preview stopped."
+            return
+        }
+        val uri = selected ?: return
+        if (operationBusy()) {
+            status.text = "Finish or cancel the current operation first."
+            return
+        }
+        val target = InstrumentPreviewTarget.resolve(label)
+        if (target == null) {
+            status.text = "No individual separation model is available for $label."
+            return
+        }
+        invalidateGroup()
+        releasePlayback()
+        val generation = importGeneration
+        val epoch = detectionEpoch
+        val previousBase = baseCache
+        val previousRefined = refinedCache
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        auditionCancel = cancel
+        auditionLoading = button
+        button.text = "Cancel"
+        status.text = "Preparing $label offline..."
+        auditionJob = lifecycleScope.launch {
+            val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            var ownedScratch: File? = null
+            var newBase: BaseCache? = null
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val cancelled = { cancel.get() || job?.isActive == false }
+                    fun checkCancelled() {
+                        if (cancelled()) throw java.util.concurrent.CancellationException("Preview cancelled")
+                    }
+                    fun progress(stage: String, done: Long, total: Long) {
+                        runOnUiThread {
+                            if (!cancel.get() && importGeneration == generation && detectionEpoch == epoch &&
+                                auditionLoading === button)
+                                status.text = "Preparing $label — $stage: $done/$total"
+                        }
+                    }
+                    checkCancelled()
+                    val cached = previousRefined?.takeIf { it.generation == generation && validCached(it.output) }?.output
+                    val cachedName = cached?.let { InstrumentPreviewTarget.existingName(target, it.files.keys) }
+                    if (cached != null && cachedName != null)
+                        return@withContext AuditionResult(cached.files.getValue(cachedName), null, null)
+                    val manager = ModelManager(this@MainActivity)
+                    val baseName = InstrumentPreviewTarget.baseName(target)
+                    val specialist = if (target == "cymbals" || baseName != null) null else
+                        RoformerModelStore(this@MainActivity).installed().firstOrNull { it.target == target && !it.diagnostic }
+                    val drumModel = if (target in DrumSepEngine.names && specialist == null && baseName == null)
+                        manager.drumInstalled.takeIf { it.isFile } else null
+                    require(baseName != null || specialist != null || drumModel != null) {
+                        "Install the $target separation model in AI Model Manager to preview $label."
+                    }
+                    val sixModel = manager.installed.takeIf { it.isFile }
+                    if (sixModel != null) ModelManager.verifyDigest(sixModel, ModelManager.SHA)
+                    val six = sixModel != null
+                    require(specialist == null || six) { "Install HTDemucs 6-stem in AI Model Manager first." }
+                    require(baseName == null || baseName in (if (six) ModelManager.sources else StemSeparator.names)) {
+                        "Install HTDemucs 6-stem in AI Model Manager to preview $label."
+                    }
+                    val base = previousBase?.takeIf { it.generation == generation && it.six == six && validCached(it.output) }?.output
+                        ?: StemSeparator(this@MainActivity).separate(uri, File(filesDir, "stems/"+java.util.UUID.randomUUID()),
+                            cancelled=cancelled, progress={ a,b -> progress("separation",a,b) },
+                            optionalModel=sixModel, sourceNames=if(six) ModelManager.sources else StemSeparator.names)
+                            .also { newBase = BaseCache(generation,six,it) }
+                    checkCancelled()
+                    val file = if (baseName != null) base.files.getValue(baseName) else {
+                        val dir = File(cacheDir, "instrument-preview-"+java.util.UUID.randomUUID())
+                        check(dir.mkdirs())
+                        ownedScratch = dir
+                        if (specialist != null) {
+                            val parent = AdvancedStemPipeline.parentFor(target)
+                            File(dir, "isolated.wav").also { out ->
+                                RoformerEngine().separate(specialist,base.files.getValue(parent),out,cancelled=cancelled,
+                                    progress={ a,b -> progress("refinement",a,b) })
+                            }
+                        } else {
+                            DrumSepEngine().separate(requireNotNull(drumModel),base.files.getValue("drums"),File(dir,"drums"),
+                                cancelled=cancelled,progress={ a,b -> progress("drum separation",a,b) }).getValue(target)
+                        }
+                    }
+                    checkCancelled()
+                    require(com.musicstudiopro.replacement.AlignedWav.valid(file,44100,base.frames)) { "Invalid instrument preview" }
+                    AuditionResult(file,ownedScratch,newBase)
+                }
+                if (cancel.get() || importGeneration != generation || detectionEpoch != epoch || auditionLoading !== button)
+                    return@launch
+                result.base?.let { baseCache = it; newBase = null }
+                auditionLoading = null
+                auditionCancel = null
+                auditionButton = button
+                auditionScratch = result.scratch
+                ownedScratch = null
+                playingStem = true
+                activeStem = result.file
+                button.text = "Loading..."
+                val next = MediaPlayer()
+                player = next
+                next.setDataSource(result.file.absolutePath)
+                next.setOnPreparedListener {
+                    if (player === it && auditionButton === button) {
+                        playbackReady = true
+                        if (autoStart) {
+                            runCatching { it.start() }.onSuccess {
+                                button.text = "Stop"
+                                status.text = "Playing isolated $label"
+                            }.onFailure { releasePlayback(); status.text = "Instrument playback failed" }
+                        } else releasePlayback()
+                    }
+                }
+                next.setOnCompletionListener { if (player === it) releasePlayback() }
+                next.setOnErrorListener { p, _, _ ->
+                    if (player === p) { releasePlayback(); status.text = "Instrument playback failed" }
+                    true
+                }
+                next.prepareAsync()
+            } catch (e: Exception) {
+                if (auditionButton === button) releasePlayback()
+                if (importGeneration == generation && detectionEpoch == epoch)
+                    status.text = if (cancel.get() || e is java.util.concurrent.CancellationException) "Instrument preview cancelled."
+                        else e.message ?: "Instrument preview failed."
+            } finally {
+                ownedScratch?.deleteRecursively()
+                // Only unpublished, newly generated base outputs belong to this job.
+                newBase?.output?.files?.values?.firstOrNull()?.parentFile?.deleteRecursively()
+                if (auditionLoading === button) {
+                    auditionLoading = null
+                    button.text = "Play"
+                    button.isEnabled = true
+                }
+                if (auditionCancel === cancel) auditionCancel = null
+            }
+        }
+    }
+
     private fun preview() {
         val uri = selected ?: return
         try {
             invalidateGroup()
-            if(playingStem) releasePlayback()
+            if(playingStem || auditionLoading != null) releasePlayback()
             val existing = player
             if (existing != null) {
                 if (existing.isPlaying) existing.pause() else existing.start()
@@ -1407,6 +1581,7 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onStop() {
         if (groupJob?.isActive == true) invalidateGroup()
+        if (auditionButton != null || auditionLoading != null) releasePlayback()
         autoStart = false
         playbackHandler.removeCallbacks(playbackTick)
         runCatching { if (playbackReady && player?.isPlaying == true) player?.pause() }
