@@ -39,6 +39,12 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Validate regression evidence checker before build
+        run: |
+          python .github/scripts/test_regression_evidence.py -v
+          python .github/scripts/regression-evidence.py
+          bash -n .github/scripts/android-runtime-diagnostics.sh
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
