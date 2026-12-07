@@ -1,0 +1,46 @@
+name: RoFormer-only model conversion preflight
+on:
+  push:
+    branches: [roformer-only-pipeline]
+    paths: ['.github/workflows/roformer-only-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        model: [sw, mega]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare pinned upstream implementation
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install huggingface_hub pyyaml onnx onnxruntime einops rotary-embedding-torch beartype librosa
+          git init /tmp/mss-training
+          git -C /tmp/mss-training remote add origin https://github.com/ZFTurbo/Music-Source-Separation-Training.git
+          git -C /tmp/mss-training fetch --depth 1 origin a939b38dcf606c6e444aadacd133ef741e4df507
+          git -C /tmp/mss-training checkout a939b38dcf606c6e444aadacd133ef741e4df507
+          mkdir -p reports
+          free -h
+          df -h
+      - name: Convert exact checkpoint and verify every mask and waveform
+        env:
+          MODEL_KIND: ${{ matrix.model }}
+        run: |
+          python -m py_compile .github/scripts/export-multi-roformer.py
+          python -u .github/scripts/export-multi-roformer.py
+      - name: Retain small validation reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: roformer-only-${{ matrix.model }}-preflight
+          path: reports/*.json
+          if-no-files-found: warn
