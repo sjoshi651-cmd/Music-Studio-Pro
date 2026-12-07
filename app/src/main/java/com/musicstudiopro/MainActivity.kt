@@ -168,12 +168,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun addStemPreview(file: File, parent: LinearLayout = stems, startNow: Boolean = false,
-        onCompleted: (() -> Unit)? = null, comparison: File? = null) {
+        previewControls: Boolean = false, comparison: File? = null) {
         var currentFile = file
         var startPosition = 0
         var looping = false
         var segment: IntRange? = null
-        var eligible = true
         val toggle = Button(this).apply { text = "Play" }
         val seek = SeekBar(this).apply { isEnabled = false; max = 0 }
         val time = TextView(this).apply { text = "00:00 / 00:00" }
@@ -213,9 +212,9 @@ class MainActivity : AppCompatActivity() {
                         if (player === it) {
                             playbackReady = true
                             toggle.isEnabled = true
-                            seek.isEnabled = onCompleted == null
-                            back.isEnabled = onCompleted == null
-                            forward.isEnabled = onCompleted == null
+                            seek.isEnabled = true
+                            back.isEnabled = true
+                            forward.isEnabled = true
                             it.isLooping = looping && segment == null
                             loopBoundsMs = if (looping) segment else null
                             val position = startPosition.coerceIn(0,(it.duration-1).coerceAtLeast(0))
@@ -232,7 +231,7 @@ class MainActivity : AppCompatActivity() {
                         if (looping && bounds != null && autoStart) {
                             it.setOnSeekCompleteListener { p -> if (player === p && autoStart && looping) p.start() }
                             it.seekTo(bounds.first.toLong(),MediaPlayer.SEEK_CLOSEST)
-                        } else { refreshStemControls(); if (eligible && currentFile == file && !looping) onCompleted?.invoke() }
+                        } else refreshStemControls()
                     } }
                     next.setOnErrorListener { p, _, _ ->
                         if (player === p) { releasePlayback(); status.text = "Stem preview failed" }
@@ -247,22 +246,21 @@ class MainActivity : AppCompatActivity() {
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(bar: SeekBar) { if (activeStem == currentFile && stemControls === controls) draggingStem = true }
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser && activeStem == currentFile && stemControls === controls && onCompleted == null) {
+                if (fromUser && activeStem == currentFile && stemControls === controls) {
                     time.text = clock(progress) + " / " + clock(bar.max)
                     if (!draggingStem) seekStem(progress)
                 }
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
-                if (activeStem == currentFile && stemControls === controls && onCompleted == null) { draggingStem = false; seekStem(bar.progress) }
+                if (activeStem == currentFile && stemControls === controls) { draggingStem = false; seekStem(bar.progress) }
             }
         })
-        if (comparison != null || onCompleted != null) {
+        if (comparison != null || previewControls) {
             val ab = if (comparison != null) Button(this).apply {
                 text = "A/B: original"
                 setOnClickListener {
                     startPosition = if (stemControls === controls && playbackReady) player?.currentPosition ?: 0 else 0
                     currentFile = if (currentFile == file) requireNotNull(comparison) else file
-                    eligible = false
                     text = if (currentFile == file) "A/B: original" else "A/B: replacement"
                     releasePlayback()
                     toggle.performClick()
@@ -273,7 +271,6 @@ class MainActivity : AppCompatActivity() {
                 text = "Loop: off"
                 setOnClickListener {
                     looping = !looping
-                    eligible = false
                     if (stemControls === controls && playbackReady) {
                         player?.isLooping = looping && segment == null
                         loopBoundsMs = if (looping) segment else null
@@ -307,7 +304,6 @@ class MainActivity : AppCompatActivity() {
                                 val first=(a*1000).toInt()
                                 val last=(b*1000).toInt()
                                 segment=first..last
-                                eligible=false
                                 looping=true
                                 player?.isLooping=false
                                 loopBoundsMs=segment
@@ -324,7 +320,6 @@ class MainActivity : AppCompatActivity() {
                     startPosition = 0
                     looping = false
                     segment = null
-                    eligible = true
                     ab?.text = "A/B: original"
                     loop.text = "Loop: off"
                     releasePlayback()
@@ -914,7 +909,7 @@ class MainActivity : AppCompatActivity() {
                         require(expected == 44 + frames*4)
                         val saved = requireNotNull(com.musicstudiopro.replacement.ExportRecovery(this@MainActivity).load())
                         require(saved.file.canonicalFile == file.canonicalFile && saved.sourceUri == sourceUri)
-                        require(com.musicstudiopro.replacement.FullTrackRenderer.sha256(file) { job?.isActive == false } == saved.sha256) { "Approved WAV has changed; render and listen again." }
+                        require(com.musicstudiopro.replacement.FullTrackRenderer.sha256(file) { job?.isActive == false } == saved.sha256) { "Approved WAV has changed; render and approve again." }
                         val written = file.inputStream().buffered().use { input ->
                             val fd = com.musicstudiopro.replacement.ExportSafety.openNew(contentResolver,uri,protectedUris)
                             val out = android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd)
@@ -1013,7 +1008,7 @@ class MainActivity : AppCompatActivity() {
             { advancedBusy = it },
             { status.text = it },
             { releasePlayback() },
-            { file,original,panel,done -> addStemPreview(file,panel,true,done,original) },
+            { file,original,panel -> addStemPreview(file,panel,true,true,original) },
             { file ->
                 launchApprovedExport(file,replacementSourceUri ?: selected?.toString())
             },
@@ -1151,6 +1146,29 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Offline audio to MIDI")
                     .setMessage("Converting selected stems. Audio stays on this device.")
                     .setCancelable(false).setNegativeButton("Pause",null).create()
+                // Listen to the selected source stems while MIDI transcription runs independently.
+                val auditionPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val sourcePicker = Spinner(this).apply {
+                    adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, chosen.map { it.first })
+                    contentDescription = "Choose source stem to preview during MIDI conversion"
+                }
+                val sourceControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                auditionPanel.addView(TextView(this).apply { text = "Source stem preview (optional)" })
+                auditionPanel.addView(sourcePicker)
+                auditionPanel.addView(sourceControls)
+                var sourceIndex = -1
+                sourcePicker.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                        if (position !in chosen.indices || position == sourceIndex) return
+                        sourceIndex = position
+                        releasePlayback()
+                        sourceControls.removeAllViews()
+                        addStemPreview(chosen[position].second, sourceControls)
+                    }
+                    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+                }
+                dialog.setView(auditionPanel)
+                dialog.setOnDismissListener { releasePlayback() }
                 dialog.show()
                 dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener { paused.set(true); dialog.setMessage("Pausing at the next processing boundary...") }
                 midiJob = lifecycleScope.launch {
