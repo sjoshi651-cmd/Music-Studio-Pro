@@ -128,15 +128,20 @@ class AuditCompletionRegressionTest {
     }
 
     @Test fun approvedExportJournalSurvivesNewRecoveryInstance() {
-        // Test application's private context, not a user's target-app preferences.
-        val context=InstrumentationRegistry.getInstrumentation().context
-        val root=File(context.cacheDir,"replacement-full-mixes")
-        val pcm=File(context.cacheDir,"audit-pcm-"+UUID.randomUUID()).apply { writeBytes(byteArrayOf(2,0,2,0)) }
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val scratch=File(target.cacheDir,"audit-export-journal-"+UUID.randomUUID())
+        check(scratch.mkdirs())
+        val prefix="audit-export-"+UUID.randomUUID()+"-"
+        val context=object : android.content.ContextWrapper(target) {
+            override fun getCacheDir(): File = scratch
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+                target.getSharedPreferences(prefix+name,mode)
+        }
         val journal=ExportRecovery(context)
-        var mix: File?=null
         try {
+            val root=File(context.cacheDir,"replacement-full-mixes")
+            val pcm=File(context.cacheDir,"track.pcm").apply { writeBytes(byteArrayOf(2,0,2,0)) }
             val rendered=FullTrackRenderer(root).render(listOf(PcmMixRenderer.Track(pcm)),44100,1)
-            mix=rendered
             journal.save(rendered,"content://example/original")
             val recovered=requireNotNull(ExportRecovery(context).load())
             assertEquals(rendered.canonicalFile,recovered.file.canonicalFile)
@@ -145,9 +150,8 @@ class AuditCompletionRegressionTest {
             journal.clear()
             assertNull(ExportRecovery(context).load())
         } finally {
-            journal.clear()
-            mix?.let { File(it.parentFile,it.name+".sha256").delete();it.delete() }
-            pcm.delete()
+            target.deleteSharedPreferences(prefix+"wav-export-recovery")
+            scratch.deleteRecursively()
         }
     }
 
