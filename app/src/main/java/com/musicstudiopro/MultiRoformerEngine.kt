@@ -174,16 +174,15 @@ internal class MultiRoformerEngine {
                                 audio[ch*window+i]=java.lang.Short.reverseBytes(src.readShort())/32768f
                             val spectral=RoformerSpectral.encode(audio,spec)
                             OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
+                                session.run(mapOf("spectral" to tensor)).use { result ->
                                 for(k in model.stems.indices) {
                                     check(!cancelled())
                                     val name=model.outputs[k]
                                     val mask=FloatArray(spectral.size)
-                                    session.run(mapOf("spectral" to tensor),setOf(name)).use { result ->
                                         val value=result.get(name).get() as OnnxTensor
                                         require(value.info.shape.contentEquals(shape))
                                         val buf=value.floatBuffer
                                         require(buf.remaining()==mask.size);buf.get(mask)
-                                    }
                                     val wave=RoformerSpectral.reconstruct(spectral,mask,spec)
                                     for(i in 0 until emit) for(ch in 0..1) {
                                         val weight=if(start>0 && i<overlap)(i+1f)/(overlap+1f) else 1f
@@ -193,6 +192,7 @@ internal class MultiRoformerEngine {
                                     }
                                     if(!last) for(ch in 0..1)
                                         wave.copyInto(tail[k],ch*overlap,ch*window+stride,ch*window+window)
+                                }
                                 }
                             }
                             progress(start+emit,frames)
