@@ -1,0 +1,198 @@
+package com.musicstudiopro
+
+import ai.onnxruntime.*
+import android.content.Context
+import android.net.Uri
+import com.musicstudiopro.replacement.AlignedWav
+import org.json.JSONObject
+import java.io.*
+import java.nio.FloatBuffer
+import kotlin.math.*
+
+/** Candidate multi-head runtime. Activate only with a pinned, Android-parity-tested manifest.
+ * The checkpoint itself is not an Android ONNX model. Never use a diagnostic conversion.
+ */
+internal class MultiRoformerEngine {
+    companion object {
+        val swNames = listOf("bass","drums","other","vocals","guitar","piano")
+        val checkpointDigests = mapOf(
+            "sw" to "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e",
+            "mega" to "c62820893bbf86d4e734f966bd142d9157cfc8bb8e79e9d8f9ea553f3ff3519f")
+    }
+    data class Model internal constructor(val kind:String, val graph:File, val stems:List<String>,
+        val outputs:List<String>, val spec:RoformerSpectral.Spec)
+
+    fun readVerified(root:File, kind:String, manifestSha:String):Model {
+        require(kind in checkpointDigests)
+        val manifest=File(root,"manifest.json")
+        require(manifest.isFile && manifest.length() in 1L..262144L)
+        ModelManager.verifyDigest(manifest,manifestSha)
+        val j=JSONObject(manifest.readText())
+        require(j.getString("kind")==kind && j.getString("checkpoint_sha256")==checkpointDigests.getValue(kind))
+        require(j.getBoolean("android_verified")) { "Android numerical parity required before activation" }
+        require(j.getInt("sample_rate")==44100 && j.getInt("channels")==2)
+        fun strings(key:String)=j.getJSONArray(key).let { a -> (0 until a.length()).map { a.getString(it) } }
+        val stems=strings("stems")
+        require(stems.distinct().size==stems.size && stems.all { it.matches(Regex("[a-z0-9_-]+")) })
+        if(kind=="sw") require(stems==swNames)
+        else require(stems.size==53 && stems.toSet()==AdvancedStemPipeline.allTargets)
+        val outputs=strings("outputs")
+        require(outputs==stems.indices.map { "mask_"+it })
+        val stft=j.getJSONObject("stft")
+        val spec=RoformerSpectral.Spec(j.getInt("audio_samples"),2,stft.getInt("n_fft"),stft.getInt("hop_length"),
+            stft.getInt("win_length"),stft.getBoolean("normalized"),j.getBoolean("zero_dc"))
+        require(spec.samples in 2049..882000 && spec.n==2048 && spec.win==2048 && spec.hop in 1..2048)
+        val shape=j.getJSONArray("input_shape")
+        require(shape.length()==3 && (0 until 3).map { shape.getInt(it) }==listOf(1,spec.frames,spec.width))
+        val files=j.getJSONObject("files")
+        val names=files.keys().asSequence().toSet()
+        val graphName="$kind-production.onnx"
+        require(graphName in names && names.all { it.matches(Regex("[A-Za-z0-9_.-]+")) && it!="." && it!=".." })
+        for(name in names) {
+            val f=File(root,name)
+            require(f.canonicalFile.parentFile==root.canonicalFile && f.isFile)
+            val record=files.getJSONObject(name)
+            require(f.length()==record.getLong("bytes"))
+            ModelManager.verifyDigest(f,record.getString("sha256"))
+        }
+        val metrics=j.getJSONObject("metrics")
+        require(metrics.keys().asSequence().toSet()==stems.toSet())
+        for(name in stems) {
+            val metric=metrics.getJSONObject(name)
+            require(metric.getDouble("mask_relative_l2") in 0.0..0.001 &&
+                metric.getDouble("waveform_relative_l2") in 0.0..0.001)
+        }
+        return Model(kind,File(root,graphName),stems,outputs,spec)
+    }
+
+    /** Stream decoded source into canonical, aligned PCM; no legacy separator is involved. */
+    fun decode(context:Context,uri:Uri,output:File,cancelled:()->Boolean):Long {
+        require(!output.exists())
+        try {
+            var rate0=0
+            var frames=0L
+            RandomAccessFile(output,"rw").use { dst ->
+                dst.write(ByteArray(44))
+                val queue=java.util.ArrayDeque<Float>()
+                var left:BasicPitchEngine.Resampler?=null
+                var right:BasicPitchEngine.Resampler?=null
+                fun write(v:Float) {
+                    val a=queue.removeFirst()
+                    require(a.isFinite() && v.isFinite())
+                    dst.writeShort(java.lang.Short.reverseBytes((a.coerceIn(-1f,1f)*32767).roundToInt().toShort()).toInt())
+                    dst.writeShort(java.lang.Short.reverseBytes((v.coerceIn(-1f,1f)*32767).roundToInt().toShort()).toInt())
+                    frames++
+                    require(frames<=AlignedWav.MAX_FRAMES)
+                    if(frames%4096L==0L && cancelled()) throw java.util.concurrent.CancellationException()
+                }
+                AudioDecoder.decode(context,uri,cancelled) { pcm,rate,channels ->
+                    if(rate0==0) {
+                        rate0=rate
+                        left=BasicPitchEngine.Resampler(rate,44100) { queue.addLast(it) }
+                        right=BasicPitchEngine.Resampler(rate,44100,::write)
+                    }
+                    require(rate==rate0 && channels in 1..2)
+                    for(i in pcm.indices step channels) {
+                        left!!.accept(pcm[i]);right!!.accept(pcm[i+channels-1])
+                    }
+                }
+                left?.finish();right?.finish()
+                require(queue.isEmpty() && frames>0 && !cancelled())
+                dst.seek(0)
+                dst.write(header(frames))
+            }
+            check(AlignedWav.valid(output,44100,frames))
+            return frames
+        } catch(t:Throwable) { output.delete();throw t }
+    }
+
+    private fun header(frames:Long):ByteArray {
+        require(frames in 1..AlignedWav.MAX_FRAMES)
+        val bytes=ByteArrayOutputStream()
+        DataOutputStream(bytes).use { out ->
+            fun i(v:Long)=out.writeInt(Integer.reverseBytes(v.toInt()))
+            fun s(v:Int)=out.writeShort(java.lang.Short.reverseBytes(v.toShort()).toInt())
+            out.writeBytes("RIFF");i(36+frames*4);out.writeBytes("WAVEfmt ");i(16)
+            s(1);s(2);i(44100);i(176400);s(4);s(16);out.writeBytes("data");i(frames*4)
+        }
+        return bytes.toByteArray()
+    }
+
+    /** Keep model execution sequential and request each head separately to bound returned mask
+     * memory. This is a feasibility implementation, not a measured speed optimization. */
+    fun separate(model:Model,input:File,dir:File,cancelled:()->Boolean={false},
+        progress:(Long,Long)->Unit={_,_->}):Map<String,File> {
+        val frames=AlignedWav.frames(input)
+        require(!dir.exists() && requireNotNull(dir.parentFile).usableSpace >=
+            model.stems.size.toLong()*(44+frames*4)+16L*1024*1024)
+        check(dir.mkdirs())
+        val files=model.stems.associateWith { File(dir,it+".wav") }
+        val streams=ArrayList<DataOutputStream>()
+        try {
+            for(name in model.stems) {
+                val stream=DataOutputStream(files.getValue(name).outputStream().buffered())
+                streams.add(stream);stream.write(header(frames))
+            }
+            val spec=model.spec
+            val window=spec.samples
+            val overlap=window/4
+            val stride=window-overlap
+            val tail=Array(model.stems.size) { FloatArray(2*overlap) }
+            val shape=longArrayOf(1,spec.frames.toLong(),spec.width.toLong())
+            val env=OrtEnvironment.getEnvironment()
+            RandomAccessFile(input,"r").use { src ->
+                OrtSession.SessionOptions().use { opts ->
+                    opts.setIntraOpNumThreads(1);opts.setInterOpNumThreads(1)
+                    opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
+                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+                    env.createSession(model.graph.absolutePath,opts).use { session ->
+                        require(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
+                        var start=0L
+                        while(start<frames) {
+                            check(!cancelled())
+                            val valid=minOf(window.toLong(),frames-start).toInt()
+                            val last=start+valid==frames
+                            val emit=if(last)valid else stride
+                            val audio=FloatArray(2*window)
+                            src.seek(44+start*4)
+                            for(i in 0 until valid) for(ch in 0..1)
+                                audio[ch*window+i]=java.lang.Short.reverseBytes(src.readShort())/32768f
+                            val spectral=RoformerSpectral.encode(audio,spec)
+                            OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
+                                for(k in model.stems.indices) {
+                                    check(!cancelled())
+                                    val name=model.outputs[k]
+                                    val mask=FloatArray(spectral.size)
+                                    session.run(mapOf("spectral" to tensor),setOf(name)).use { result ->
+                                        val value=result.get(name).get() as OnnxTensor
+                                        require(value.info.shape.contentEquals(shape))
+                                        val buf=value.floatBuffer
+                                        require(buf.remaining()==mask.size);buf.get(mask)
+                                    }
+                                    val wave=RoformerSpectral.reconstruct(spectral,mask,spec)
+                                    for(i in 0 until emit) for(ch in 0..1) {
+                                        val weight=if(start>0 && i<overlap)(i+1f)/(overlap+1f) else 1f
+                                        val value=if(weight<1f)tail[k][ch*overlap+i]*(1-weight)+wave[ch*window+i]*weight else wave[ch*window+i]
+                                        require(value.isFinite())
+                                        streams[k].writeShort(java.lang.Short.reverseBytes((value.coerceIn(-1f,1f)*32767).roundToInt().toShort()).toInt())
+                                    }
+                                    if(!last) for(ch in 0..1)
+                                        wave.copyInto(tail[k],ch*overlap,ch*window+stride,ch*window+window)
+                                }
+                            }
+                            progress(start+emit,frames)
+                            if(last)break
+                            start+=stride
+                        }
+                    }
+                }
+            }
+            streams.forEach { it.close() }
+            check(files.values.all { AlignedWav.valid(it,44100,frames) })
+            return files
+        } catch(t:Throwable) {
+            streams.forEach { runCatching { it.close() } }
+            dir.deleteRecursively();throw t
+        } finally { streams.forEach { runCatching { it.close() } } }
+    }
+}
