@@ -15,27 +15,24 @@ import kotlin.math.*
 internal class MultiRoformerEngine {
     companion object {
         val swNames = listOf("bass","drums","other","vocals","guitar","piano")
-        val checkpointDigests = mapOf(
-            "sw" to "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e",
-            "mega" to "c62820893bbf86d4e734f966bd142d9157cfc8bb8e79e9d8f9ea553f3ff3519f")
+        private const val SW_CHECKPOINT_SHA = "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
     }
     data class Model internal constructor(val kind:String, val graph:File, val stems:List<String>,
         val outputs:List<String>, val spec:RoformerSpectral.Spec)
 
     fun readVerified(root:File, kind:String, manifestSha:String):Model {
-        require(kind in checkpointDigests)
+        require(kind=="sw") { "Only the six-stem SW checkpoint is supported" }
         val manifest=File(root,"manifest.json")
         require(manifest.isFile && manifest.length() in 1L..262144L)
         ModelManager.verifyDigest(manifest,manifestSha)
         val j=JSONObject(manifest.readText())
-        require(j.getString("kind")==kind && j.getString("checkpoint_sha256")==checkpointDigests.getValue(kind))
+        require(j.getString("kind")==kind && j.getString("checkpoint_sha256")==SW_CHECKPOINT_SHA)
         require(j.getBoolean("android_verified")) { "Android numerical parity required before activation" }
         require(j.getInt("sample_rate")==44100 && j.getInt("channels")==2)
         fun strings(key:String)=j.getJSONArray(key).let { a -> (0 until a.length()).map { a.getString(it) } }
         val stems=strings("stems")
         require(stems.distinct().size==stems.size && stems.all { it.matches(Regex("[a-z0-9_-]+")) })
-        if(kind=="sw") require(stems==swNames)
-        else require(stems.size==53 && stems.toSet()==AdvancedStemPipeline.allTargets)
+        require(stems==swNames)
         val outputs=strings("outputs")
         require(outputs==stems.indices.map { "mask_"+it })
         val stft=j.getJSONObject("stft")
@@ -122,6 +119,7 @@ internal class MultiRoformerEngine {
      * memory. This is a feasibility implementation, not a measured speed optimization. */
     fun separate(model:Model,input:File,dir:File,cancelled:()->Boolean={false},
         progress:(Long,Long)->Unit={_,_->}):Map<String,File> {
+        require(model.kind=="sw" && model.stems==swNames)
         val frames=AlignedWav.frames(input)
         require(!dir.exists() && requireNotNull(dir.parentFile).usableSpace >=
             model.stems.size.toLong()*(44+frames*4)+16L*1024*1024)
