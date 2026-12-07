@@ -1,0 +1,30 @@
+name: Audit original 53-model parity evidence
+on:
+  workflow_run:
+    workflows: ["All 53 Android production parity"]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.id == 47755835881
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original model results and exact coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/audit-parity-run-47755835881.py
+      - name: Retain audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audited-53-model-parity
+          path: parity-audit.json
+          if-no-files-found: error
+          retention-days: 7
