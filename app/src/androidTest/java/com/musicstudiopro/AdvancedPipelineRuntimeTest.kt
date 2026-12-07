@@ -21,13 +21,12 @@ class AdvancedPipelineRuntimeTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"combined-").toFile()
         try{
-            val manager=ModelManager(context)
-            val six=context.assets.open("models/htdemucs_6s_test.onnx").use{manager.install(it)}
-            val drum=context.assets.open("models/drumsep_test.onnx").use{manager.installDrum(it)}
+            val sw=SwParityRuntimeTest.candidate(context)
             for(name in listOf("wind-production.onnx","model-manifest.json")){
                 context.assets.open("roformer-test/"+name).use{input->File(root,name).outputStream().use{input.copyTo(it)}}
             }
             val model=RoformerEngine.Model.read(File(root,"wind-production.onnx"),File(root,"model-manifest.json"))
+            RoformerModelStore(context).install(Uri.fromFile(model.file),Uri.fromFile(File(root,"model-manifest.json")),model.sha)
             val frames=44100
             val input=File(root,"input.wav")
             DataOutputStream(input.outputStream().buffered()).use{out->
@@ -37,9 +36,11 @@ class AdvancedPipelineRuntimeTest {
                 i(16);s(1);s(2);i(44100);i(176400);s(4);s(16);out.writeBytes("data");i(frames*4)
                 repeat(frames){n->s((1000*sin(2*Math.PI*440*n/44100)).toInt());s((1000*sin(2*Math.PI*731*n/44100)).toInt())}
             }
-            val base=StemSeparator(context).separate(Uri.fromFile(input),File(root,"base"),optionalModel=six,sourceNames=ModelManager.sources).files
-            val result=AdvancedStemPipeline().refine(base,File(root,"refined"),drum,listOf(model))
-            check(result.preserved==base)
+            val stages=mutableSetOf<String>()
+            val result=RoformerOnlyPipeline(context).separateUsing(Uri.fromFile(input),File(root,"pipeline"),setOf("wind"),sw,progress={stage,_,_->stages.add(stage)})
+            val base=result.base
+            check(result.valid() && result.other.keys==setOf("wind") && result.drums.keys==DrumSepEngine.names.toSet())
+            check(stages.map { it.substringBefore(" ") }.toSet()==setOf("1/3","2/3","3/3"))
             check(result.active.keys==setOf("bass","vocals","guitar","piano","kick","snare","cymbals","toms","drums_residual","wind","other_residual"))
             check(result.active.values.all{it.length()==44L+frames*4})
             for(name in listOf("bass","vocals","guitar","piano"))check(result.active[name]==base[name])
