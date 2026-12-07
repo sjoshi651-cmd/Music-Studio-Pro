@@ -30,8 +30,8 @@ class ReplacementSession(trackIds: List<String>, originalsConfirmed: Boolean = f
         replace(old.copy(instrument = null, revision = ++revision, previewed = false, confirmed = true))
     }
     fun previewTicket(id: String): PreviewTicket = track(id).let { PreviewTicket(it.id, it.revision, it.instrument) }
-    /** Call only after successful playback of the matching rendered preview. */
-    fun previewCompleted(ticket: PreviewTicket): Boolean {
+    /** Call only after a successful render of the matching revision; listening is optional. */
+    fun previewRendered(ticket: PreviewTicket): Boolean {
         val current = track(ticket.trackId)
         if (current.revision != ticket.revision || current.instrument != ticket.instrument) return false
         replace(current.copy(previewed = true))
@@ -39,7 +39,7 @@ class ReplacementSession(trackIds: List<String>, originalsConfirmed: Boolean = f
     }
     fun confirm(id: String) {
         val current = track(id)
-        require(current.instrument == null || current.previewed) { "Listen to replacement preview first" }
+        require(current.instrument == null || current.previewed) { "Render the current replacement preview first" }
         remember()
         replace(current.copy(confirmed = true))
     }
