@@ -1,9 +1,6 @@
 name: All 53 Android production parity
 
 on:
-  push:
-    branches: [final-build-candidate-2026-12-07]
-    paths: ['.github/workflows/bs-roformer-all-android.yml']
   workflow_dispatch:
     inputs:
       test_scope:
@@ -201,16 +198,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 4096
           ram-size: 6144M
           disable-animations: true
-          script: |
-            set -euo pipefail
-            rm -rf app/build/outputs/androidTest-results
-            adb logcat -c
-            gradle -PruntimeEmulator connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.RoformerParityRuntimeTest -Pandroid.testInstrumentationRunnerArguments.roformerTarget=${{ matrix.target }} --stacktrace
-            python .github/scripts/regression-evidence.py 'com.musicstudiopro.RoformerParityRuntimeTest#productionParity' app/build/outputs/androidTest-results
-            adb logcat -d -s RoformerParity:I '*:S' | tee parity-errors.txt
-            for metric in STFT 'ONNX mask' Waveform; do
-              test "$(grep -F -c '${{ matrix.target }} '"$metric"' relative L2=' parity-errors.txt)" -eq 1
-            done
+          script: bash .github/scripts/android-parity-target.sh '${{ matrix.target }}'
 
       - name: Upload minimal parity evidence
         if: always()
@@ -220,5 +208,6 @@ jobs:
           path: |
             app/build/outputs/androidTest-results/coverage.json
             parity-errors.txt
+            parity-metrics.json
           if-no-files-found: warn
           retention-days: 7
