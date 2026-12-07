@@ -1,21 +1,29 @@
-name: Music Studio Pro APK Build
+name: RoFormer SW verified signed APK 1.1.0
 
 on:
+  push:
+    branches: [roformer-only-pipeline]
+    paths: ['.github/workflows/android-build.yml']
   workflow_dispatch:
     inputs:
       roformer_reference_run:
         description: Successful production workflow run containing PyTorch fixtures
         required: true
+        default: '47087195291'
         type: string
 
 permissions:
   contents: read
   actions: read
 
+concurrency:
+  group: final-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
 
     steps:
       - name: Checkout source code
@@ -129,11 +137,6 @@ jobs:
           mkdir -p app/src/main/assets/soundfonts
           mkdir -p app/libs
 
-      - name: Download HTDemucs
-        run: |
-          gdown 1aqS7rO2u1lWBK9Ki6yuFF3ugHo3oJI5N \
-            -O app/src/main/assets/models/htdemucs.onnx
-
       - name: Download PANNs CNN14 16k
         run: |
           gdown 1SMVe1qE3I_H_2AFsvoyIE6JXbQ47jG6A \
@@ -199,11 +202,83 @@ jobs:
           gdown 115vtgUPpmfvmUO83wRNGWvgBqs7_5iBd \
             -O app/libs/onnxruntime-android-1.32.0.aar
 
+      - name: Convert exact SW checkpoint and retain independent reference fixtures
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install huggingface_hub pyyaml einops rotary-embedding-torch beartype librosa
+          git init /tmp/mss-training
+          git -C /tmp/mss-training remote add origin https://github.com/ZFTurbo/Music-Source-Separation-Training.git
+          git -C /tmp/mss-training fetch --depth 1 origin a939b38dcf606c6e444aadacd133ef741e4df507
+          git -C /tmp/mss-training checkout a939b38dcf606c6e444aadacd133ef741e4df507
+          mkdir -p reports
+          MODEL_KIND=sw python -u .github/scripts/export-multi-roformer.py
+          python - <<'PY'
+          import json, pathlib, shutil, hashlib
+          report=pathlib.Path("reports")
+          manifest=json.loads((report/"manifest.json").read_text())
+          assert manifest["kind"]=="sw" and manifest["android_verified"] is False
+          assert manifest["stems"]==["bass","drums","other","vocals","guitar","piano"]
+          assert len(manifest["metrics"])==6
+          dest=pathlib.Path("app/src/main/assets/models/sw")
+          dest.mkdir(parents=True)
+          for name,record in manifest["files"].items():
+              assert pathlib.Path(name).name==name and name not in (".","..")
+              f=report/name
+              with f.open("rb") as stream: assert hashlib.file_digest(stream,"sha256").hexdigest()==record["sha256"]
+              assert f.stat().st_size==record["bytes"]
+              shutil.move(f,dest/name)
+          shutil.copy2(report/"manifest.json",dest/"manifest.json")
+          shutil.move("sw-reference","app/src/main/assets/sw-reference")
+          PY
+          rm -rf ~/.cache/huggingface/hub /tmp/mss-training
+          python -m pip cache purge || true
+          df -h /
+
+      - name: Preserve converted SW bundle and parity reference in private Drive
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, hashlib, zipfile
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          root=pathlib.Path("app/src/main/assets")
+          archive=pathlib.Path(os.environ["RUNNER_TEMP"])/"sw-candidate.zip"
+          with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED,allowZip64=True) as z:
+              for sub in ("models/sw","sw-reference"):
+                  for f in sorted((root/sub).iterdir()):
+                      assert f.is_file()
+                      z.write(f,f.relative_to(root))
+          with archive.open("rb") as f: sha=hashlib.file_digest(f,"sha256").hexdigest()
+          creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=["https://www.googleapis.com/auth/drive.file"])
+          drive=build("drive","v3",credentials=creds,cache_discovery=False)
+          name="Music-Studio-Pro-SW-candidate-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+".zip"
+          request=drive.files().create(body={"name":name},media_body=MediaFileUpload(str(archive),mimetype="application/zip",chunksize=8*1024*1024,resumable=True),fields="id,name,size,sha256Checksum")
+          result=None
+          while result is None:
+              status,result=request.next_chunk(num_retries=5)
+              if status: print("Private SW archive upload:",int(status.progress()*100),"%",flush=True)
+          assert result["sha256Checksum"]==sha and int(result["size"])==archive.stat().st_size
+          print("Private SW archive verified:",name,sha,"file ID:",result["id"])
+          archive.unlink()
+          PY
+
+      - name: Bundle verified DrumSep
+        run: |
+          dest=app/src/main/assets/models/drumsep_v2.onnx
+          curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/b33zy/drumsep-v2-onnx/resolve/592d7cc503b4adb75b6a9ef5514fe6bbe40367d3/drumsep_v2_w10_f16w.onnx' -o "$dest"
+          echo "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a  $dest" | sha256sum -c -
+          if find app/src/main/assets -iname '*demucs*' | grep .; then exit 1; fi
+
       - name: Verify and record build asset checksums
         env:
           TRUSTED_ASSET_SHA256: ${{ vars.MSP_TRUSTED_ASSET_SHA256 }}
         run: |
           python .github/scripts/asset-integrity.py
+          echo 'All pinned primary asset full-byte checksums passed.'
 
       - name: Verify native input dependencies for both ABIs
         run: python .github/scripts/native-preflight.py "$RUNNER_TEMP/fluidsynth-android.zip" app/libs/onnxruntime-android-1.32.0.aar
@@ -218,7 +293,6 @@ jobs:
 
           models = Path("app/src/main/assets/models")
           expected = [
-              "htdemucs.onnx",
               "Cnn14_16k.onnx",
               "panns-cnn14-3s.onnx",
               "yamnet.onnx",
@@ -279,6 +353,73 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Download RoFormer reference artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: bs-roformer-production-wind
+          path: app/src/main/assets/roformer-test
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.roformer_reference_run || '47087195291' }}
+
+      - name: Verify reference fixtures
+        run: |
+          for f in wind-production.onnx model-manifest.json input.f32 spectral.f32 mask.f32 waveform.f32; do
+            test -s "app/src/main/assets/roformer-test/$f"
+          done
+
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run full Android regressions, SW parity and real three-stage inference
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 12288
+          ram-size: 8192M
+          disable-animations: true
+          script: bash .github/scripts/android-runtime-diagnostics.sh
+
+      - name: Require complete six-output numerical evidence and approve exact SW bytes
+        run: |
+          python - <<'PY'
+          import json, pathlib, hashlib, math
+          root=pathlib.Path("runtime-diagnostics")
+          rows=(root/"test-groups.tsv").read_text().splitlines()[1:]
+          assert len(rows)==6 and all(line.split("\t")[1:]==["0","0"] for line in rows),rows
+          inventory=json.loads((root/"test-inventory.json").read_text())["tests"]
+          coverage=list(root.glob("*/coverage.json"))
+          observed=[]
+          for path in coverage:
+              report=json.loads(path.read_text())
+              assert report["status"]=="PASS"
+              observed.extend(report["observed"])
+          assert sorted(observed)==sorted(inventory)
+          manifest=pathlib.Path("app/src/main/assets/models/sw/manifest.json")
+          data=json.loads(manifest.read_text())
+          for name,record in data["files"].items():
+              f=manifest.parent/name
+              with f.open("rb") as stream: assert hashlib.file_digest(stream,"sha256").hexdigest()==record["sha256"]
+          # Exact JUnit case checks STFT and every independent mask/waveform against PyTorch.
+          assert "com.musicstudiopro.SwParityRuntimeTest#sixOutputParity" in observed
+          assert "com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference" in observed
+          data["android_verified"]=True
+          data["android_evidence_run"]=int(__import__("os").environ["GITHUB_RUN_ID"])
+          manifest.write_text(json.dumps(data,indent=2)+"\n")
+          sha=hashlib.sha256(manifest.read_bytes()).hexdigest()
+          pathlib.Path("app/src/main/assets/multi-roformer-approved.json").write_text(json.dumps({"sw_manifest_sha256":sha})+"\n")
+          print("Verified Android SW manifest SHA256:",sha)
+          PY
+          rm -rf app/src/main/assets/sw-reference app/src/main/assets/roformer-test
+          gradle --stop
+          rm -rf app/build app/.cxx
+          python .github/scripts/asset-integrity.py
+          df -h /
+
       - name: Restore verified personal signing identity
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -318,7 +459,10 @@ jobs:
           grep -iFx 'Signer #1 certificate SHA-1 digest: f47ef698fe7b19f1b57d44ddadf7860c02357eab' "$RUNNER_TEMP/apk-signature.txt"
           test "$(grep -c '^Signer #[0-9]* certificate SHA-1 digest:' "$RUNNER_TEMP/apk-signature.txt")" -eq 1
           sha256sum app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/final-apk-sha256.txt"
+          grep -iFx 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab' "$RUNNER_TEMP/apk-signature.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='3' versionName='1.1.0'"
           git rev-parse HEAD > "$RUNNER_TEMP/final-apk-source-commit.txt"
+          cat "$RUNNER_TEMP/final-apk-sha256.txt" "$RUNNER_TEMP/final-apk-source-commit.txt"
 
       - name: Remove temporary signing identity
         if: always()
@@ -333,6 +477,17 @@ jobs:
           apk = next(pathlib.Path("app/build/outputs/apk/release").glob("*.apk"))
           with zipfile.ZipFile(apk) as z:
               names = z.namelist()
+              assert not any('demucs' in n.lower() or n.startswith(('assets/sw-reference/','assets/roformer-test/')) for n in names)
+              assert 'assets/multi-roformer-approved.json' in names
+              assert 'assets/models/sw/sw-production.onnx' in names
+              assert 'assets/models/drumsep_v2.onnx' in names
+              import json,hashlib
+              manifest=z.read('assets/models/sw/manifest.json')
+              approval=json.loads(z.read('assets/multi-roformer-approved.json'))
+              assert hashlib.sha256(manifest).hexdigest()==approval['sw_manifest_sha256']
+              data=json.loads(manifest);assert data['android_verified'] is True
+              for name,record in data['files'].items():
+                  with z.open('assets/models/sw/'+name) as stream: assert hashlib.file_digest(stream,'sha256').hexdigest()==record['sha256']
               expected = ["libmusicstudio_synth.so", "libfluidsynth.so", "libfluidsynth-assetloader.so", "libFLAC.so", "liboboe.so", "libogg.so", "libopus.so", "libsndfile.so", "libvorbis.so", "libvorbisenc.so", "libvorbisfile.so", "libonnxruntime.so", "libonnxruntime4j_jni.so", "libc++_shared.so"]
               for lib in expected:
                   assert names.count("lib/arm64-v8a/" + lib) == 1, lib
@@ -341,22 +496,7 @@ jobs:
           PY
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
 
-      - name: Upload APK to GitHub
-        id: apk_artifact
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: Music-Studio-Pro-Release-Candidate
-          path: |
-            app/build/outputs/apk/release/app-release.apk
-            ${{ runner.temp }}/final-apk-sha256.txt
-            ${{ runner.temp }}/final-apk-source-commit.txt
-            ${{ runner.temp }}/apk-signature.txt
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Save signed APK to private Drive
-        if: steps.apk_artifact.outcome == 'failure'
+      - name: Save signed release candidate APK to private Drive
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -371,7 +511,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.1.0-RoFormer-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:
@@ -379,83 +519,12 @@ jobs:
               if status: print('APK upload:',int(status.progress()*100),'%',flush=True)
           assert int(result['size'])==apk.stat().st_size and result['sha256Checksum']==digest
           print('Private APK verified:',name,digest)
-          print('Private Drive link: https://drive.google.com/file/d/'+result['id']+'/view')
+          print('Release candidate saved to private Drive; source:',os.environ['GITHUB_SHA'])
+          print('Private APK link: https://drive.google.com/file/d/'+result['id']+'/view')
           PY
 
-      - name: Reclaim build intermediates before emulator
-        run: |
-          gradle --stop
-          rm -rf app/build app/.cxx
-          rm -f "$RUNNER_TEMP/fluidsynth-android.zip"
-          python -m pip cache purge || true
-          df -h /
-          available=$(df -Pk / | awk 'NR==2 {print $4}')
-          if [ "$available" -lt 12582912 ]; then
-            echo "::error::Less than 12 GiB free before emulator setup"
-            exit 1
-          fi
-
-      - name: Download optional six-stem model for runtime tests only
-        run: |
-          mkdir -p app/src/main/assets/models
-          curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/52c122c298c21fb0c74e7f04fe6e5d9c1f6dceef/htdemucs_6s.onnx' -o app/src/main/assets/models/htdemucs_6s_test.onnx
-          echo '48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a  app/src/main/assets/models/htdemucs_6s_test.onnx' | sha256sum -c -
-          python -c 'import onnx; m=onnx.load("app/src/main/assets/models/htdemucs_6s_test.onnx"); print("Six-stem inputs:",m.graph.input); print("Six-stem outputs:",m.graph.output); print("Metadata:",m.metadata_props)'
-
-      - name: Download DrumSep for runtime tests only
-        run: |
-          dest=app/src/main/assets/models/drumsep_test.onnx
-          curl --fail --location --retry 3 --connect-timeout 30 'https://huggingface.co/b33zy/drumsep-v2-onnx/resolve/592d7cc503b4adb75b6a9ef5514fe6bbe40367d3/drumsep_v2_w10_f16w.onnx' -o "$dest"
-          echo "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a  $dest" | sha256sum -c -
-
-      - name: Download RoFormer reference artifacts
-        if: inputs.roformer_reference_run != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: bs-roformer-production-pilot
-          path: app/src/main/assets/roformer-test
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.roformer_reference_run }}
-
-      - name: Verify reference fixtures
-        if: inputs.roformer_reference_run != ''
-        run: |
-          for f in wind-production.onnx model-manifest.json input.f32 spectral.f32 mask.f32 waveform.f32; do
-            test -s "app/src/main/assets/roformer-test/$f"
-          done
-
-      - name: Enable emulator acceleration
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Run FluidSynth Android runtime tests
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 4096
-          ram-size: 6144M
-          disable-animations: true
-          script: bash .github/scripts/android-runtime-diagnostics.sh
-
-      - name: Upload runtime test reports to GitHub
-        id: reports_artifact
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: FluidSynth-runtime-test-reports
-          path: |
-            app/build/reports/androidTests/
-            app/build/outputs/androidTest-results/
-            runtime-diagnostics/
-          if-no-files-found: warn
-
       - name: Save runtime test reports to private Drive
-        if: always() && steps.reports_artifact.outcome == 'failure'
+        if: always()
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -484,6 +553,6 @@ jobs:
               status,result=req.next_chunk(num_retries=5)
           assert int(result['size'])==archive.stat().st_size and result['sha256Checksum']==digest
           print('Private runtime reports verified:',name,digest)
-          print('Private reports link: https://drive.google.com/file/d/'+result['id']+'/view')
+          print('Runtime reports saved privately; source:',os.environ['GITHUB_SHA'])
           archive.unlink()
           PY
