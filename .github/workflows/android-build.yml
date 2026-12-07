@@ -5,7 +5,7 @@ on:
     inputs:
       roformer_reference_run:
         description: Successful production workflow run containing PyTorch fixtures
-        required: false
+        required: true
         type: string
 
 permissions:
@@ -280,7 +280,8 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           MSP_KEYSTORE_PASSWORD: ${{ secrets.MSP_KEYSTORE_PASSWORD }}
         run: |
-          set -eu
+          set -euo pipefail
+          test "${#MSP_KEYSTORE_PASSWORD}" -ge 20
           umask 077
           python - <<'PY'
           import os,hashlib,pathlib
@@ -297,15 +298,21 @@ jobs:
           PY
           keytool -list -v -keystore "$RUNNER_TEMP/musicstudio-signing.p12" -storepass:env MSP_KEYSTORE_PASSWORD -alias musicstudio | grep -F 'F4:7E:F6:98:FE:7B:19:F1:B5:7D:44:DD:AD:F7:86:0C:02:35:7E:AB'
 
-      - name: Build Music Studio Pro APK
+      - name: Build Music Studio Pro signed release candidate APK
         env:
           MSP_KEYSTORE_PASSWORD: ${{ secrets.MSP_KEYSTORE_PASSWORD }}
           MSP_KEY_PASSWORD: ${{ secrets.MSP_KEYSTORE_PASSWORD }}
         run: |
+          set -euo pipefail
           export MSP_KEYSTORE_PATH="$RUNNER_TEMP/musicstudio-signing.p12"
-          gradle assembleDebug --stacktrace
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | tee "$RUNNER_TEMP/apk-signature.txt"
-          grep -iF 'f47ef698fe7b19f1b57d44ddadf7860c02357eab' "$RUNNER_TEMP/apk-signature.txt"
+          export MSP_KEY_ALIAS=musicstudio
+          test -s "$MSP_KEYSTORE_PATH"
+          gradle -PfinalRelease assembleRelease --stacktrace
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -iFx 'Signer #1 certificate SHA-1 digest: f47ef698fe7b19f1b57d44ddadf7860c02357eab' "$RUNNER_TEMP/apk-signature.txt"
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-1 digest:' "$RUNNER_TEMP/apk-signature.txt")" -eq 1
+          sha256sum app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/final-apk-sha256.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/final-apk-source-commit.txt"
 
       - name: Remove temporary signing identity
         if: always()
@@ -317,7 +324,7 @@ jobs:
         run: |
           python - <<'PY'
           import pathlib, zipfile
-          apk = next(pathlib.Path("app/build/outputs/apk/debug").glob("*.apk"))
+          apk = next(pathlib.Path("app/build/outputs/apk/release").glob("*.apk"))
           with zipfile.ZipFile(apk) as z:
               names = z.namelist()
               expected = ["libmusicstudio_synth.so", "libfluidsynth.so", "libfluidsynth-assetloader.so", "libFLAC.so", "liboboe.so", "libogg.so", "libopus.so", "libsndfile.so", "libvorbis.so", "libvorbisenc.so", "libvorbisfile.so", "libonnxruntime.so", "libonnxruntime4j_jni.so", "libc++_shared.so"]
@@ -326,15 +333,19 @@ jobs:
               assert z.testzip() is None, "Corrupted APK"
               print("Native APK packaging verified")
           PY
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
 
       - name: Upload APK to GitHub
         id: apk_artifact
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: Music-Studio-Pro-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: Music-Studio-Pro-Release-Candidate
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            ${{ runner.temp }}/final-apk-sha256.txt
+            ${{ runner.temp }}/final-apk-source-commit.txt
+            ${{ runner.temp }}/apk-signature.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -352,7 +363,7 @@ jobs:
           from googleapiclient.http import MediaFileUpload
           creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
-          apk=pathlib.Path('app/build/outputs/apk/debug/app-debug.apk')
+          apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
           name='Music-Studio-Pro-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
