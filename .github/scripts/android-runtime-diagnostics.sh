@@ -36,34 +36,27 @@ run_group() {
   if [ -d app/build/outputs/androidTest-results ]; then
     cp -a app/build/outputs/androidTest-results/. "$out/" || result=1
   fi
-  python - "$out" "$expected" <<'PY' || result=1
-import pathlib, sys, xml.etree.ElementTree as ET
-root, expected = pathlib.Path(sys.argv[1]), sys.argv[2]
-cases = []
-for path in root.rglob("*.xml"):
-    tree = ET.parse(path)
-    cases.extend(tree.iter("testcase"))
-executed = [c for c in cases if c.find("skipped") is None]
-assert executed, "No fresh executed instrumentation tests"
-if expected:
-    assert any(c.get("classname") == expected for c in executed), "Requested test class did not run"
-assert not any(c.find("failure") is not None or c.find("error") is not None for c in executed), "Instrumentation failures"
-print("Fresh XML evidence:", len(executed), "executed test cases")
-PY
+  python .github/scripts/regression-evidence.py "$expected" "$out" || result=1
   printf '%s\t%s\t%s\n' "$group" "$rc" "$result" >> "$summary"
   if [ "$rc" -ne 0 ] || [ "$result" -ne 0 ]; then status=1; fi
 }
-run_group regression-results "" -Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest,com.musicstudiopro.StemSeparatorRuntimeTest,com.musicstudiopro.ModelManagerRuntimeTest,com.musicstudiopro.RoformerParityRuntimeTest,com.musicstudiopro.AdvancedPipelineRuntimeTest
+python .github/scripts/regression-evidence.py > runtime-diagnostics/test-inventory.json || exit 1
+run_group regression-results regression-results '-Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest,com.musicstudiopro.StemSeparatorRuntimeTest,com.musicstudiopro.ModelManagerRuntimeTest,com.musicstudiopro.RoformerParityRuntimeTest#productionParity,com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference'
 for test in com.musicstudiopro.DrumSepRuntimeTest com.musicstudiopro.StemSeparatorRuntimeTest com.musicstudiopro.ModelManagerRuntimeTest; do
   run_group "$test" "$test" "-Pandroid.testInstrumentationRunnerArguments.class=$test"
 done
-if [ -s app/src/main/assets/roformer-test/input.f32 ]; then
-  for test in com.musicstudiopro.RoformerParityRuntimeTest com.musicstudiopro.AdvancedPipelineRuntimeTest; do
-    run_group "$test" "$test" "-Pandroid.testInstrumentationRunnerArguments.class=$test"
+fixtures=1
+for file in wind-production.onnx model-manifest.json input.f32 spectral.f32 mask.f32 waveform.f32; do
+  if [ ! -s "app/src/main/assets/roformer-test/$file" ]; then fixtures=0; fi
+done
+if [ "$fixtures" -eq 1 ]; then
+  for test in 'com.musicstudiopro.RoformerParityRuntimeTest#productionParity' 'com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference'; do
+    run_group "${test%%#*}" "$test" "-Pandroid.testInstrumentationRunnerArguments.class=$test"
   done
 else
   printf 'RoFormer reference tests\tSKIPPED\tmissing fixtures\n' >> "$summary"
-  echo "RoFormer production tests not requested: reference run input missing. Full parity gate remains open."
+  echo "RoFormer production tests not executed: reference fixtures missing. Full regression gate remains open."
+  status=1
 fi
 cat "$summary"
 adb shell dumpsys activity exit-info com.musicstudiopro || true
