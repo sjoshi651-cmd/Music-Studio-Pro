@@ -22,13 +22,6 @@ class AdvancedPipelineRuntimeTest {
         val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"combined-").toFile()
         try{
             val sw=SwParityRuntimeTest.candidate(context)
-            for(name in listOf("wind-production.onnx","model-manifest.json")){
-                context.assets.open("roformer-test/"+name).use{input->File(root,name).outputStream().use{input.copyTo(it)}}
-            }
-            val model=RoformerEngine.Model.read(File(root,"wind-production.onnx"),File(root,"model-manifest.json"))
-            val installed=RoformerModelStore(context).install(Uri.fromFile(model.file),Uri.fromFile(File(root,"model-manifest.json")),model.sha)
-            val catalog=DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
-            val candidate=if(model.spec.samples==176400 && catalog.none { it.target=="wind" && it.sha==model.sha }) mapOf("wind" to installed) else null
             val frames=220500 // five seconds exercises more than one mobile SW window
             val input=File(root,"input.wav")
             DataOutputStream(input.outputStream().buffered()).use{out->
@@ -40,11 +33,38 @@ class AdvancedPipelineRuntimeTest {
             }
             val stages=mutableSetOf<String>()
             val swProgress=mutableListOf<Long>()
-            val result=RoformerOnlyPipeline(context).separateUsing(Uri.fromFile(input),File(root,"pipeline"),setOf("wind"),sw,progress={stage,done,_->if(stage.startsWith("1/3 ")) swProgress.add(done); if(stage.matches(Regex("[123]/3 .*"))) stages.add(stage)},candidateSpecialists=candidate)
+            val pipeline=RoformerOnlyPipeline(context)
+            val progress:(String,Long,Long)->Unit={stage,done,_->
+                if(stage.startsWith("1/3 ")) swProgress.add(done)
+                if(stage.matches(Regex("[123]/3 .*"))) stages.add(stage.substringBefore(" "))
+            }
+            val initial=pipeline.baseUsing(Uri.fromFile(input),File(root,"sw-only"),sw,progress=progress)
+            check(initial.valid() && initial.active==initial.base && initial.other.isEmpty() && initial.drums.isEmpty())
+            check(stages==setOf("1/3"))
             check(swProgress.count { it>0 }>=2 && swProgress.last()==frames.toLong())
+            val hashes=initial.base.mapValues { (_,file)->java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toList() }
+            stages.clear()
+            // Drums can run first, without installing any Other specialist for this session.
+            val drumOnly=pipeline.refineDrums(initial,File(root,"drums-only"),progress=progress)
+            check(drumOnly.valid() && drumOnly.other.isEmpty() && drumOnly.active["other"]==initial.base["other"])
+            check(stages==setOf("3/3") && drumOnly.base==initial.base)
+            stages.clear()
+            for(name in listOf("wind-production.onnx","model-manifest.json")){
+                context.assets.open("roformer-test/"+name).use{input->File(root,name).outputStream().use{input.copyTo(it)}}
+            }
+            val model=RoformerEngine.Model.read(File(root,"wind-production.onnx"),File(root,"model-manifest.json"))
+            val installed=RoformerModelStore(context).install(Uri.fromFile(model.file),Uri.fromFile(File(root,"model-manifest.json")),model.sha)
+            val catalog=DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
+            val candidate=if(model.spec.samples==176400 && catalog.none { it.target=="wind" && it.sha==model.sha }) mapOf("wind" to installed) else null
+            val result=pipeline.otherUsing(drumOnly,File(root,"other-only"),setOf("wind"),progress=progress,candidateSpecialists=candidate)
+            check(stages==setOf("2/3") && result.base==initial.base && result.drums==drumOnly.drums)
+            check(initial.base.mapValues { (_,file)->java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toList() }==hashes)
+            stages.clear()
+            check(pipeline.refineDrums(result,File(root,"unused-drum"),progress=progress)==result)
+            check(pipeline.otherUsing(result,File(root,"unused-other"),setOf("wind"),progress=progress,candidateSpecialists=candidate)==result)
+            check(stages.isEmpty())
             val base=result.base
             check(result.valid() && result.other.keys==setOf("wind") && result.drums.keys==DrumSepEngine.names.toSet())
-            check(stages.map { it.substringBefore(" ") }.toSet()==setOf("1/3","2/3","3/3"))
             check(result.active.keys==setOf("bass","vocals","guitar","piano","kick","snare","cymbals","toms","drums_residual","wind","other_residual"))
             check(result.active.values.all{it.length()==44L+frames*4})
             for(name in listOf("bass","vocals","guitar","piano"))check(result.active[name]==base[name])
