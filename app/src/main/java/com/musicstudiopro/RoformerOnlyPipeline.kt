@@ -69,7 +69,8 @@ internal class RoformerOnlyPipeline(private val context:Context) {
     }
 
     internal fun separateUsing(uri:Uri,dir:File,targets:Set<String>,sw:MultiRoformerEngine.Model,
-        cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->}):Output {
+        cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->},
+        candidateSpecialists:Map<String,RoformerEngine.Model>?=null):Output {
         validateOtherTargets(targets)
         fun memoryBoundary(stage:String) {
             if(cancelled()) throw java.util.concurrent.CancellationException()
@@ -87,7 +88,14 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         val catalog=DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
             .associateBy { it.target }
         val installed=RoformerModelStore(context).installed()
-        val models=targets.sorted().map { target ->
+        val models=if(candidateSpecialists!=null) {
+            // Internal fixture injection only; public separate() always uses the pinned catalog.
+            require(candidateSpecialists.keys==targets)
+            targets.sorted().map { target -> candidateSpecialists.getValue(target).also { model ->
+                require(model.target==target && !model.diagnostic && model.spec.samples==176400)
+                ModelManager.verifyDigest(model.file,model.sha)
+            } }
+        } else targets.sorted().map { target ->
             val entry=catalog.getValue(target)
             val model=installed.firstOrNull { it.target==target && it.sha==entry.sha && !it.diagnostic }
                 ?: error("Install the audited $target model in Download AI models.")
