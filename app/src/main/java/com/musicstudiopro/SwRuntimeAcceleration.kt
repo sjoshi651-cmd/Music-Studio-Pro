@@ -29,9 +29,13 @@ internal object SwRuntimePolicy {
         val max=Runtime.getRuntime().availableProcessors().coerceIn(1,4)
         if(context==null) return max
         if(hot(context) || !graphAllowed(context)) return minOf(2,max)
-        val choices=listOf(max,2,3).filter { it<=max }.distinct()
         val p=prefs(context)
-        return choices.firstOrNull { !p.contains("time-"+it) } ?: choices.minBy { p.getLong("time-"+it,Long.MAX_VALUE) }
+        return choose(max) { thread -> if(p.contains("time-"+thread)) p.getLong("time-"+thread,Long.MAX_VALUE) else null }
+    }
+    internal fun choose(max:Int,measurement:(Int)->Long?):Int {
+        require(max in 1..4)
+        val choices=listOf(max,2,3).filter { it<=max }.distinct()
+        return choices.firstOrNull { measurement(it)==null } ?: choices.minBy { measurement(it) ?: Long.MAX_VALUE }
     }
     fun record(context:Context?,threads:Int,nanos:Long,windows:Int) {
         if(context==null || windows<2 || nanos<=0 || hot(context) || !graphAllowed(context)) return
@@ -59,6 +63,7 @@ internal object SwSessionPool {
         generation++
         idle?.let { runCatching { it.close() } };idle=null
     }
+    fun clearOnWorker() { expiry.execute { clear() } }
     @Synchronized fun acquire(key:Key,create:()->Holder):Holder {
         val old=idle
         if(old!=null && old.key==key) {
