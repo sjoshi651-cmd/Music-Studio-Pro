@@ -14,14 +14,14 @@ import kotlin.math.*
 /** Candidate multi-head runtime. Activate only with a pinned, Android-parity-tested manifest.
  * The checkpoint itself is not an Android ONNX model. Never use a diagnostic conversion.
  */
-internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimeProfile.OPTIMIZED) {
+internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimeProfile.ADVANCED,private val context:Context?=null) {
     enum class RuntimeProfile(val maxThreads:Int,val graphOptimization:Boolean,val reuseBuffers:Boolean) {
-        BASELINE(2,false,false), THREADS4(4,false,false), GRAPH4(4,true,false), OPTIMIZED(4,true,true);
+        BASELINE(2,false,false), THREADS4(4,false,false), GRAPH4(4,true,false), OPTIMIZED(4,true,true), ADVANCED(4,true,true);
         fun threads()=Runtime.getRuntime().availableProcessors().coerceIn(1,maxThreads)
-        fun configure(opts:OrtSession.SessionOptions) {
-            opts.setIntraOpNumThreads(threads());opts.setInterOpNumThreads(1)
+        fun configure(opts:OrtSession.SessionOptions,threadCount:Int=threads(),graph:Boolean=graphOptimization) {
+            opts.setIntraOpNumThreads(threadCount);opts.setInterOpNumThreads(1)
             opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
-            opts.setOptimizationLevel(if(graphOptimization) OrtSession.SessionOptions.OptLevel.BASIC_OPT else OrtSession.SessionOptions.OptLevel.NO_OPT)
+            opts.setOptimizationLevel(if(graph) OrtSession.SessionOptions.OptLevel.BASIC_OPT else OrtSession.SessionOptions.OptLevel.NO_OPT)
             if(reuseBuffers) {
                 opts.addConfigEntry("session.disable_prepacking","1")
                 opts.addConfigEntry("session.intra_op.allow_spinning","0")
@@ -30,7 +30,7 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
         }
     }
     companion object {
-        fun inferenceThreads() = RuntimeProfile.OPTIMIZED.threads()
+        fun inferenceThreads() = RuntimeProfile.ADVANCED.threads()
         val swNames = listOf("bass","drums","other","vocals","guitar","piano")
         private const val SW_CHECKPOINT_SHA = "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
     }
@@ -152,6 +152,17 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
     /** Short mobile windows bound attention memory; all six outputs share one inference pass. */
     fun separate(model:Model,input:File,dir:File,cancelled:()->Boolean={false},
         progress:(Long,Long)->Unit={_,_->}):Map<String,File> {
+        val probe=profile==RuntimeProfile.ADVANCED && SwHardwareProbe.eligible(context)
+        return try { separateOnce(model,input,dir,cancelled,progress,probe) }
+        catch(e:OrtException) {
+            if(!probe || cancelled()) throw e
+            android.util.Log.w("SWProvider","Accelerated job failed; retry from original PCM on CPU",e)
+            separateOnce(model,input,dir,cancelled,progress,false)
+        }
+    }
+
+    private fun separateOnce(model:Model,input:File,dir:File,cancelled:()->Boolean,
+        progress:(Long,Long)->Unit,probe:Boolean):Map<String,File> {
         require(model.kind=="sw" && model.stems==swNames)
         val frames=AlignedWav.frames(input)
         require(!dir.exists() && requireNotNull(dir.parentFile).usableSpace >=
@@ -159,6 +170,17 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
         check(dir.mkdirs())
         val files=model.stems.associateWith { File(dir,it+".wav") }
         val streams=ArrayList<DataOutputStream>()
+        val pinned=linkedMapOf<String,OnnxTensor>()
+        val pinnedBuffers=linkedMapOf<String,FloatBuffer>()
+        var persistentInput:OnnxTensor?=null
+        var holder:SwSessionPool.Holder?=null
+        var successful=false
+        var cpuNanos=0L
+        var windows=0
+        val advanced=profile==RuntimeProfile.ADVANCED
+        val threads=if(advanced) SwRuntimePolicy.threads(context) else profile.threads()
+        val graph=profile.graphOptimization && (!advanced || context==null || SwRuntimePolicy.graphAllowed(context))
+        var nnapi=false
         try {
             for(name in model.stems) {
                 val stream=DataOutputStream(files.getValue(name).outputStream().buffered())
@@ -171,64 +193,108 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
             val tail=Array(model.stems.size) { FloatArray(2*overlap) }
             val shape=longArrayOf(1,spec.frames.toLong(),spec.width.toLong())
             val env=OrtEnvironment.getEnvironment()
+            val count=spec.frames*spec.width
+            fun direct()=ByteBuffer.allocateDirect(Math.multiplyExact(count,4)).order(ByteOrder.nativeOrder()).asFloatBuffer()
             val reusableAudio=if(profile.reuseBuffers) FloatArray(2*window) else null
-            val reusableSpectral=if(profile.reuseBuffers) FloatArray(spec.frames*spec.width) else null
-            val reusableMask=if(profile.reuseBuffers) FloatArray(spec.frames*spec.width) else null
-            val reusableInput=if(profile.reuseBuffers) ByteBuffer.allocateDirect(Math.multiplyExact(spec.frames*spec.width,4)).order(ByteOrder.nativeOrder()).asFloatBuffer() else null
-            android.util.Log.i("SWMemory","Starting SW profile=${profile.name} threads=${profile.threads()} samples=${spec.samples}")
+            val reusableSpectral=if(profile.reuseBuffers) FloatArray(count) else null
+            val reusableMask=if(profile.reuseBuffers) FloatArray(count) else null
+            val reusableInput=if(profile.reuseBuffers) direct() else null
+            val pcmBytes=if(advanced) ByteArray(4*window) else null
+            val workspace=if(advanced) RoformerSpectral.Workspace(spec) else null
+            val reusableWave=if(advanced) FloatArray(2*window) else null
+            android.util.Log.i("SWMemory","Starting SW profile=${profile.name} threads=$threads graph=$graph native=${advanced && NativeAudioDsp.available} neon=${advanced && NativeAudioDsp.neonAvailable}")
             progress(0,frames)
             RandomAccessFile(input,"r").use { src ->
-                OrtSession.SessionOptions().use { opts ->
-                    profile.configure(opts)
-                    env.createSession(model.graph.absolutePath,opts).use { session ->
-                        require(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
-                        var start=0L
-                        while(start<frames) {
-                            if(cancelled()) throw java.util.concurrent.CancellationException()
-                            val valid=minOf(window.toLong(),frames-start).toInt()
-                            val last=start+valid==frames
-                            val emit=if(last)valid else stride
-                            val audio=reusableAudio?.also { it.fill(0f) } ?: FloatArray(2*window)
-                            src.seek(44+start*4)
-                            for(i in 0 until valid) for(ch in 0..1)
-                                audio[ch*window+i]=java.lang.Short.reverseBytes(src.readShort())/32768f
-                            val spectral=RoformerSpectral.encode(audio,spec,reusableSpectral ?: FloatArray(spec.frames*spec.width))
-                            val inputBuffer=reusableInput?.apply { clear();put(spectral);flip() } ?: FloatBuffer.wrap(spectral)
-                            OnnxTensor.createTensor(env,inputBuffer,shape).use { tensor ->
-                                CancellableOrt.run(session,mapOf("spectral" to tensor),model.outputs.toSet(),cancelled).use { result ->
-                                for(k in model.stems.indices) {
-                                    check(!cancelled())
-                                    val name=model.outputs[k]
-                                    val mask=reusableMask ?: FloatArray(spectral.size)
-                                        val value=result.get(name).get() as OnnxTensor
-                                        require(value.info.shape.contentEquals(shape))
-                                        val buf=value.floatBuffer
-                                        require(buf.remaining()==mask.size);buf.get(mask)
-                                    val wave=RoformerSpectral.reconstruct(spectral,mask,spec)
-                                    for(i in 0 until emit) for(ch in 0..1) {
-                                        val weight=if(start>0 && i<overlap)(i+1f)/(overlap+1f) else 1f
-                                        val value=if(weight<1f)tail[k][ch*overlap+i]*(1-weight)+wave[ch*window+i]*weight else wave[ch*window+i]
-                                        require(value.isFinite())
-                                        streams[k].writeShort(java.lang.Short.reverseBytes((value.coerceIn(-1f,1f)*32767).roundToInt().toShort()).toInt())
-                                    }
-                                    if(!last) for(ch in 0..1)
-                                        wave.copyInto(tail[k],ch*overlap,ch*window+stride,ch*window+window)
-                                }
-                                }
+                fun encodeAt(start:Long,valid:Int):FloatArray {
+                    val audio=reusableAudio?.also { it.fill(0f) } ?: FloatArray(2*window)
+                    src.seek(44+start*4)
+                    if(pcmBytes!=null) {
+                        src.readFully(pcmBytes,0,valid*4)
+                        if(!NativeAudioDsp.unpack(pcmBytes,audio,valid,window)) {
+                            for(i in 0 until valid) for(ch in 0..1) {
+                                val p=4*i+2*ch
+                                val v=(pcmBytes[p].toInt() and 255) or (pcmBytes[p+1].toInt() shl 8)
+                                audio[ch*window+i]=v.toShort()/32768f
                             }
-                            progress(start+emit,frames)
-                            if(last)break
-                            start+=stride
                         }
+                    } else for(i in 0 until valid) for(ch in 0..1)
+                        audio[ch*window+i]=java.lang.Short.reverseBytes(src.readShort())/32768f
+                    return RoformerSpectral.encode(audio,spec,reusableSpectral ?: FloatArray(count),workspace,advanced)
+                }
+                if(probe) {
+                    val first=encodeAt(0,minOf(window.toLong(),frames).toInt())
+                    nnapi=SwHardwareProbe.select(model,profile,threads,graph,first,cancelled)
+                }
+                if(cancelled()) throw java.util.concurrent.CancellationException()
+                val key=SwSessionPool.key(model,profile,threads,graph,nnapi)
+                holder=SwSessionPool.acquire(key) { SwSessionPool.create(model,profile,threads,graph,nnapi) }
+                val session=requireNotNull(holder).session
+                require(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
+                if(advanced) {
+                    persistentInput=OnnxTensor.createTensor(env,requireNotNull(reusableInput),shape)
+                    if(!nnapi) for(name in model.outputs) {
+                        val b=direct()
+                        pinnedBuffers[name]=b
+                        pinned[name]=OnnxTensor.createTensor(env,b,shape)
                     }
+                }
+                android.util.Log.i("SWProvider","Selected execution request: "+if(nnapi) "NNAPI (may include ORT CPU partitions)" else "CPU")
+                var start=0L
+                while(start<frames) {
+                    if(cancelled()) throw java.util.concurrent.CancellationException()
+                    val valid=minOf(window.toLong(),frames-start).toInt()
+                    val last=start+valid==frames
+                    val emit=if(last)valid else stride
+                    val spectral=encodeAt(start,valid)
+                    val inputBuffer=reusableInput?.apply { clear();put(spectral);flip() } ?: FloatBuffer.wrap(spectral)
+                    val tensor=persistentInput ?: OnnxTensor.createTensor(env,inputBuffer,shape)
+                    try {
+                        val before=android.os.SystemClock.elapsedRealtimeNanos()
+                        CancellableOrt.run(session,mapOf("spectral" to tensor),model.outputs.toSet(),cancelled,pinned).use { result ->
+                            cpuNanos+=android.os.SystemClock.elapsedRealtimeNanos()-before
+                            windows++
+                            for(k in model.stems.indices) {
+                                check(!cancelled())
+                                val name=model.outputs[k]
+                                val mask=reusableMask ?: FloatArray(spectral.size)
+                                val value=result.get(name).get() as OnnxTensor
+                                require(value.info.shape.contentEquals(shape))
+                                val buf=pinnedBuffers[name]?.duplicate()?.apply { clear() } ?: value.floatBuffer
+                                require(buf.remaining()==mask.size);buf.get(mask)
+                                val wave=RoformerSpectral.reconstruct(spectral,mask,spec,reusableWave ?: FloatArray(spec.samples*spec.channels),workspace,advanced)
+                                for(i in 0 until emit) for(ch in 0..1) {
+                                    val weight=if(start>0 && i<overlap)(i+1f)/(overlap+1f) else 1f
+                                    val value=if(weight<1f)tail[k][ch*overlap+i]*(1-weight)+wave[ch*window+i]*weight else wave[ch*window+i]
+                                    require(value.isFinite())
+                                    streams[k].writeShort(java.lang.Short.reverseBytes((value.coerceIn(-1f,1f)*32767).roundToInt().toShort()).toInt())
+                                }
+                                if(!last) for(ch in 0..1)
+                                    wave.copyInto(tail[k],ch*overlap,ch*window+stride,ch*window+window)
+                            }
+                        }
+                    } finally { if(persistentInput==null) tensor.close() }
+                    progress(start+emit,frames)
+                    if(last)break
+                    start+=stride
                 }
             }
             streams.forEach { it.close() }
             check(files.values.all { AlignedWav.valid(it,44100,frames) })
+            if(advanced && !nnapi && graph) SwRuntimePolicy.record(context,threads,cpuNanos,windows)
+            successful=true
             return files
         } catch(t:Throwable) {
             streams.forEach { runCatching { it.close() } }
             dir.deleteRecursively();throw t
-        } finally { streams.forEach { runCatching { it.close() } } }
+        } finally {
+            streams.forEach { runCatching { it.close() } }
+            pinned.values.forEach { runCatching { it.close() } }
+            persistentInput?.let { runCatching { it.close() } }
+            holder?.let { h ->
+                val keep=successful && advanced && !nnapi && context!=null && runCatching { SwRuntimePolicy.warmCacheAllowed(context) }.getOrDefault(false)
+                runCatching { SwSessionPool.release(h,keep) }
+            }
+        }
     }
+
 }
