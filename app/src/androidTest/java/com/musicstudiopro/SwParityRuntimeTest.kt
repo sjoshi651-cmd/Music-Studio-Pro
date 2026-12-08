@@ -7,6 +7,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.DataOutputStream
+import kotlin.math.roundToInt
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -33,6 +35,10 @@ class SwParityRuntimeTest {
     @Test fun sixOutputParity() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val model=candidate(context)
+        val args=InstrumentationRegistry.getArguments()
+        val profile=MultiRoformerEngine.RuntimeProfile.valueOf(args.getString("swProfile") ?: "OPTIMIZED")
+        val benchmark=args.getString("swBenchmark")=="true"
+        if(benchmark) check(profile.threads()==profile.maxThreads) { "Expected ${profile.maxThreads} available CPU threads, got ${profile.threads()}" }
         val s=model.spec
         check(s.samples==176400) // 4-second mobile window; exact checkpoint parity required
         fun floats(name:String):FloatArray {
@@ -58,9 +64,7 @@ class SwParityRuntimeTest {
         val shape=longArrayOf(1,s.frames.toLong(),s.width.toLong())
         val env=OrtEnvironment.getEnvironment()
         OrtSession.SessionOptions().use { opts ->
-            opts.setIntraOpNumThreads(MultiRoformerEngine.inferenceThreads());opts.setInterOpNumThreads(1)
-            opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
-            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+            profile.configure(opts)
             env.createSession(model.graph.absolutePath,opts).use { session ->
                 check(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
                 OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
@@ -77,6 +81,37 @@ class SwParityRuntimeTest {
                     }
                 }
             }
+        }
+        if(benchmark) {
+            val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"sw-benchmark-").toFile()
+            try {
+                val frames=220500
+                val audio=floats("input")
+                val input=File(root,"benchmark.wav")
+                DataOutputStream(input.outputStream().buffered()).use { out ->
+                    fun i(v:Int)=out.writeInt(Integer.reverseBytes(v))
+                    fun sh(v:Int)=out.writeShort(java.lang.Short.reverseBytes(v.toShort()).toInt())
+                    out.writeBytes("RIFF");i(36+frames*4);out.writeBytes("WAVEfmt ")
+                    i(16);sh(1);sh(2);i(44100);i(176400);sh(4);sh(16);out.writeBytes("data");i(frames*4)
+                    repeat(frames){n->
+                        for(ch in 0..1) sh((audio[ch*s.samples+n%s.samples].coerceIn(-1f,1f)*32767).roundToInt())
+                    }
+                }
+                // Same two-window input and same six outputs for every isolated profile.
+                repeat(2) { trial ->
+                    Runtime.getRuntime().gc()
+                    val before=android.os.SystemClock.elapsedRealtime()
+                    val result=MultiRoformerEngine(profile).separate(model,input,File(root,"trial-"+trial))
+                    val elapsed=android.os.SystemClock.elapsedRealtime()-before
+                    check(result.keys==MultiRoformerEngine.swNames.toSet())
+                    check(result.values.all { com.musicstudiopro.replacement.AlignedWav.valid(it,44100,frames) })
+                    val msg="profile=${profile.name} threads=${profile.threads()} trial=${trial+1} elapsed_ms=$elapsed audio_ms=5000"
+                    android.util.Log.i("SWBenchmark",msg)
+                    println("SW BENCH $msg")
+                    result.values.forEach { check(it.delete()) }
+                    check(File(root,"trial-"+trial).delete())
+                }
+            } finally { root.deleteRecursively() }
         }
     }
 }
