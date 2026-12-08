@@ -1,6 +1,15 @@
 package com.musicstudiopro
 
 import android.net.Uri
+import android.content.Intent
+import android.os.PowerManager
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
@@ -38,7 +47,7 @@ class AdvancedPipelineRuntimeTest {
                 if(stage.startsWith("1/3 ")) swProgress.add(done)
                 if(stage.matches(Regex("[123]/3 .*"))) stages.add(stage.substringBefore(" "))
             }
-            val initial=pipeline.baseUsing(Uri.fromFile(input),File(root,"sw-only"),sw,progress=progress)
+            val initial=screenOffSw(pipeline,Uri.fromFile(input),File(root,"sw-only"),sw,progress)
             check(initial.valid() && initial.active==initial.base && initial.other.isEmpty() && initial.drums.isEmpty())
             check(stages==setOf("1/3"))
             check(swProgress.count { it>0 }>=2 && swProgress.last()==frames.toLong())
@@ -81,4 +90,69 @@ class AdvancedPipelineRuntimeTest {
             }
         }finally{root.deleteRecursively()}
     }
+
+    /** Real two-window SW inference on a stopped Activity, protected by the production foreground service. */
+    private fun screenOffSw(pipeline:RoformerOnlyPipeline,uri:Uri,dir:File,sw:MultiRoformerEngine.Model,
+        progress:(String,Long,Long)->Unit):RoformerOnlyPipeline.Output {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val context=instrumentation.targetContext
+        val power=context.getSystemService(PowerManager::class.java)
+        fun shell(command:String) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+        }
+        fun waitFor(description:String,predicate:()->Boolean) {
+            val end=android.os.SystemClock.elapsedRealtime()+30000
+            while(!predicate() && android.os.SystemClock.elapsedRealtime()<end) Thread.sleep(100)
+            check(predicate()) { description }
+        }
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        val activity=instrumentation.startActivitySync(Intent(context,ProcessingProbeActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as ProcessingProbeActivity
+        val go=CountDownLatch(1)
+        val finished=CountDownLatch(1)
+        val progressedWhileLocked=AtomicBoolean(false)
+        val result=AtomicReference<Result<RoformerOnlyPipeline.Output>>()
+        var job:kotlinx.coroutines.Job?=null
+        try {
+            instrumentation.runOnMainSync {
+                job=ProcessingProgress.launch(activity,activity.lifecycleScope,"BS-RoFormer SW",{}) {
+                    val running=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                    try {
+                        result.set(runCatching {
+                            withContext(Dispatchers.IO) {
+                                check(go.await(60,TimeUnit.SECONDS))
+                                pipeline.baseUsing(uri,dir,sw,cancelled={running?.isActive==false},progress={name,done,total ->
+                                    ProcessingProgress.report(name,done,total)
+                                    if(done>0 && !power.isInteractive && activity.stopped) progressedWhileLocked.set(true)
+                                    progress(name,done,total)
+                                })
+                            }
+                        })
+                    } finally { finished.countDown() }
+                }
+            }
+            waitFor("Foreground service failed to acquire processing protection") {
+                val id=ProcessingProgress.current?.id
+                id!=null && ProcessingForegroundService.protectedTaskId==id
+            }
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("Screen did not turn off or Activity did not stop") { !power.isInteractive && activity.stopped }
+            go.countDown()
+            check(finished.await(8,TimeUnit.MINUTES)) { "Screen-off SW timed out" }
+            check(!power.isInteractive && progressedWhileLocked.get()) { "No real SW inference progress while screen off" }
+            val output=requireNotNull(result.get()).getOrThrow()
+            check(output.valid())
+            android.util.Log.i("ProcessingProbe","SCREEN_OFF_SW PASS: six aligned stems completed while display off")
+            return output
+        } finally {
+            go.countDown()
+            job?.cancel()
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            instrumentation.runOnMainSync { activity.finish() }
+            waitFor("Foreground service protection not released") { ProcessingForegroundService.protectedTaskId==0L }
+        }
+    }
+
 }
