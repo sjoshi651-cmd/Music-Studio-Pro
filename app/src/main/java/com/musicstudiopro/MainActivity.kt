@@ -335,6 +335,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inspect: Button
     private lateinit var identify: Button
     private lateinit var separate: Button
+    private lateinit var continueOther: Button
+    private lateinit var continueDrums: Button
     private lateinit var stems: LinearLayout
     private var separating = false
     private var identificationJob: kotlinx.coroutines.Job? = null
@@ -536,7 +538,7 @@ class MainActivity : AppCompatActivity() {
             selected = uri
             selectedStems.clear()
             stems.removeAllViews()
-            separate.isEnabled = !separating
+            refreshSeparationButtons()
             selectedInstruments.clear()
             instruments.removeAllViews()
             identify.isEnabled = true
@@ -631,11 +633,23 @@ class MainActivity : AppCompatActivity() {
         instruments = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(instruments)
         separate = Button(this).apply {
-            text = "4. Separate stems offline — BS-RoFormer"
+            text = "4. Separate Stems Offline — BS-RoFormer SW"
             isEnabled = false
             setOnClickListener { separateAudio() }
         }
         root.addView(separate)
+        continueOther = Button(this).apply {
+            text = "Continue to Other Separation (Optional)"
+            isEnabled = false
+            setOnClickListener { separateAudio(2) }
+        }
+        root.addView(continueOther)
+        continueDrums = Button(this).apply {
+            text = "Continue to Drums Separation (Optional)"
+            isEnabled = false
+            setOnClickListener { separateAudio(3) }
+        }
+        root.addView(continueDrums)
         root.addView(Button(this).apply {
             text = "Cancel stem separation"
             setOnClickListener { separationCancelled?.let { it.set(true); status.text = "Cancelling separation… native inference will stop as soon as possible." } }
@@ -696,8 +710,9 @@ class MainActivity : AppCompatActivity() {
                 "1. Import audio: select a song from your phone. Use Play / pause original to listen.",
                 "2. Inspect audio: check BPM and key.",
                 "3. Identify instruments: wait for detection. Confidence scores are estimates.",
-                "4. Separate stems offline: SW separates six base stems; selected audited specialists process Other only; DrumSep processes Drums only.",
-                "Install approved SW, selected audited specialist models and DrumSep before running separation. The candidate will not use a legacy fallback.",
+                "4. Separate Stems Offline runs only BS-RoFormer SW and displays six usable stems.",
+                "Continue to Other Separation (optional): selected audited specialists process only the original Other stem. Continue to Drums Separation (optional): DrumSep processes only the original Drums stem. Either may be skipped or run first.",
+                "SW and DrumSep are bundled. Download specialist models only if you want optional Other refinement. You can mix, convert MIDI, replace and export without either refinement.",
                 "Overlapping groups and individual targets cannot be selected together. Refined children and a residual replace their parent in the mix.",
                 "Instrument Library: import or download SF2 soundpacks.",
                 "Internet is needed only for optional downloads. Audio processing stays offline.",
@@ -1196,27 +1211,44 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
     }
-    private fun separateAudio() {
+    private fun refreshSeparationButtons() {
+        if(!::separate.isInitialized || !::continueOther.isInitialized || !::continueDrums.isInitialized) return
+        val output=roformerCache?.takeIf { it.generation==importGeneration }?.output
+        separate.isEnabled=selected!=null && !separating
+        separate.text="4. Separate Stems Offline — BS-RoFormer SW"
+        continueOther.isEnabled=output!=null && !separating
+        continueOther.text="Continue to Other Separation (Optional)"
+        continueDrums.isEnabled=output!=null && output.drums.isEmpty() && !separating
+        continueDrums.text=if(output?.drums?.isNotEmpty()==true) "Drums Separation Complete" else "Continue to Drums Separation (Optional)"
+    }
+
+    private fun separateAudio(stage:Int=1) {
         val uri=selected ?: return
         if(operationBusy()) return
+        require(stage in 1..3)
+        val generation=importGeneration
+        val cached=roformerCache?.takeIf { it.generation==generation }?.output
+        if(stage!=1 && cached==null) {
+            status.text="Complete Separate Stems Offline (SW) first."
+            return
+        }
         val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
         separationCancelled=cancel
-        val generation=importGeneration
-        val cached=roformerCache
         val configured=chosenRoformer.toSet()
         val labels=selectedInstruments.toSet()
         val root=File(filesDir,"stems/roformer-"+java.util.UUID.randomUUID())
         var unpublished=false
         separating=true
-        separate.isEnabled=false
+        refreshSeparationButtons()
+        val running=when(stage) { 1->separate; 2->continueOther; else->continueDrums }
         val started=android.os.SystemClock.elapsedRealtime()
-        var phase="Verifying offline model files"
+        var phase=when(stage) { 1->"Verifying SW"; 2->"Preparing Other separation"; else->"Preparing Drums separation" }
         fun updateSeparationStatus() {
             if(importGeneration!=generation) return
             val elapsed=(android.os.SystemClock.elapsedRealtime()-started)/1000
             val message=if(cancel.get()) "Cancelling separation…" else phase
             status.text="$message — ${elapsed/60}m ${elapsed%60}s elapsed"
-            separate.text=if(cancel.get()) "Cancelling…" else "Separating offline… ${elapsed/60}m ${elapsed%60}s"
+            running.text=if(cancel.get()) "Cancelling…" else "Separating offline… ${elapsed/60}m ${elapsed%60}s"
         }
         val heartbeat=object:Runnable {
             override fun run() {
@@ -1232,16 +1264,21 @@ class MainActivity : AppCompatActivity() {
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val result=withContext(Dispatchers.IO) {
                     runCatching {
-                        val targets=requestedOtherTargets(configured,labels)
-                        cached?.takeIf { it.generation==generation && it.output.other.keys==targets && it.output.valid() }?.output
-                            ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,targets,
-                                cancelled={cancel.get() || job?.isActive==false},
-                                progress={stage,done,total->runOnUiThread {
-                                    if(importGeneration==generation && !cancel.get()) {
-                                        phase=if(total>0) "$stage: ${done*100/total}%" else stage
-                                        updateSeparationStatus()
-                                    }
-                                }}).also { unpublished=true }
+                        val pipeline=RoformerOnlyPipeline(this@MainActivity)
+                        val cancelled={cancel.get() || job?.isActive==false}
+                        val progress:(String,Long,Long)->Unit={name,done,total->runOnUiThread {
+                            if(importGeneration==generation && separationCancelled===cancel && !cancel.get()) {
+                                phase=if(total>0) "$name: ${done*100/total}%" else name
+                                updateSeparationStatus()
+                            }
+                        }}
+                        val output=when(stage) {
+                            1 -> pipeline.separateBase(uri,root,cancelled,progress)
+                            2 -> pipeline.refineOther(requireNotNull(cached),root,requestedOtherTargets(configured,labels),cancelled,progress)
+                            else -> pipeline.refineDrums(requireNotNull(cached),root,cancelled,progress)
+                        }
+                        unpublished=root.exists()
+                        output
                     }
                 }
                 if(importGeneration!=generation || cancel.get()) {
@@ -1255,10 +1292,20 @@ class MainActivity : AppCompatActivity() {
                     clearReplacement()
                     releasePlayback()
                     stems.removeAllViews()
+                    val previousSelection=selectedStems.toSet()
                     selectedStems.clear()
                     val base=output.active
-                    selectedStems.addAll(labels.mapNotNull { targetFor(it,base.keys) })
-                    status.text="Non-overlapping mix ready: "+base.size+" active stems. Other specialists: "+output.other.size
+                    if(stage==1) selectedStems.addAll(labels.mapNotNull { targetFor(it,base.keys) })
+                    else {
+                        selectedStems.addAll(previousSelection.intersect(base.keys))
+                        if("other" in previousSelection && output.other.isNotEmpty()) selectedStems.addAll(output.other.keys+"other_residual")
+                        if("drums" in previousSelection && output.drums.isNotEmpty()) selectedStems.addAll(output.drums.keys+"drums_residual")
+                    }
+                    status.text=when(stage) {
+                        1 -> "SW complete: six stems ready. Other and Drums refinement are optional."
+                        2 -> "Other separation complete. Drums refinement remains optional. ${base.size} active stems."
+                        else -> "Drums separation complete. Other refinement remains optional. ${base.size} active stems."
+                    }
                     stems.addView(TextView(this@MainActivity).apply { text="Active stems — mix and MIDI selection" })
                     addGroupPreview(base)
                     addMidiConversion(base)
@@ -1278,14 +1325,13 @@ class MainActivity : AppCompatActivity() {
                         stems.addView(TextView(this@MainActivity).apply { text=name })
                         addStemPreview(file)
                     }
-                }.onFailure { status.text=it.message ?: "RoFormer separation failed" }
+                }.onFailure { status.text=it.message ?: "Separation failed. Previous stems retained." }
             } finally {
                 playbackHandler.removeCallbacks(heartbeat)
                 if(unpublished) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { root.deleteRecursively() }
                 separationCancelled=null
                 separating=false
-                separate.text="4. Separate stems offline — BS-RoFormer"
-                separate.isEnabled=selected!=null
+                refreshSeparationButtons()
             }
         }
     }
@@ -1365,41 +1411,24 @@ class MainActivity : AppCompatActivity() {
         val generation = importGeneration
         val epoch = detectionEpoch
         val cached=roformerCache
-        val configured=chosenRoformer.toSet()
-        val labels=selectedInstruments.toSet()
-        val root=File(filesDir,"stems/roformer-"+java.util.UUID.randomUUID())
         val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
         auditionCancel = cancel
         auditionLoading = button
         button.text = "Cancel"
-        status.text = "Preparing $label offline (three-stage separation)..."
+        status.text = "Preparing $label from separated stems..."
         auditionJob = lifecycleScope.launch {
             val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-            var unpublished=false
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val cancelled = { cancel.get() || job?.isActive == false }
-                    fun checkCancelled() {
-                        if (cancelled()) throw java.util.concurrent.CancellationException("Preview cancelled")
-                    }
-                    fun progress(stage: String, done: Long, total: Long) {
-                        runOnUiThread {
-                            if (!cancel.get() && importGeneration == generation && detectionEpoch == epoch &&
-                                auditionLoading === button)
-                                status.text = "Preparing $label — $stage: $done/$total"
-                        }
-                    }
-                    checkCancelled()
-                    val targets=requestedOtherTargets(configured,labels+label)
-                    val output=cached?.takeIf { it.generation==generation && it.output.other.keys==targets && it.output.valid() }?.output
-                        ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,targets,cancelled,::progress)
-                            .also { unpublished=true }
-                    checkCancelled()
+                    val output=cached?.takeIf { it.generation==generation && it.output.valid() }?.output
+                        ?: error("Run Separate Stems Offline first.")
                     val baseName=InstrumentPreviewTarget.baseName(target)
                     val file=when {
                         target in output.drums -> output.drums.getValue(target)
                         baseName!=null && baseName in output.base -> output.base.getValue(baseName)
                         target in output.other -> output.other.getValue(target)
+                        target in DrumSepEngine.names -> error("Use Continue to Drums Separation (Optional) to create this stem.")
+                        target in RoformerOnlyPipeline.otherTargets -> error("Use Continue to Other Separation (Optional) with this specialist selected.")
                         else -> error("No individual estimate for $label")
                     }
                     require(com.musicstudiopro.replacement.AlignedWav.valid(file,44100,output.frames))
@@ -1407,8 +1436,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (cancel.get() || importGeneration != generation || detectionEpoch != epoch || auditionLoading !== button)
                     return@launch
-                roformerCache=PipelineCache(generation,result.output)
-                unpublished=false
                 auditionLoading = null
                 auditionCancel = null
                 auditionButton = button
@@ -1442,7 +1469,6 @@ class MainActivity : AppCompatActivity() {
                     status.text = if (cancel.get() || e is java.util.concurrent.CancellationException) "Instrument preview cancelled."
                         else e.message ?: "Instrument preview failed."
             } finally {
-                if(unpublished) root.deleteRecursively()
                 if (auditionLoading === button) {
                     auditionLoading = null
                     button.text = "Play"
