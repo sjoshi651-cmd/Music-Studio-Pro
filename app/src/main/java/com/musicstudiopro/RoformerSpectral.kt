@@ -11,7 +11,8 @@ object RoformerSpectral {
         val bins=n/2+1
         val width=bins*channels*2
     }
-    private fun fft(r:DoubleArray,i:DoubleArray,inverse:Boolean) {
+    private fun fft(r:DoubleArray,i:DoubleArray,inverse:Boolean,native:Boolean) {
+        if(native && NativeAudioDsp.fft(r,i,inverse)) return
         val n=r.size
         var j=0
         for(k in 1 until n){
@@ -45,13 +46,27 @@ object RoformerSpectral {
         val q=((p%period)+period)%period
         return if(q<n)q else period-q
     }
-    fun encode(audio:FloatArray,s:Spec,out:FloatArray=FloatArray(s.frames*s.width)):FloatArray {
+    /** Job-local workspace: never share between simultaneous inference workers. */
+    class Workspace(val spec:Spec) {
+        internal val w=window(spec)
+        internal val r=DoubleArray(spec.n)
+        internal val i=DoubleArray(spec.n)
+        internal val sum=DoubleArray(spec.samples)
+        internal val norm=DoubleArray(spec.samples).also { a ->
+            for(t in 0 until spec.frames) for(k in 0 until spec.n) {
+                val p=t*spec.hop+k-spec.n/2
+                if(p in 0 until spec.samples) a[p]+=w[k]*w[k]
+            }
+        }
+    }
+    fun encode(audio:FloatArray,s:Spec,out:FloatArray=FloatArray(s.frames*s.width),workspace:Workspace?=null,native:Boolean=false):FloatArray {
         require(audio.size==s.samples*s.channels && out.size==s.frames*s.width)
-        val w=window(s);val r=DoubleArray(s.n);val i=DoubleArray(s.n)
+        require(workspace==null || workspace.spec==s)
+        val w=workspace?.w ?: window(s);val r=workspace?.r ?: DoubleArray(s.n);val i=workspace?.i ?: DoubleArray(s.n)
         val scale=if(s.normalized)1/sqrt(s.n.toDouble()) else 1.0
         for(t in 0 until s.frames) for(c in 0 until s.channels){
             for(k in 0 until s.n){r[k]=audio[c*s.samples+reflect(t*s.hop+k-s.n/2,s.samples)]*w[k];i[k]=0.0}
-            fft(r,i,false)
+            fft(r,i,false,native)
             for(f in 0 until s.bins){
                 val p=t*s.width+2*(f*s.channels+c)
                 out[p]=(r[f]*scale).toFloat();out[p+1]=(i[f]*scale).toFloat()
@@ -59,19 +74,16 @@ object RoformerSpectral {
         }
         return out
     }
-    fun reconstruct(spectral:FloatArray,mask:FloatArray,s:Spec):FloatArray {
+    fun reconstruct(spectral:FloatArray,mask:FloatArray,s:Spec,out:FloatArray=FloatArray(s.samples*s.channels),workspace:Workspace?=null,native:Boolean=false):FloatArray {
         require(spectral.size==s.frames*s.width && mask.size==spectral.size)
-        val out=FloatArray(s.samples*s.channels)
-        val w=window(s);val r=DoubleArray(s.n);val i=DoubleArray(s.n)
-        val norm=DoubleArray(s.samples)
+        require(out.size==s.samples*s.channels && (workspace==null || workspace.spec==s))
+        val ws=workspace ?: Workspace(s)
+        val w=ws.w;val r=ws.r;val i=ws.i
+        val norm=ws.norm
         val scale=if(s.normalized)1/sqrt(s.n.toDouble()) else 1.0/s.n
-        for(t in 0 until s.frames) for(k in 0 until s.n){
-            val p=t*s.hop+k-s.n/2
-            if(p in 0 until s.samples)norm[p]+=w[k]*w[k]
-        }
         require(norm.all{it>1e-11})
         for(c in 0 until s.channels){
-            val sum=DoubleArray(s.samples)
+            val sum=ws.sum.also { it.fill(0.0) }
             for(t in 0 until s.frames){
                 r.fill(0.0);i.fill(0.0)
                 for(f in 0 until s.bins){
@@ -83,7 +95,7 @@ object RoformerSpectral {
                     if(f>0 && f<s.n/2){r[s.n-f]=r[f];i[s.n-f]=-i[f]}
                 }
                 i[0]=0.0;i[s.n/2]=0.0
-                fft(r,i,true)
+                fft(r,i,true,native)
                 for(k in 0 until s.n){
                     val p=t*s.hop+k-s.n/2
                     if(p in 0 until s.samples)sum[p]+=r[k]*w[k]*scale
