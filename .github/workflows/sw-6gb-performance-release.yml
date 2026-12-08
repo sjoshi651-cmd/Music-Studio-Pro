@@ -235,7 +235,8 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 12288 -cores 4
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 12288
+          cores: 4
           ram-size: 6144M
           disable-animations: true
           script: bash .github/scripts/sw-6gb-benchmark.sh && bash .github/scripts/android-runtime-diagnostics.sh
