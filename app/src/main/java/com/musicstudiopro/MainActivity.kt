@@ -137,7 +137,7 @@ class MainActivity : AppCompatActivity() {
                 com.musicstudiopro.replacement.PcmMixRenderer.Track(pcm)
             }
             return com.musicstudiopro.replacement.FullTrackRenderer(File(cacheDir,"stem-group-mixes"))
-                .render(tracks,44100,frames,cancelled)
+                .render(tracks,44100,frames,cancelled){ ProcessingProgress.report("Mix rendering",(it*100000).toLong(),100000) }
         } finally { dir.deleteRecursively() }
     }
     private fun addGroupPreview(files: Map<String, File>) {
@@ -156,7 +156,7 @@ class MainActivity : AppCompatActivity() {
             val epoch = groupEpoch
             button.isEnabled = false
             status.text = "Preparing synchronized preview..."
-            groupJob = lifecycleScope.launch {
+            groupJob = launchTracked("Preparing selected-stem mix") {
                 val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val result = withContext(Dispatchers.IO) { runCatching { renderGroup(inputs) { job?.isActive == false } } }
                 if (epoch == groupEpoch) {
@@ -331,6 +331,12 @@ class MainActivity : AppCompatActivity() {
     }
     private var selected: Uri? = null
     private lateinit var status: TextView
+    private lateinit var processTime: TextView
+    private fun launchTracked(label:String, extra:((String)->Unit)?=null, block:suspend kotlinx.coroutines.CoroutineScope.()->Unit):kotlinx.coroutines.Job =
+        ProcessingProgress.launch(this,lifecycleScope,label,{ text ->
+            if(::processTime.isInitialized) processTime.text=text
+            extra?.invoke(text)
+        },block)
     private lateinit var play: Button
     private lateinit var inspect: Button
     private lateinit var identify: Button
@@ -441,7 +447,7 @@ class MainActivity : AppCompatActivity() {
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
             pause.set(true);message.text="Pausing...";it.isEnabled=false
         }
-        lifecycleScope.launch{
+        launchTracked("Download specialist models", { message.text=it }) {
             var completed=0
             try{
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
@@ -450,6 +456,7 @@ class MainActivity : AppCompatActivity() {
                         if(pause.get() || job?.isActive==false)throw ModelDownloadCatalog.Paused()
                         var last=-1
                         DriveRoformerDownloads.install(this@MainActivity,entry,token,{pause.get() || job?.isActive==false}){done,total->
+                            ProcessingProgress.report("Download "+(index+1)+"/"+queue.size+" — "+entry.target,done,total)
                             val percent=(done*100/total).toInt()
                             if(percent!=last){last=percent;runOnUiThread{
                                 if(dialog.isShowing && !pause.get()){
@@ -503,7 +510,7 @@ class MainActivity : AppCompatActivity() {
                     val sha=digest.text.toString().trim().lowercase()
                     advancedBusy=true
                     status.text="Verifying production model..."
-                    lifecycleScope.launch{
+                    launchTracked("Verify specialist model") {
                         try{
                             val result=withContext(Dispatchers.IO){runCatching{RoformerModelStore(this@MainActivity).install(model,uri,sha)}}
                             status.text=result.fold({"Installed "+it.target+"; select it in Advanced Model Manager."},{it.message ?: "Installation failed"})
@@ -513,7 +520,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private val drumPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null && !operationBusy()) lifecycleScope.launch {
+        if(uri!=null && !operationBusy()) launchTracked("Verify DrumSep model") {
             advancedBusy=true
             status.text="Verifying DrumSep model..."
             try {
@@ -559,7 +566,7 @@ class MainActivity : AppCompatActivity() {
         } }
         startupCleanupRunning = true
         val protectedExport = pendingExport ?: runCatching { com.musicstudiopro.replacement.ExportRecovery(this).load()?.file }.getOrNull()
-        lifecycleScope.launch {
+        launchTracked("Startup cleanup") {
             try {
                 withContext(Dispatchers.IO) {
                     runCatching { com.musicstudiopro.replacement.TemporaryWorkspaces.cleanupAtProcessStartup(cacheDir,protectedExport) }
@@ -600,6 +607,12 @@ class MainActivity : AppCompatActivity() {
         })
         status = TextView(this).apply { text = "Select an audio file to begin."; textSize = 16f }
         root.addView(status)
+        processTime=TextView(this).apply { textSize=15f;setPadding(0,12,0,12);text=ProcessingProgress.current?.estimate?.snapshot(android.os.SystemClock.elapsedRealtime()).orEmpty() }
+        root.addView(processTime)
+        if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("notification-asked",false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("notification-asked",true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),405)
+        }
         play = Button(this).apply {
             text = "Play / pause original"
             isEnabled = false
@@ -750,7 +763,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(actions.map{it.first}.toTypedArray()){_,index->
                 if(operationBusy())return@setItems
                 advancedBusy=true
-                lifecycleScope.launch {
+                launchTracked("Copy AI model") {
                     try{
                         status.text="Copying "+actions[index].first+"..."
                         val result=withContext(Dispatchers.IO){runCatching{actions[index].second()}}
@@ -789,12 +802,13 @@ class MainActivity : AppCompatActivity() {
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
             pause.set(true);message.text="Pausing...";it.isEnabled=false
         }
-        lifecycleScope.launch{
+        launchTracked("Download AI model", { message.text=it }) {
             try{
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val result=withContext(Dispatchers.IO){runCatching{
                     var last=-1
                     ModelDownloadCatalog.install(this@MainActivity,entry,{pause.get() || job?.isActive==false}){done,total->
+                        ProcessingProgress.report("Download AI model",done,total)
                         val percent=(done*100/total).toInt()
                         if(percent!=last){
                             last=percent
@@ -887,7 +901,7 @@ class MainActivity : AppCompatActivity() {
             return@registerForActivityResult
         }
         advancedBusy = true
-        lifecycleScope.launch {
+        launchTracked("Export WAV") {
             try {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
@@ -910,6 +924,7 @@ class MainActivity : AppCompatActivity() {
                                     if (n < 0) break
                                     output.write(buffer,0,n)
                                     total += n
+                                ProcessingProgress.report("Writing WAV",total,expected)
                                 }
                                 output.flush()
                                 total
@@ -931,6 +946,7 @@ class MainActivity : AppCompatActivity() {
                                     readB.readFully(b,0,n)
                                     check((0 until n).all { a[it]==b[it] }) { "Export verification mismatch" }
                                     remaining -= n
+                                    ProcessingProgress.report("Verifying exported WAV",expected-remaining,expected)
                                 }
                                 check(readB.read() == -1) { "Unexpected trailing export bytes" }
                             }
@@ -1005,7 +1021,7 @@ class MainActivity : AppCompatActivity() {
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
         advancedBusy = true
-        lifecycleScope.launch {
+        launchTracked("Reopen saved MIDI session") {
             val result = try {
                 withContext(Dispatchers.IO) {
                     runCatching { com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity).load() }
@@ -1159,7 +1175,7 @@ class MainActivity : AppCompatActivity() {
                 dialog.setOnDismissListener { releasePlayback() }
                 dialog.show()
                 dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener { paused.set(true); dialog.setMessage("Pausing at the next processing boundary...") }
-                midiJob = lifecycleScope.launch {
+                midiJob = launchTracked("Audio to MIDI", { dialog.setMessage(it) }) {
                     try {
                         val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                         val result = withContext(Dispatchers.IO) {
@@ -1175,7 +1191,10 @@ class MainActivity : AppCompatActivity() {
                                         val quarantine = File(directory,name+".invalid-"+java.util.UUID.randomUUID())
                                         check(destination.renameTo(quarantine)) { "Cannot quarantine incomplete MIDI: $name" }
                                     }
+                                    val targetSamples=com.musicstudiopro.replacement.AlignedWav.frames(file)*BasicPitchEngine.RATE/44100
+                                    ProcessingProgress.report("MIDI "+(index+1)+"/"+chosen.size+" — "+name,0,targetSamples)
                                     val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false || paused.get()},File(directory,name+".pitch-checkpoint")) { samples ->
+                                        ProcessingProgress.report("MIDI "+(index+1)+"/"+chosen.size+" — "+name,samples,targetSamples)
                                         runOnUiThread { if(importGeneration==generation) dialog.setMessage(
                                             "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
                                     }
@@ -1259,14 +1278,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
         heartbeat.run()
-        lifecycleScope.launch {
+        launchTracked(when(stage) { 1->"BS-RoFormer SW";2->"Other Separation";else->"Drums Separation" }) {
             try {
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val result=withContext(Dispatchers.IO) {
                     runCatching {
                         val pipeline=RoformerOnlyPipeline(this@MainActivity)
                         val cancelled={cancel.get() || job?.isActive==false}
-                        val progress:(String,Long,Long)->Unit={name,done,total->runOnUiThread {
+                        val progress:(String,Long,Long)->Unit={name,done,total->
+                            ProcessingProgress.report(name,done,total)
+                            runOnUiThread {
                             if(importGeneration==generation && separationCancelled===cancel && !cancel.get()) {
                                 phase=if(total>0) "$name: ${done*100/total}%" else name
                                 updateSeparationStatus()
@@ -1283,7 +1304,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if(importGeneration!=generation || cancel.get()) {
                     status.text="Separation cancelled. Previous stems retained."
-                    return@launch
+                    return@launchTracked
                 }
                 result.onSuccess { output ->
                     roformerCache=PipelineCache(generation,output)
@@ -1343,7 +1364,7 @@ class MainActivity : AppCompatActivity() {
         if (auditionButton != null) releasePlayback()
         identify.isEnabled=false
         status.text="Analyzing instruments offline..."
-        identificationJob = lifecycleScope.launch {
+        identificationJob = launchTracked("Identify instruments") {
             val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
             val result=withContext(Dispatchers.IO) { runCatching { InstrumentDetector(this@MainActivity).detect(uri,{job?.isActive==false}) } }
             if(selected==uri && generation==importGeneration && epoch==detectionEpoch) {
@@ -1416,7 +1437,7 @@ class MainActivity : AppCompatActivity() {
         auditionLoading = button
         button.text = "Cancel"
         status.text = "Preparing $label from separated stems..."
-        auditionJob = lifecycleScope.launch {
+        auditionJob = launchTracked("Prepare instrument preview") {
             val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -1435,7 +1456,7 @@ class MainActivity : AppCompatActivity() {
                     AuditionResult(file,output)
                 }
                 if (cancel.get() || importGeneration != generation || detectionEpoch != epoch || auditionLoading !== button)
-                    return@launch
+                    return@launchTracked
                 auditionLoading = null
                 auditionCancel = null
                 auditionButton = button
@@ -1514,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
         if (operationBusy()) return
         val generation = importGeneration
         inspect.isEnabled = false
-        inspectionJob = lifecycleScope.launch {
+        inspectionJob = launchTracked("Inspect audio") {
             val report = withContext(Dispatchers.IO) {
                 runCatching {
                     val metadata = MediaMetadataRetriever()
@@ -1524,7 +1545,13 @@ class MainActivity : AppCompatActivity() {
                     } finally { metadata.release() }
                     val analysis = MusicAnalysis()
                     val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                    val decoded = AudioDecoder.decode(this@MainActivity, uri, {job?.isActive == false}) { pcm, rate, channels -> analysis.accept(pcm, rate, channels) }
+                    var decodedFrames=0L
+                    val decoded = AudioDecoder.decode(this@MainActivity, uri, {job?.isActive == false}) { pcm, rate, channels ->
+                        analysis.accept(pcm, rate, channels)
+                        decodedFrames+=pcm.size/channels
+                        ProcessingProgress.report("Inspect audio",decodedFrames,(duration?.toLongOrNull() ?: 0L)*rate/1000)
+                    }
+                    ProcessingProgress.report("Finalizing BPM and key")
                     val music = analysis.finish()
                     val names = assets.list("models").orEmpty().sorted()
                     "Duration: " + (duration?.toLongOrNull()?.div(1000)?.toString() ?: "unknown") +
@@ -1558,8 +1585,8 @@ class MainActivity : AppCompatActivity() {
         playbackHandler.post(playbackTick)
     }
     override fun onStop() {
-        if (groupJob?.isActive == true) invalidateGroup()
-        if (auditionButton != null || auditionLoading != null) releasePlayback()
+        // Screen-off pauses playback only, not the active processing coroutine.
+        if (auditionButton != null && auditionLoading == null) releasePlayback()
         autoStart = false
         playbackHandler.removeCallbacks(playbackTick)
         runCatching { if (playbackReady && player?.isPlaying == true) player?.pause() }
