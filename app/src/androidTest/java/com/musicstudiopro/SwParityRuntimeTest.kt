@@ -34,7 +34,7 @@ class SwParityRuntimeTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val model=candidate(context)
         val s=model.spec
-        check(s.samples==588800)
+        check(s.samples==176400) // 4-second mobile window; exact checkpoint parity required
         fun floats(name:String):FloatArray {
             val b=ByteBuffer.wrap(context.assets.open("sw-reference/"+name+".f32").use { it.readBytes() })
                 .order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
@@ -58,7 +58,7 @@ class SwParityRuntimeTest {
         val shape=longArrayOf(1,s.frames.toLong(),s.width.toLong())
         val env=OrtEnvironment.getEnvironment()
         OrtSession.SessionOptions().use { opts ->
-            opts.setIntraOpNumThreads(1);opts.setInterOpNumThreads(1)
+            opts.setIntraOpNumThreads(MultiRoformerEngine.inferenceThreads());opts.setInterOpNumThreads(1)
             opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
             env.createSession(model.graph.absolutePath,opts).use { session ->
