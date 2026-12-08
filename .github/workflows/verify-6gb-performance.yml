@@ -1,0 +1,311 @@
+name: v1.1.1 exact-assets 6 GB performance verification
+on:
+  push:
+    branches: [roformer-only-pipeline]
+    paths: ['.github/workflows/verify-6gb-performance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          ref: 706953d675b327b4d07a3fab9d16286b923fdfc7
+
+      - name: Reclaim runner storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/system-images
+          sudo apt-get clean
+          df -h /
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Validate regression evidence checker before build
+        run: |
+          python .github/scripts/test_regression_evidence.py -v
+          python .github/scripts/regression-evidence.py
+          bash -n .github/scripts/android-runtime-diagnostics.sh
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install gdown onnx onnxruntime google-api-python-client google-auth
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Inspect FluidSynth Android archive
+        run: |
+          archive="$RUNNER_TEMP/fluidsynth-android.zip"
+          for attempt in 1 2 3; do
+            if gdown 1-vUMJXdfzwgz-bvqxc92PKIABLMgn7Q8 -O "$archive.tmp"; then
+              mv "$archive.tmp" "$archive"
+              break
+            fi
+            rm -f "$archive.tmp"
+            sleep 10
+          done
+          test -s "$archive"
+          echo "bd857239cceb9ac22e1b3702910b2639f77159be8262ea922a25fd34e66c8141  $archive" | sha256sum -c -
+          python - "$archive" <<'PY'
+          import zipfile, sys, struct, pathlib, tempfile, subprocess
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None, "Corrupt FluidSynth archive"
+              arm = []
+              headers = []
+              for entry in z.infolist():
+                  name = entry.filename
+                  if name.endswith(".h"):
+                      headers.append(name)
+                      print("HEADER:", name)
+                  if not name.endswith(".so"):
+                      continue
+                  with z.open(entry) as f:
+                      h = f.read(20)
+                  assert h[:4] == bytes.fromhex("7f454c46"), name
+                  machine = int.from_bytes(h[18:20], "little" if h[5] == 1 else "big")
+                  print("LIBRARY:", name, "ELF class:", h[4], "machine:", machine)
+                  if h[4] == 2 and h[5] == 1 and machine == 183:
+                      arm.append(name)
+                      with tempfile.TemporaryDirectory() as d:
+                          p = pathlib.Path(d) / pathlib.PurePosixPath(name).name
+                          p.write_bytes(z.read(entry))
+                          subprocess.run(["readelf", "-d", str(p)], check=True)
+              assert any("libfluidsynth" in n for n in arm), "ARM64 FluidSynth library missing"
+              assert any(pathlib.PurePosixPath(n).name == "fluidsynth.h" for n in headers), "FluidSynth headers missing"
+              root = pathlib.Path("app/src/main/cpp/fluidsynth")
+              for name in headers + arm:
+                  p = pathlib.PurePosixPath(name)
+                  assert not p.is_absolute() and ".." not in p.parts
+                  if name.startswith("include/") or name.startswith("lib/arm64-v8a/"):
+                      dest = root / name
+                      if name.startswith("lib/") and p.name != "libfluidsynth.so":
+                          dest = root / "dependencies" / "arm64-v8a" / p.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(z.read(name))
+              for name in z.namelist():
+                  if name.startswith("lib/x86_64/") and name.endswith(".so"):
+                      p = pathlib.PurePosixPath(name)
+                      assert len(p.parts) == 3
+                      dest = root / name if p.name == "libfluidsynth.so" else root / "dependencies" / "x86_64" / p.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(z.read(name))
+              print("FluidSynth ARM64 archive inspection passed")
+          PY
+
+      - name: Create model directories
+        run: |
+          mkdir -p app/src/main/assets/models
+          mkdir -p app/src/main/assets/soundfonts
+          mkdir -p app/libs
+
+      - name: Download ONNX Runtime Android
+        run: |
+          gdown 115vtgUPpmfvmUO83wRNGWvgBqs7_5iBd \
+            -O app/libs/onnxruntime-android-1.32.0.aar
+
+      - name: Download exact verified wind reference metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: mobile-evidence-wind
+          path: mobile-wind
+          github-token: ${{ github.token }}
+          run-id: '47995503438'
+
+      - name: Restore exact release APK assets and independent references
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,pathlib,hashlib,json,zipfile
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+          creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=["https://www.googleapis.com/auth/drive.file"])
+          drive=build("drive","v3",credentials=creds,cache_discovery=False)
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          def sha(p):
+              with p.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
+          def get(fid,name,digest):
+              p=temp/name
+              with p.open("wb") as f:
+                  d=MediaIoBaseDownload(f,drive.files().get_media(fileId=fid),chunksize=8*1024*1024)
+                  done=False
+                  while not done: _,done=d.next_chunk(num_retries=5)
+              assert sha(p)==digest,name
+              return p
+          apk=get("1GZEyBVPHXldjhx26KcqFlrLZS2R9ReVX","original-release.apk","a91ac4ecf01e64c380bf7ef2240277203762c53f1e3b7d63b31bab7fda55cc0c")
+          root=pathlib.Path("app/src/main")
+          with zipfile.ZipFile(apk) as z:
+              names=[n for n in z.namelist() if n.startswith("assets/") and not n.endswith("/")]
+              assert names and len(names)==len(set(names))
+              for n in names:
+                  assert ".." not in pathlib.PurePosixPath(n).parts and "demucs" not in n.lower()
+                  assert not n.startswith(("assets/sw-reference/","assets/roformer-test/"))
+                  z.extract(n,root)
+          assets=root/"assets"
+          manifest=json.loads((assets/"asset-sha256.json").read_text())
+          for name,digest in manifest.items():
+              assert sha(assets/name)==digest,name
+          sw=json.loads((assets/"models/sw/manifest.json").read_text())
+          approval=json.loads((assets/"multi-roformer-approved.json").read_text())
+          assert sw["android_verified"] is True and sw["android_evidence_run"]==47995503438
+          assert sha(assets/"models/sw/manifest.json")==approval["sw_manifest_sha256"]=="6b3c86d38ea02d571b5ee60f5d28d2cb026858b4242e70be200dc70bb01b2561"
+          for name,m in sw["files"].items():
+              assert sha(assets/"models/sw"/name)==m["sha256"]
+          cat=json.loads((assets/"private-model-catalog.json").read_text())
+          assert cat["source_run"]==47995503438 and cat["android_verified"] is True and len(cat["models"])==53
+          assert all(m["android_verified"] is True and m["android_evidence_run"]==47995503438 for m in cat["models"])
+          archive=get("160wGGXJDteJTxXVUitE9kjOlVggIRAFQ","sw-ref.zip","36e0e8919e49481d202fa3a0e99abfb5496793ec9634335e58342cbf56441741")
+          with zipfile.ZipFile(archive) as z:
+              for n in z.namelist():
+                  assert ".." not in pathlib.PurePosixPath(n).parts and n.startswith(("models/sw/","sw-reference/"))
+                  if n.startswith("sw-reference/"): z.extract(n,assets)
+          archive.unlink()
+          ref=json.loads(pathlib.Path("mobile-wind/mobile-wind-archive.json").read_text())
+          assert ref["run"]==47995503438
+          wind=get(ref["id"],"wind.zip",ref["sha256"])
+          with zipfile.ZipFile(wind) as z:
+              expected={"wind-production.onnx","model-manifest.json","input.f32","spectral.f32","mask.f32","waveform.f32"}
+              assert set(z.namelist())==expected and len(z.namelist())==len(expected)
+              z.extractall(assets/"roformer-test")
+          wind.unlink()
+          record=next(m for m in cat["models"] if m["target"]=="wind")
+          assert sha(assets/"roformer-test/wind-production.onnx")==record["onnx_sha256"]
+          assert sha(assets/"roformer-test/model-manifest.json")==record["manifest_sha256"]
+          # Reference report from the original 4 GB release test, not a second build.
+          name="Music-Studio-Pro-runtime-reports-47995503438-1.zip"
+          digest="f5f33f5e1e4d8dc20c5ba6b9782abc149bcbf2d11efc53952f2bd38062b5d324"
+          items=drive.files().list(q="trashed=false and name='"+name+"'",fields="files(id,sha256Checksum),nextPageToken").execute()
+          matches=[x for x in items.get("files",[]) if x.get("sha256Checksum")==digest]
+          if len(matches)==1:
+              get(matches[0]["id"],"baseline-4gb.zip",digest)
+              print("Original 4 GB baseline reports restored")
+          else:
+              print("::warning::Baseline report not accessible; 6 GB test will still run.")
+          print("Exact signed release assets and model references restored; no conversion.")
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/original-release.apk" | grep -F 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab'
+          rm "$RUNNER_TEMP/original-release.apk"
+
+      - name: Verify native input dependencies for both ABIs
+        run: python .github/scripts/native-preflight.py "$RUNNER_TEMP/fluidsynth-android.zip" app/libs/onnxruntime-android-1.32.0.aar
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Verify reference fixtures
+        run: |
+          for f in wind-production.onnx model-manifest.json input.f32 spectral.f32 mask.f32 waveform.f32; do
+            test -s "app/src/main/assets/roformer-test/$f"
+          done
+
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run identical Android regressions and three-stage inference on 6 GB
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -partition-size 12288
+          ram-size: 6144M
+          disable-animations: true
+          script: bash .github/scripts/android-runtime-diagnostics.sh
+
+      - name: Compare original 4 GB and new 6 GB inference evidence
+        if: always()
+        run: |
+          python - <<'PY'
+          import pathlib,os,json,zipfile,re,xml.etree.ElementTree as ET
+          root=pathlib.Path("runtime-diagnostics")
+          root.mkdir(exist_ok=True)
+          def stats(files,memory):
+              cases={}
+              for data in files:
+                  for x in ET.fromstring(data).iter("testcase"):
+                      key=x.get("classname","")+"#"+x.get("name","")
+                      if key.endswith(("#combinedInference","#sixOutputParity","#productionParity")):
+                          cases[key]={"seconds":float(x.get("time","0")),"passed":x.find("failure") is None and x.find("error") is None and x.find("skipped") is None}
+              pss=[int(x) for x in re.findall(r"TOTAL PSS:\s+(\d+)",memory)]
+              return {"test_cases":cases,"peak_sampled_app_pss_kib":max(pss) if pss else None}
+          now=stats([p.read_bytes() for p in root.glob("*/*.xml")]+[p.read_bytes() for p in root.glob("*/*/*.xml")],(root/"memory.txt").read_text(errors="replace") if (root/"memory.txt").exists() else "")
+          old=None
+          base=pathlib.Path(os.environ["RUNNER_TEMP"])/"baseline-4gb.zip"
+          if base.exists():
+              with zipfile.ZipFile(base) as z:
+                  old=stats([z.read(n) for n in z.namelist() if n.startswith("runtime-diagnostics/") and n.endswith(".xml")],z.read("runtime-diagnostics/memory.txt").decode(errors="replace") if "runtime-diagnostics/memory.txt" in z.namelist() else "")
+          result={"source_commit":"706953d675b327b4d07a3fab9d16286b923fdfc7","original_run":47995503438,"baseline_4gb":old,"new_6gb":now,"audio_seconds":5,"note":"Emulator debug x86_64 runtime; same release assets and source. Not physical ARM64 tablet performance or real-song quality."}
+          (root/"performance-comparison.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f: f.write("## 4 GB vs 6 GB performance evidence\n\n```json\n"+json.dumps(result,indent=2)+"\n```\n")
+          PY
+
+      - name: Save runtime test reports to private Drive
+        if: always()
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, hashlib, zipfile
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          roots=['app/build/reports/androidTests','app/build/outputs/androidTest-results','runtime-diagnostics']
+          files=[p for root in roots for p in pathlib.Path(root).rglob('*') if p.is_file()]
+          if not files:
+              print('No runtime reports generated')
+              raise SystemExit(0)
+          archive=pathlib.Path(os.environ['RUNNER_TEMP'])/'runtime-reports.zip'
+          with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+              for p in files: z.write(p,str(p))
+          with archive.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          name='Music-Studio-Pro-runtime-reports-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.zip'
+          req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(archive),mimetype='application/zip',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum')
+          result=None
+          while result is None:
+              status,result=req.next_chunk(num_retries=5)
+          assert int(result['size'])==archive.stat().st_size and result['sha256Checksum']==digest
+          print('Private runtime reports verified:',name,digest)
+          print('Runtime reports saved privately; source:',os.environ['GITHUB_SHA'])
+          archive.unlink()
+          PY
