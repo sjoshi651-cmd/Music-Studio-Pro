@@ -105,6 +105,10 @@ internal object ProcessingProgress {
 }
 
 class ProcessingForegroundService:Service() {
+    companion object {
+        @Volatile internal var protectedTaskId:Long=0L
+            private set
+    }
     private val handler=Handler(Looper.getMainLooper())
     private var lock:PowerManager.WakeLock?=null
     private var activeId=0L
@@ -138,7 +142,7 @@ class ProcessingForegroundService:Service() {
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         val task=ProcessingProgress.current
         // Promote immediately even if a very short operation already finished.
-        val type=if(Build.VERSION.SDK_INT>=35 && task?.label?.startsWith("Download")!=true)
+        val type=if(Build.VERSION.SDK_INT>=35 && task?.label?.let { it.startsWith("BS-RoFormer") || it.startsWith("Other Separation") || it.startsWith("Drums Separation") || it.startsWith("Audio to MIDI") || it.startsWith("Identify") || it.startsWith("Inspect") || it.startsWith("Rendering") || it.startsWith("Preparing selected-stem") }==true)
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         try {
             startForeground(notificationId,notification(task),type)
@@ -149,6 +153,7 @@ class ProcessingForegroundService:Service() {
                     setReferenceCounted(false);acquire(6L*60*60*1000)
                 }
             }
+            protectedTaskId=task.id
             handler.removeCallbacks(refresh);handler.post(refresh)
         } catch(e:Exception) {
             task?.warning="Background protection unavailable: "+(e.message ?: "Android restriction")
@@ -165,6 +170,7 @@ class ProcessingForegroundService:Service() {
     }
     override fun onDestroy() {
         handler.removeCallbacks(refresh)
+        protectedTaskId=0L
         lock?.let { if(it.isHeld) it.release() };lock=null
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
