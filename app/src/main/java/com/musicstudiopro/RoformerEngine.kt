@@ -66,9 +66,7 @@ class RoformerEngine {
                 DataOutputStream(output.outputStream().buffered()).use { dst ->
                     dst.write(header)
                     OrtSession.SessionOptions().use { opts ->
-                        opts.setIntraOpNumThreads(1);opts.setInterOpNumThreads(1)
-                        opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
-                        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+                        RoformerSessionOptions.configure(opts)
                         env.createSession(model.file.absolutePath,opts).use { session ->
                             require(session.inputNames==setOf("spectral") && session.outputNames==setOf("mask"))
                             var start=0L
