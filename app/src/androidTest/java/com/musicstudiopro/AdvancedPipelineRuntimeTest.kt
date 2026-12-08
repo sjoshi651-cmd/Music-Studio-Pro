@@ -27,7 +27,7 @@ class AdvancedPipelineRuntimeTest {
             }
             val model=RoformerEngine.Model.read(File(root,"wind-production.onnx"),File(root,"model-manifest.json"))
             RoformerModelStore(context).install(Uri.fromFile(model.file),Uri.fromFile(File(root,"model-manifest.json")),model.sha)
-            val frames=44100
+            val frames=220500 // five seconds exercises more than one mobile SW window
             val input=File(root,"input.wav")
             DataOutputStream(input.outputStream().buffered()).use{out->
                 fun i(v:Int)=out.writeInt(Integer.reverseBytes(v))
@@ -37,7 +37,9 @@ class AdvancedPipelineRuntimeTest {
                 repeat(frames){n->s((1000*sin(2*Math.PI*440*n/44100)).toInt());s((1000*sin(2*Math.PI*731*n/44100)).toInt())}
             }
             val stages=mutableSetOf<String>()
-            val result=RoformerOnlyPipeline(context).separateUsing(Uri.fromFile(input),File(root,"pipeline"),setOf("wind"),sw,progress={stage,_,_->stages.add(stage)})
+            val swProgress=mutableListOf<Long>()
+            val result=RoformerOnlyPipeline(context).separateUsing(Uri.fromFile(input),File(root,"pipeline"),setOf("wind"),sw,progress={stage,done,_->if(stage.startsWith("1/3 ")) swProgress.add(done); if(stage.matches(Regex("[123]/3 .*"))) stages.add(stage)})
+            check(swProgress.count { it>0 }>=2 && swProgress.last()==frames.toLong())
             val base=result.base
             check(result.valid() && result.other.keys==setOf("wind") && result.drums.keys==DrumSepEngine.names.toSet())
             check(stages.map { it.substringBefore(" ") }.toSet()==setOf("1/3","2/3","3/3"))
