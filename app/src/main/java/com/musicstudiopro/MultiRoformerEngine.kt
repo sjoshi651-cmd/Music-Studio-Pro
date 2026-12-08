@@ -7,14 +7,30 @@ import com.musicstudiopro.replacement.AlignedWav
 import org.json.JSONObject
 import java.io.*
 import java.nio.FloatBuffer
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.*
 
 /** Candidate multi-head runtime. Activate only with a pinned, Android-parity-tested manifest.
  * The checkpoint itself is not an Android ONNX model. Never use a diagnostic conversion.
  */
-internal class MultiRoformerEngine {
+internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimeProfile.OPTIMIZED) {
+    enum class RuntimeProfile(val maxThreads:Int,val graphOptimization:Boolean,val reuseBuffers:Boolean) {
+        BASELINE(2,false,false), THREADS4(4,false,false), GRAPH4(4,true,false), OPTIMIZED(4,true,true);
+        fun threads()=Runtime.getRuntime().availableProcessors().coerceIn(1,maxThreads)
+        fun configure(opts:OrtSession.SessionOptions) {
+            opts.setIntraOpNumThreads(threads());opts.setInterOpNumThreads(1)
+            opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
+            opts.setOptimizationLevel(if(graphOptimization) OrtSession.SessionOptions.OptLevel.BASIC_OPT else OrtSession.SessionOptions.OptLevel.NO_OPT)
+            if(reuseBuffers) {
+                opts.addConfigEntry("session.disable_prepacking","1")
+                opts.addConfigEntry("session.intra_op.allow_spinning","0")
+                opts.addConfigEntry("session.inter_op.allow_spinning","0")
+            }
+        }
+    }
     companion object {
-        fun inferenceThreads() = Runtime.getRuntime().availableProcessors().coerceIn(1,2)
+        fun inferenceThreads() = RuntimeProfile.OPTIMIZED.threads()
         val swNames = listOf("bass","drums","other","vocals","guitar","piano")
         private const val SW_CHECKPOINT_SHA = "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
     }
@@ -155,13 +171,15 @@ internal class MultiRoformerEngine {
             val tail=Array(model.stems.size) { FloatArray(2*overlap) }
             val shape=longArrayOf(1,spec.frames.toLong(),spec.width.toLong())
             val env=OrtEnvironment.getEnvironment()
-            android.util.Log.i("SWMemory","Starting mobile SW inference with ${spec.samples} samples")
+            val reusableAudio=if(profile.reuseBuffers) FloatArray(2*window) else null
+            val reusableSpectral=if(profile.reuseBuffers) FloatArray(spec.frames*spec.width) else null
+            val reusableMask=if(profile.reuseBuffers) FloatArray(spec.frames*spec.width) else null
+            val reusableInput=if(profile.reuseBuffers) ByteBuffer.allocateDirect(Math.multiplyExact(spec.frames*spec.width,4)).order(ByteOrder.nativeOrder()).asFloatBuffer() else null
+            android.util.Log.i("SWMemory","Starting SW profile=${profile.name} threads=${profile.threads()} samples=${spec.samples}")
             progress(0,frames)
             RandomAccessFile(input,"r").use { src ->
                 OrtSession.SessionOptions().use { opts ->
-                    opts.setIntraOpNumThreads(inferenceThreads());opts.setInterOpNumThreads(1)
-                    opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
-                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+                    profile.configure(opts)
                     env.createSession(model.graph.absolutePath,opts).use { session ->
                         require(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
                         var start=0L
@@ -170,17 +188,18 @@ internal class MultiRoformerEngine {
                             val valid=minOf(window.toLong(),frames-start).toInt()
                             val last=start+valid==frames
                             val emit=if(last)valid else stride
-                            val audio=FloatArray(2*window)
+                            val audio=reusableAudio?.also { it.fill(0f) } ?: FloatArray(2*window)
                             src.seek(44+start*4)
                             for(i in 0 until valid) for(ch in 0..1)
                                 audio[ch*window+i]=java.lang.Short.reverseBytes(src.readShort())/32768f
-                            val spectral=RoformerSpectral.encode(audio,spec)
-                            OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
+                            val spectral=RoformerSpectral.encode(audio,spec,reusableSpectral ?: FloatArray(spec.frames*spec.width))
+                            val inputBuffer=reusableInput?.apply { clear();put(spectral);flip() } ?: FloatBuffer.wrap(spectral)
+                            OnnxTensor.createTensor(env,inputBuffer,shape).use { tensor ->
                                 CancellableOrt.run(session,mapOf("spectral" to tensor),model.outputs.toSet(),cancelled).use { result ->
                                 for(k in model.stems.indices) {
                                     check(!cancelled())
                                     val name=model.outputs[k]
-                                    val mask=FloatArray(spectral.size)
+                                    val mask=reusableMask ?: FloatArray(spectral.size)
                                         val value=result.get(name).get() as OnnxTensor
                                         require(value.info.shape.contentEquals(shape))
                                         val buf=value.floatBuffer
