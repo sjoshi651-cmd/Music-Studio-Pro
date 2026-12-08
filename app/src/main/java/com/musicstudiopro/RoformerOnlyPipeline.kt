@@ -91,7 +91,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->}):Output {
         require(dir.mkdirs())
         try {
-            val engine=MultiRoformerEngine()
+            val engine=MultiRoformerEngine(context=context.applicationContext)
             val input=File(dir,"source.wav")
             progress("Decoding source audio",0,0)
             val frames=engine.decode(context,uri,input,cancelled)
@@ -109,6 +109,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
     internal fun otherUsing(previous:Output,dir:File,targets:Set<String>,
         cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->},
         candidateSpecialists:Map<String,RoformerEngine.Model>?=null):Output {
+        SwSessionPool.clear()
         require(previous.valid())
         validateOtherTargets(targets)
         require(targets.isNotEmpty()) { "Select at least one Other specialist model first." }
@@ -159,6 +160,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
 
     fun refineDrums(previous:Output,dir:File,cancelled:()->Boolean={false},
         progress:(String,Long,Long)->Unit={_,_,_->}):Output {
+        SwSessionPool.clear()
         require(previous.valid())
         if(previous.drums.isNotEmpty()) return previous
         progress("Verifying DrumSep model cache",0,0)
