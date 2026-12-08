@@ -5,7 +5,8 @@ root=runtime-diagnostics/sw-benchmark
 test "$(adb shell getconf _NPROCESSORS_ONLN | tr -d '\r')" -ge 4
 mem_kib="$(adb shell cat /proc/meminfo | awk '/^MemTotal:/ {print $2}' | tr -d '\r')"
 echo "Actual emulator MemTotal: $mem_kib KiB"
-test "$mem_kib" -ge 3500000 && test "$mem_kib" -le 4194304
+test "$mem_kib" -ge 3500000
+test "$mem_kib" -le 4194304
 for profile in BASELINE GRAPH4; do
   echo "Benchmark profile: $profile"
   adb shell am force-stop com.musicstudiopro || true
