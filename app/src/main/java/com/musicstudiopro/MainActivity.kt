@@ -1609,9 +1609,9 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onTrimMemory(level:Int) {
         super.onTrimMemory(level)
-        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level!=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) SwSessionPool.clear()
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level!=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) SwSessionPool.clearOnWorker()
     }
-    override fun onLowMemory() { super.onLowMemory();SwSessionPool.clear() }
+    override fun onLowMemory() { super.onLowMemory();SwSessionPool.clearOnWorker() }
     override fun onDestroy() {
         separationCancelled?.set(true)
         playbackHandler.removeCallbacks(playbackTick)
