@@ -12,11 +12,14 @@ object DriveRoformerDownloads {
     data class Entry(val target:String,val modelId:String,val manifestId:String,val manifestSha:String,val sha:String,val bytes:Long)
     fun parseCatalog(json:String):List<Entry>{
         val root=JSONObject(json)
-        require(root.getLong("source_run")==47087195291L)
+        val mobile=root.optString("runtime_profile")=="mobile-fp32-q32-4s-v1"
+        if(mobile) require(root.getLong("source_run")>0 && root.getBoolean("android_verified"))
+        else require(root.optString("runtime_profile").isEmpty() && root.getLong("source_run")==47087195291L)
         val a=root.getJSONArray("models")
         require(a.length()==53)
         val entries=(0 until a.length()).map { i ->
             val m=a.getJSONObject(i)
+            if(mobile) require(m.getBoolean("android_verified") && m.getLong("android_evidence_run")==root.getLong("source_run"))
             Entry(m.getString("target"),m.getString("model_file_id"),m.getString("manifest_file_id"),m.getString("manifest_sha256"),m.getString("onnx_sha256"),m.getLong("onnx_bytes")).also {
                 require(it.target.matches(Regex("[a-z0-9_-]+")))
                 require(listOf(it.modelId,it.manifestId).all { id->id.matches(Regex("[A-Za-z0-9_-]+")) })
