@@ -26,7 +26,8 @@ class AdvancedPipelineRuntimeTest {
                 context.assets.open("roformer-test/"+name).use{input->File(root,name).outputStream().use{input.copyTo(it)}}
             }
             val model=RoformerEngine.Model.read(File(root,"wind-production.onnx"),File(root,"model-manifest.json"))
-            RoformerModelStore(context).install(Uri.fromFile(model.file),Uri.fromFile(File(root,"model-manifest.json")),model.sha)
+            val installed=RoformerModelStore(context).install(Uri.fromFile(model.file),Uri.fromFile(File(root,"model-manifest.json")),model.sha)
+            val candidate=if(model.spec.samples==176400) mapOf("wind" to installed) else null
             val frames=220500 // five seconds exercises more than one mobile SW window
             val input=File(root,"input.wav")
             DataOutputStream(input.outputStream().buffered()).use{out->
@@ -38,7 +39,7 @@ class AdvancedPipelineRuntimeTest {
             }
             val stages=mutableSetOf<String>()
             val swProgress=mutableListOf<Long>()
-            val result=RoformerOnlyPipeline(context).separateUsing(Uri.fromFile(input),File(root,"pipeline"),setOf("wind"),sw,progress={stage,done,_->if(stage.startsWith("1/3 ")) swProgress.add(done); if(stage.matches(Regex("[123]/3 .*"))) stages.add(stage)})
+            val result=RoformerOnlyPipeline(context).separateUsing(Uri.fromFile(input),File(root,"pipeline"),setOf("wind"),sw,progress={stage,done,_->if(stage.startsWith("1/3 ")) swProgress.add(done); if(stage.matches(Regex("[123]/3 .*"))) stages.add(stage)},candidateSpecialists=candidate)
             check(swProgress.count { it>0 }>=2 && swProgress.last()==frames.toLong())
             val base=result.base
             check(result.valid() && result.other.keys==setOf("wind") && result.drums.keys==DrumSepEngine.names.toSet())
