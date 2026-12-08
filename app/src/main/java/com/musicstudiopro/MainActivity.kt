@@ -607,6 +607,20 @@ class MainActivity : AppCompatActivity() {
         })
         status = TextView(this).apply { text = "Select an audio file to begin."; textSize = 16f }
         root.addView(status)
+        root.addView(Button(this).apply {
+            text="SW acceleration settings"
+            setOnClickListener {
+                if(operationBusy()) return@setOnClickListener
+                val enabled=SwRuntimePolicy.experimental(this@MainActivity)
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("SW acceleration")
+                    .setMessage("CPU auto-tuning and native audio DSP are enabled. Experimental NNAPI requires a supported ARM64 device with sufficient free RAM, and must pass a CPU-reference parity and speed probe. Unsupported devices keep CPU processing. Driver crashes cannot be recovered in-process.")
+                    .setSingleChoiceItems(arrayOf("CPU (recommended)","Experimental GPU / NPU via NNAPI"),if(enabled)1 else 0){dialog,index->
+                        SwRuntimePolicy.setExperimental(this@MainActivity,index==1)
+                        status.text=if(index==1) "Experimental NNAPI requested; CPU fallback remains available." else "CPU processing selected."
+                        dialog.dismiss()
+                    }.setNegativeButton("Close",null).show()
+            }
+        })
         processTime=TextView(this).apply { textSize=15f;setPadding(0,12,0,12);text=ProcessingProgress.current?.estimate?.snapshot(android.os.SystemClock.elapsedRealtime()).orEmpty() }
         root.addView(processTime)
         if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("notification-asked",false)) {
@@ -1593,6 +1607,11 @@ class MainActivity : AppCompatActivity() {
         refreshStemControls()
         super.onStop()
     }
+    override fun onTrimMemory(level:Int) {
+        super.onTrimMemory(level)
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level!=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) SwSessionPool.clear()
+    }
+    override fun onLowMemory() { super.onLowMemory();SwSessionPool.clear() }
     override fun onDestroy() {
         separationCancelled?.set(true)
         playbackHandler.removeCallbacks(playbackTick)
