@@ -569,7 +569,15 @@ class MainActivity : AppCompatActivity() {
         }
         val prefs=getSharedPreferences("advanced-models",MODE_PRIVATE)
         useDrum=prefs.getBoolean("drums",false)
-        chosenRoformer.addAll(prefs.getStringSet("models",emptySet()).orEmpty())
+        val storedModels=prefs.getStringSet("models",emptySet()).orEmpty()
+        val upgrades=runCatching {
+            val catalog=org.json.JSONObject(assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
+            val entries=catalog.getJSONArray("models")
+            (0 until entries.length()).map { entries.getJSONObject(it) }.filter { it.has("legacy_onnx_sha256") }
+                .associate { it.getString("legacy_onnx_sha256") to it.getString("onnx_sha256") }
+        }.getOrDefault(emptyMap())
+        chosenRoformer.addAll(storedModels.map { upgrades[it] ?: it })
+        if(chosenRoformer!=storedModels) prefs.edit().putStringSet("models",chosenRoformer.toSet()).apply()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 64, 32, 32)
