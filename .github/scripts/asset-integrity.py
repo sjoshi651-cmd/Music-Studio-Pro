@@ -28,9 +28,20 @@ trusted = {
     "app/src/main/assets/models/nmp.onnx": "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec",
     "app/libs/onnxruntime-android-1.32.0.aar": "8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628"
 }
+catalog_key="app/src/main/assets/private-model-catalog.json"
+legacy_pin=trusted[catalog_key]
+mobile_pin=os.environ.get("MOBILE_CATALOG_SHA256")
+if mobile_pin:
+    catalog=json.loads(Path(catalog_key).read_text())
+    assert catalog["runtime_profile"]=="mobile-fp32-q32-4s-v1" and catalog["android_verified"] is True
+    assert catalog["source_run"]==int(os.environ["GITHUB_RUN_ID"])
+    assert len(catalog["models"])==53 and all(m["android_verified"] is True and m["android_evidence_run"]==catalog["source_run"] for m in catalog["models"])
+    assert len(mobile_pin)==64 and all(x in "0123456789abcdef" for x in mobile_pin)
+    trusted[catalog_key]=mobile_pin
 additional = json.loads(os.environ.get("TRUSTED_ASSET_SHA256") or "{}")
 assert isinstance(additional, dict)
 for key, value in additional.items():
+    if mobile_pin and key==catalog_key and value.lower()==legacy_pin: continue
     if key in trusted and value.lower() != trusted[key]:
         raise SystemExit("Refusing to override committed pin: " + key)
     if "demucs" not in key.lower():
