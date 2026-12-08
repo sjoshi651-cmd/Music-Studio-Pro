@@ -110,9 +110,11 @@ class SoundPackManager(private val context: Context) {
                     require(directory.usableSpace >= n.toLong()) { "Insufficient storage" }
                     digest.update(buffer, 0, n)
                     out.write(buffer, 0, n)
+                    com.musicstudiopro.ProcessingProgress.report("Writing SoundFont",total,expected ?: 0L)
                 }
             }
             require(expected == null || total == expected) { "Size mismatch" }
+            com.musicstudiopro.ProcessingProgress.report("Verifying SoundFont")
             val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
             require(hash == null || actual.equals(hash, true)) { "SHA-256 mismatch" }
             val header = ByteArray(12)
