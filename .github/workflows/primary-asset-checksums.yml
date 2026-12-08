@@ -29,10 +29,6 @@ jobs:
           from pathlib import Path
 
           assets = [
-              ("htdemucs.onnx",
-               "68d0bf16428ef66e692cdff8a9ccf28f1ef3f69440d57e58605a4cc55fcc5e74",
-               316446953,
-               ["gdown", "1aqS7rO2u1lWBK9Ki6yuFF3ugHo3oJI5N", "-O"]),
               ("panns-cnn14-3s.onnx",
                "f8d75f78a2d3884e8e1f8976d9e63d8c80752dc242b377e6fa0282988d94cb0e",
                327327994,
