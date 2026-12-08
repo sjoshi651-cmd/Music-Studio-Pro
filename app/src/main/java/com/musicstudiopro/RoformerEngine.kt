@@ -83,7 +83,7 @@ class RoformerEngine {
                                 val spectral=RoformerSpectral.encode(audio,s)
                                 val mask=FloatArray(spectral.size)
                                 OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
-                                    session.run(mapOf("spectral" to tensor)).use { result ->
+                                    CancellableOrt.run(session,mapOf("spectral" to tensor),session.outputNames,cancelled).use { result ->
                                         val value=result.get("mask").get() as OnnxTensor
                                         require(value.info.shape.contentEquals(shape))
                                         val buffer=value.floatBuffer
