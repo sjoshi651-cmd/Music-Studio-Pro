@@ -12,9 +12,19 @@ import kotlin.math.*
 /** Candidate multi-head runtime. Activate only with a pinned, Android-parity-tested manifest.
  * The checkpoint itself is not an Android ONNX model. Never use a diagnostic conversion.
  */
-internal class MultiRoformerEngine {
+internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimeProfile.GRAPH4) {
+    /** Keep v1.1.4 allocation settings unchanged. Only thread count and graph level vary. */
+    enum class RuntimeProfile(val maxThreads:Int,val graphOptimization:Boolean) {
+        BASELINE(2,false), GRAPH4(4,true);
+        fun threads()=Runtime.getRuntime().availableProcessors().coerceIn(1,maxThreads)
+        fun configure(opts:OrtSession.SessionOptions) {
+            opts.setIntraOpNumThreads(threads());opts.setInterOpNumThreads(1)
+            opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
+            opts.setOptimizationLevel(if(graphOptimization) OrtSession.SessionOptions.OptLevel.BASIC_OPT else OrtSession.SessionOptions.OptLevel.NO_OPT)
+        }
+    }
     companion object {
-        fun inferenceThreads() = Runtime.getRuntime().availableProcessors().coerceIn(1,2)
+        fun inferenceThreads() = RuntimeProfile.GRAPH4.threads()
         val swNames = listOf("bass","drums","other","vocals","guitar","piano")
         private const val SW_CHECKPOINT_SHA = "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
     }
@@ -155,13 +165,11 @@ internal class MultiRoformerEngine {
             val tail=Array(model.stems.size) { FloatArray(2*overlap) }
             val shape=longArrayOf(1,spec.frames.toLong(),spec.width.toLong())
             val env=OrtEnvironment.getEnvironment()
-            android.util.Log.i("SWMemory","Starting mobile SW inference with ${spec.samples} samples")
+            android.util.Log.i("SWMemory","SW profile=${profile.name} threads=${profile.threads()} samples=${spec.samples}")
             progress(0,frames)
             RandomAccessFile(input,"r").use { src ->
                 OrtSession.SessionOptions().use { opts ->
-                    opts.setIntraOpNumThreads(inferenceThreads());opts.setInterOpNumThreads(1)
-                    opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
-                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+                    profile.configure(opts)
                     env.createSession(model.graph.absolutePath,opts).use { session ->
                         require(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
                         var start=0L
