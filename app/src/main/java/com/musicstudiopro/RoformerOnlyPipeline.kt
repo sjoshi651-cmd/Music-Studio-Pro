@@ -63,6 +63,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             JSONObject(context.assets.open("multi-roformer-approved.json").bufferedReader().use { it.readText() })
         }.getOrElse { error("BS-RoFormer SW Android verification is pending. No legacy fallback.") }
         val engine=MultiRoformerEngine()
+        progress("Verifying SW model cache",0,0)
         val sw=engine.bundled(context,pins.getString("sw_manifest_sha256"),cancelled)
         return separateUsing(uri,dir,targets,sw,cancelled,progress)
     }
@@ -71,6 +72,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->}):Output {
         validateOtherTargets(targets)
         val engine=MultiRoformerEngine()
+        progress("Checking selected specialist models",0,0)
         val catalog=DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
             .associateBy { it.target }
         val installed=RoformerModelStore(context).installed()
@@ -83,11 +85,13 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             ModelManager.verifyDigest(model.file,entry.sha)
             model
         }
+        progress("Verifying DrumSep model cache",0,0)
         val drum=BundledAssetCache.get(context,"models/drumsep_v2.onnx",File(context.filesDir,"ai-models/drumsep_v2.onnx"),cancelled)
         ModelManager.verifyDigest(drum,DrumSepEngine.SHA)
         require(dir.mkdirs())
         try {
             val input=File(dir,"source.wav")
+            progress("Decoding source audio",0,0)
             val frames=engine.decode(context,uri,input,cancelled)
             require(dir.usableSpace >= (6L+targets.size+4+2)*(44+frames*4)+32L*1024*1024) { "Insufficient output storage." }
             val base=engine.separate(sw,input,File(dir,"base"),cancelled){a,b->progress("1/3 BS-RoFormer SW",a,b)}
@@ -101,6 +105,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             for(model in models) {
                 check(!cancelled())
                 val file=File(otherDir,model.target+".wav")
+                progress("2/3 Other — "+model.target,0,frames)
                 RoformerEngine().separate(model,base.getValue("other"),file,cancelled=cancelled){a,b->
                     progress("2/3 Other — "+model.target,a,b)
                 }
@@ -113,6 +118,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             }
             check(!cancelled())
             val drumDir=File(dir,"drums")
+            progress("3/3 DrumSep — Drums only",0,frames)
             val drums=DrumSepEngine().separate(drum,base.getValue("drums"),drumDir,cancelled){a,b->progress("3/3 DrumSep — Drums only",a,b)}
             val drumResidual=File(drumDir,"drums_residual.wav")
             StemRefinement.residual(base.getValue("drums"),drums.values.toList(),drumResidual,cancelled)
