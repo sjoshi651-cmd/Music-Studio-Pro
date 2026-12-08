@@ -1,0 +1,350 @@
+name: v1.1.2 signed APK packaging retry from passed runtime evidence
+on:
+  push:
+    branches: [roformer-only-pipeline]
+    paths: ['.github/workflows/optional-stages-package-only.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          ref: 61d837e9ee597aa35622d469fe25176bd7640f85
+
+      - name: Reclaim runner storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/system-images
+          sudo apt-get clean
+          df -h /
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Validate regression evidence checker before build
+        run: |
+          python .github/scripts/test_regression_evidence.py -v
+          python .github/scripts/regression-evidence.py
+          bash -n .github/scripts/android-runtime-diagnostics.sh
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install gdown onnx onnxruntime google-api-python-client google-auth
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Inspect FluidSynth Android archive
+        run: |
+          archive="$RUNNER_TEMP/fluidsynth-android.zip"
+          for attempt in 1 2 3; do
+            if gdown 1-vUMJXdfzwgz-bvqxc92PKIABLMgn7Q8 -O "$archive.tmp"; then
+              mv "$archive.tmp" "$archive"
+              break
+            fi
+            rm -f "$archive.tmp"
+            sleep 10
+          done
+          test -s "$archive"
+          echo "bd857239cceb9ac22e1b3702910b2639f77159be8262ea922a25fd34e66c8141  $archive" | sha256sum -c -
+          python - "$archive" <<'PY'
+          import zipfile, sys, struct, pathlib, tempfile, subprocess
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None, "Corrupt FluidSynth archive"
+              arm = []
+              headers = []
+              for entry in z.infolist():
+                  name = entry.filename
+                  if name.endswith(".h"):
+                      headers.append(name)
+                      print("HEADER:", name)
+                  if not name.endswith(".so"):
+                      continue
+                  with z.open(entry) as f:
+                      h = f.read(20)
+                  assert h[:4] == bytes.fromhex("7f454c46"), name
+                  machine = int.from_bytes(h[18:20], "little" if h[5] == 1 else "big")
+                  print("LIBRARY:", name, "ELF class:", h[4], "machine:", machine)
+                  if h[4] == 2 and h[5] == 1 and machine == 183:
+                      arm.append(name)
+                      with tempfile.TemporaryDirectory() as d:
+                          p = pathlib.Path(d) / pathlib.PurePosixPath(name).name
+                          p.write_bytes(z.read(entry))
+                          subprocess.run(["readelf", "-d", str(p)], check=True)
+              assert any("libfluidsynth" in n for n in arm), "ARM64 FluidSynth library missing"
+              assert any(pathlib.PurePosixPath(n).name == "fluidsynth.h" for n in headers), "FluidSynth headers missing"
+              root = pathlib.Path("app/src/main/cpp/fluidsynth")
+              for name in headers + arm:
+                  p = pathlib.PurePosixPath(name)
+                  assert not p.is_absolute() and ".." not in p.parts
+                  if name.startswith("include/") or name.startswith("lib/arm64-v8a/"):
+                      dest = root / name
+                      if name.startswith("lib/") and p.name != "libfluidsynth.so":
+                          dest = root / "dependencies" / "arm64-v8a" / p.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(z.read(name))
+              for name in z.namelist():
+                  if name.startswith("lib/x86_64/") and name.endswith(".so"):
+                      p = pathlib.PurePosixPath(name)
+                      assert len(p.parts) == 3
+                      dest = root / name if p.name == "libfluidsynth.so" else root / "dependencies" / "x86_64" / p.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(z.read(name))
+              print("FluidSynth ARM64 archive inspection passed")
+          PY
+
+      - name: Create model directories
+        run: |
+          mkdir -p app/src/main/assets/models
+          mkdir -p app/src/main/assets/soundfonts
+          mkdir -p app/libs
+
+      - name: Download ONNX Runtime Android
+        run: |
+          gdown 115vtgUPpmfvmUO83wRNGWvgBqs7_5iBd \
+            -O app/libs/onnxruntime-android-1.32.0.aar
+
+      - name: Restore verified v1.1.1 application assets (exclude generated dexopt profile)
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,pathlib,hashlib,json,zipfile
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+          creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=["https://www.googleapis.com/auth/drive.file"])
+          drive=build("drive","v3",credentials=creds,cache_discovery=False)
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          def sha(p):
+              with p.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
+          def get(fid,name,digest):
+              p=temp/name
+              with p.open("wb") as f:
+                  d=MediaIoBaseDownload(f,drive.files().get_media(fileId=fid),chunksize=8*1024*1024)
+                  done=False
+                  while not done: _,done=d.next_chunk(num_retries=5)
+              assert sha(p)==digest,name
+              return p
+          apk=get("1GZEyBVPHXldjhx26KcqFlrLZS2R9ReVX","original-release.apk","a91ac4ecf01e64c380bf7ef2240277203762c53f1e3b7d63b31bab7fda55cc0c")
+          root=pathlib.Path("app/src/main")
+          with zipfile.ZipFile(apk) as z:
+              names=[n for n in z.namelist() if n.startswith("assets/") and not n.endswith("/") and not n.startswith("assets/dexopt/")]
+              assert names and len(names)==len(set(names))
+              for n in names:
+                  assert ".." not in pathlib.PurePosixPath(n).parts and "demucs" not in n.lower()
+                  assert not n.startswith(("assets/sw-reference/","assets/roformer-test/"))
+                  z.extract(n,root)
+          assets=root/"assets"
+          manifest=json.loads((assets/"asset-sha256.json").read_text())
+          for name,digest in manifest.items():
+              assert sha(assets/name)==digest,name
+          sw=json.loads((assets/"models/sw/manifest.json").read_text())
+          approval=json.loads((assets/"multi-roformer-approved.json").read_text())
+          assert sw["android_verified"] is True and sw["android_evidence_run"]==47995503438
+          assert sha(assets/"models/sw/manifest.json")==approval["sw_manifest_sha256"]=="6b3c86d38ea02d571b5ee60f5d28d2cb026858b4242e70be200dc70bb01b2561"
+          for name,m in sw["files"].items():
+              assert sha(assets/"models/sw"/name)==m["sha256"]
+          cat=json.loads((assets/"private-model-catalog.json").read_text())
+          assert cat["source_run"]==47995503438 and cat["android_verified"] is True and len(cat["models"])==53
+          assert all(m["android_verified"] is True and m["android_evidence_run"]==47995503438 for m in cat["models"])
+          assert not (assets/"dexopt").exists()
+          # Exact private evidence archive from the passed 4 GB tests on the pinned source.
+          name="Music-Studio-Pro-runtime-reports-48032838959-1.zip"
+          digest="eb721a0e25de77f59f5c176380807c405d42a851ff34ad6b83227944a93e2953"
+          items=drive.files().list(q="trashed=false and name='"+name+"'",fields="files(id,sha256Checksum),nextPageToken").execute()
+          assert not items.get("nextPageToken")
+          matches=[x for x in items.get("files",[]) if x.get("sha256Checksum")==digest]
+          assert len(matches)==1
+          evidence=get(matches[0]["id"],"passed-runtime-reports.zip",digest)
+          with zipfile.ZipFile(evidence) as z:
+              names=z.namelist()
+              assert len(names)==len(set(names))
+              assert all(not pathlib.PurePosixPath(n).is_absolute() and ".." not in pathlib.PurePosixPath(n).parts for n in names)
+              rows=z.read("runtime-diagnostics/test-groups.tsv").decode().splitlines()[1:]
+              assert len(rows)==6 and all(line.split("\t")[1:]==["0","0"] for line in rows)
+              inventory=json.loads(z.read("runtime-diagnostics/test-inventory.json"))["tests"]
+              observed=[]
+              for n in names:
+                  if n.startswith("runtime-diagnostics/") and n.endswith("/coverage.json"):
+                      report=json.loads(z.read(n))
+                      assert report["status"]=="PASS"
+                      observed.extend(report["observed"])
+              assert sorted(observed)==sorted(inventory) and len(observed)==46
+              assert "com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference" in observed
+          print("Verified prior 46/46 Android tests, source 61d837e9ee597aa35622d469fe25176bd7640f85, run 48032838959")
+          print("Restored exact v1.1.1 verified model assets; no generated dexopt profile copied.")
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/original-release.apk" | grep -F 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab'
+          rm "$RUNNER_TEMP/original-release.apk"
+
+      - name: Verify native input dependencies for both ABIs
+        run: python .github/scripts/native-preflight.py "$RUNNER_TEMP/fluidsynth-android.zip" app/libs/onnxruntime-android-1.32.0.aar
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Verify pinned tested source and previous run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "61d837e9ee597aa35622d469fe25176bd7640f85"
+          python - <<'PY'
+          import json,os,urllib.request
+          url="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/actions/runs/48032838959/jobs?per_page=100"
+          req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
+          with urllib.request.urlopen(req) as r: jobs=json.load(r)["jobs"]
+          job=next(j for j in jobs if j["id"]==147361976333)
+          assert job["head_sha"]=="61d837e9ee597aa35622d469fe25176bd7640f85"
+          steps={s["name"]:s["conclusion"] for s in job["steps"]}
+          for name in ["Run independent optional stages and full regression on 4 GB","Require all fresh Android evidence and preserve exact verified models","Save runtime test reports to private Drive"]:
+              assert steps[name]=="success",name
+          assert steps["Build Music Studio Pro signed release candidate APK"]=="failure"
+          print("Pinned prior source and successful runtime evidence independently verified")
+          PY
+          test ! -e app/src/main/assets/dexopt
+          test ! -e app/src/main/assets/sw-reference
+          test ! -e app/src/main/assets/roformer-test
+          rm -rf app/build app/.cxx
+
+      - name: Restore verified personal signing identity
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          MSP_KEYSTORE_PASSWORD: ${{ secrets.MSP_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "${#MSP_KEYSTORE_PASSWORD}" -ge 20
+          umask 077
+          python - <<'PY'
+          import os,hashlib,pathlib
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          result=drive.files().list(q="name = 'Music Studio Pro private signing identity.p12' and 'root' in parents and trashed = false",fields='files(id,sha256Checksum),nextPageToken').execute()
+          assert not result.get('nextPageToken') and len(result['files'])==1
+          f=result['files'][0]
+          data=drive.files().get_media(fileId=f['id']).execute()
+          assert hashlib.sha256(data).hexdigest()==f['sha256Checksum']
+          pathlib.Path(os.environ['RUNNER_TEMP'],'musicstudio-signing.p12').write_bytes(data)
+          PY
+          keytool -list -v -keystore "$RUNNER_TEMP/musicstudio-signing.p12" -storepass:env MSP_KEYSTORE_PASSWORD -alias musicstudio | grep -F 'F4:7E:F6:98:FE:7B:19:F1:B5:7D:44:DD:AD:F7:86:0C:02:35:7E:AB'
+
+      - name: Build Music Studio Pro signed release candidate APK
+        env:
+          MSP_KEYSTORE_PASSWORD: ${{ secrets.MSP_KEYSTORE_PASSWORD }}
+          MSP_KEY_PASSWORD: ${{ secrets.MSP_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export MSP_KEYSTORE_PATH="$RUNNER_TEMP/musicstudio-signing.p12"
+          export MSP_KEY_ALIAS=musicstudio
+          test -s "$MSP_KEYSTORE_PATH"
+          gradle -PfinalRelease assembleRelease --stacktrace
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -iFx 'Signer #1 certificate SHA-1 digest: f47ef698fe7b19f1b57d44ddadf7860c02357eab' "$RUNNER_TEMP/apk-signature.txt"
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-1 digest:' "$RUNNER_TEMP/apk-signature.txt")" -eq 1
+          sha256sum app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/final-apk-sha256.txt"
+          grep -iFx 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab' "$RUNNER_TEMP/apk-signature.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='5' versionName='1.1.2'"
+          git rev-parse HEAD > "$RUNNER_TEMP/final-apk-source-commit.txt"
+          cat "$RUNNER_TEMP/final-apk-sha256.txt" "$RUNNER_TEMP/final-apk-source-commit.txt"
+
+      - name: Remove temporary signing identity
+        if: always()
+        run: |
+          gradle --stop || true
+          rm -f "$RUNNER_TEMP/musicstudio-signing.p12"
+
+      - name: Verify native APK packaging
+        run: |
+          python - <<'PY'
+          import pathlib, zipfile
+          apk = next(pathlib.Path("app/build/outputs/apk/release").glob("*.apk"))
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              assert len(names)==len(set(names)), "Duplicate ZIP entries"
+              assert names.count("assets/dexopt/baseline.prof")<=1
+              import json,hashlib
+              for name,digest in json.loads(z.read("assets/asset-sha256.json")).items():
+                  with z.open("assets/"+name) as stream: assert hashlib.file_digest(stream,"sha256").hexdigest()==digest,name
+              assert json.loads(z.read("assets/private-model-catalog.json"))["source_run"]==47995503438
+              assert not any('demucs' in n.lower() or n.startswith(('assets/sw-reference/','assets/roformer-test/')) for n in names)
+              assert 'assets/multi-roformer-approved.json' in names
+              assert 'assets/models/sw/sw-production.onnx' in names
+              assert 'assets/models/drumsep_v2.onnx' in names
+              import json,hashlib
+              manifest=z.read('assets/models/sw/manifest.json')
+              approval=json.loads(z.read('assets/multi-roformer-approved.json'))
+              assert hashlib.sha256(manifest).hexdigest()==approval['sw_manifest_sha256']
+              data=json.loads(manifest);assert data['android_verified'] is True
+              for name,record in data['files'].items():
+                  with z.open('assets/models/sw/'+name) as stream: assert hashlib.file_digest(stream,'sha256').hexdigest()==record['sha256']
+              expected = ["libmusicstudio_synth.so", "libfluidsynth.so", "libfluidsynth-assetloader.so", "libFLAC.so", "liboboe.so", "libogg.so", "libopus.so", "libsndfile.so", "libvorbis.so", "libvorbisenc.so", "libvorbisfile.so", "libonnxruntime.so", "libonnxruntime4j_jni.so", "libc++_shared.so"]
+              for lib in expected:
+                  assert names.count("lib/arm64-v8a/" + lib) == 1, lib
+              assert z.testzip() is None, "Corrupted APK"
+              print("Native APK packaging verified")
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
+
+      - name: Save signed release candidate APK to private Drive
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, hashlib
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+          creds=Credentials(None,refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],token_uri='https://oauth2.googleapis.com/token',client_id=os.environ['GOOGLE_CLIENT_ID'],client_secret=os.environ['GOOGLE_CLIENT_SECRET'],scopes=['https://www.googleapis.com/auth/drive.file'])
+          drive=build('drive','v3',credentials=creds,cache_discovery=False)
+          apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
+          with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          name='Music-Studio-Pro-1.1.2-RoFormer-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
+          result=None
+          while result is None:
+              status,result=req.next_chunk(num_retries=5)
+              if status: print('APK upload:',int(status.progress()*100),'%',flush=True)
+          assert int(result['size'])==apk.stat().st_size and result['sha256Checksum']==digest
+          print('Private APK verified:',name,digest)
+          print('Release candidate saved to private Drive; tested source:',pathlib.Path(os.environ['RUNNER_TEMP'],'final-apk-source-commit.txt').read_text().strip())
+          print('Private APK link: https://drive.google.com/file/d/'+result['id']+'/view')
+          PY
+
