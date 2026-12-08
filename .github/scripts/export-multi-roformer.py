@@ -53,10 +53,10 @@ torch.manual_seed(42)
 del state, weights, expected
 gc.collect()
 memory('weights loaded')
-samples=int(cfg["audio"]["chunk_size"])
-assert samples>44100
+samples=int(os.environ.get("SW_AUDIO_SAMPLES",str(cfg["audio"]["chunk_size"])))
+assert 44100<samples<=int(cfg["audio"]["chunk_size"])
 x=torch.randn(1,model.audio_channels,samples)*0.05
-print("Production chunk samples:",samples,flush=True)
+print("Android inference chunk samples:",samples,flush=True)
 out="reports/"+kind+"-production.onnx"
 # Exact checkpoint, full set of output heads. Training chunk is the initial
 # memory-bounded Android candidate, not an assertion of recommended inference quality.
