@@ -45,9 +45,8 @@ object RoformerSpectral {
         val q=((p%period)+period)%period
         return if(q<n)q else period-q
     }
-    fun encode(audio:FloatArray,s:Spec):FloatArray {
-        require(audio.size==s.samples*s.channels)
-        val out=FloatArray(s.frames*s.width)
+    fun encode(audio:FloatArray,s:Spec,out:FloatArray=FloatArray(s.frames*s.width)):FloatArray {
+        require(audio.size==s.samples*s.channels && out.size==s.frames*s.width)
         val w=window(s);val r=DoubleArray(s.n);val i=DoubleArray(s.n)
         val scale=if(s.normalized)1/sqrt(s.n.toDouble()) else 1.0
         for(t in 0 until s.frames) for(c in 0 until s.channels){
