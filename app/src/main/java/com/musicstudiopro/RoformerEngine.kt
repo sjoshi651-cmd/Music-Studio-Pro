@@ -20,7 +20,15 @@ class RoformerEngine {
                 val st=j.getJSONObject("stft")
                 require(j.getInt("audio_samples") in 2049..441000)
                 require(st.getInt("n_fft")==2048 && st.getInt("hop_length")==512 && st.getInt("win_length")==2048)
-                if (!diagnostic) require(j.getInt("audio_samples")==441000 && !st.getBoolean("normalized") && j.getBoolean("zero_dc"))
+                if (!diagnostic) {
+                    val profile=j.optString("runtime_profile")
+                    if(profile=="mobile-fp32-q32-4s-v1") {
+                        require(j.getInt("audio_samples")==176400 &&
+                            j.getString("checkpoint_sha256").matches(Regex("[0-9a-f]{64}")) &&
+                            j.getDouble("attention_relative_l2") in 0.0..0.0002)
+                    } else require(profile.isEmpty() && j.getInt("audio_samples")==441000)
+                    require(!st.getBoolean("normalized") && j.getBoolean("zero_dc"))
+                }
                 val spec=RoformerSpectral.Spec(j.getInt("audio_samples"),j.getInt("channels"),st.getInt("n_fft"),st.getInt("hop_length"),st.getInt("win_length"),st.getBoolean("normalized"),j.getBoolean("zero_dc"))
                 require(j.getInt("sample_rate")==44100 && spec.channels==2)
                 require(j.getString("source_revision")=="0677941f9cdfd891a6bc3336229244e197035327")
