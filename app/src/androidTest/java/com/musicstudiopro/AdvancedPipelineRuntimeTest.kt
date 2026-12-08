@@ -27,7 +27,8 @@ class AdvancedPipelineRuntimeTest {
             }
             val model=RoformerEngine.Model.read(File(root,"wind-production.onnx"),File(root,"model-manifest.json"))
             val installed=RoformerModelStore(context).install(Uri.fromFile(model.file),Uri.fromFile(File(root,"model-manifest.json")),model.sha)
-            val candidate=if(model.spec.samples==176400) mapOf("wind" to installed) else null
+            val catalog=DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
+            val candidate=if(model.spec.samples==176400 && catalog.none { it.target=="wind" && it.sha==model.sha }) mapOf("wind" to installed) else null
             val frames=220500 // five seconds exercises more than one mobile SW window
             val input=File(root,"input.wav")
             DataOutputStream(input.outputStream().buffered()).use{out->
