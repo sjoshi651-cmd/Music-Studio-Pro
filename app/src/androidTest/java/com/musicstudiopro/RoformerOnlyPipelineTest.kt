@@ -28,6 +28,12 @@ class RoformerOnlyPipelineTest {
             val drums=files("drum",DrumSepEngine.names)
             val residuals=files("residual",listOf("other_residual","drums_residual"))
             val active=base.filterKeys { it!="other" && it!="drums" }+other+drums+residuals
+            assertTrue(RoformerOnlyPipeline.Output(1,base,emptyMap(),emptyMap(),base).valid())
+            val otherOnly=base.filterKeys { it!="other" }+other+residuals.filterKeys { it=="other_residual" }
+            val drumsOnly=base.filterKeys { it!="drums" }+drums+residuals.filterKeys { it=="drums_residual" }
+            assertTrue(RoformerOnlyPipeline.Output(1,base,other,emptyMap(),otherOnly).valid())
+            assertTrue(RoformerOnlyPipeline.Output(1,base,emptyMap(),drums,drumsOnly).valid())
+            assertFalse(RoformerOnlyPipeline.Output(1,base,emptyMap(),emptyMap(),base-"other").valid())
             val result=RoformerOnlyPipeline.Output(1,base,other,drums,active)
             assertTrue(result.valid())
             assertEquals(12,active.size)
