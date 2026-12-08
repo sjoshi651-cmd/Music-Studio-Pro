@@ -1,4 +1,4 @@
-name: SW-only and audited specialists non-overlap smoke test
+name: SW-only routing and obsolete HTDemucs cleanup smoke test
 on:
   push:
     branches: [roformer-only-pipeline]
@@ -154,7 +154,7 @@ jobs:
           disable-animations: true
           script: |
             rm -rf app/build/outputs/androidTest-results
-            gradle -PruntimeEmulator connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.RoformerOnlyPipelineTest' --stacktrace
+            gradle -PruntimeEmulator connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.RoformerOnlyPipelineTest,com.musicstudiopro.LegacySeparatorCleanupTest' --stacktrace
       - name: Require fresh exact test evidence
         run: |
           python - <<'PY'
@@ -164,7 +164,7 @@ jobs:
           spec=importlib.util.spec_from_file_location('evidence','.github/scripts/regression-evidence.py')
           m=importlib.util.module_from_spec(spec)
           spec.loader.exec_module(m)
-          result=m.verify(Path('app/build/outputs/androidTest-results'),{'com.musicstudiopro.RoformerOnlyPipelineTest#parentTracksAreReplacedAndOutputsStayAligned','com.musicstudiopro.RoformerOnlyPipelineTest#missingOrUnapprovedModelsCannotRun','com.musicstudiopro.RoformerOnlyPipelineTest#overlappingGroupsAndDrumTargetsAreRejected'})
+          result=m.verify(Path('app/build/outputs/androidTest-results'),{'com.musicstudiopro.RoformerOnlyPipelineTest#parentTracksAreReplacedAndOutputsStayAligned','com.musicstudiopro.RoformerOnlyPipelineTest#missingOrUnapprovedModelsCannotRun','com.musicstudiopro.RoformerOnlyPipelineTest#overlappingGroupsAndDrumTargetsAreRejected','com.musicstudiopro.LegacySeparatorCleanupTest#removesOnlyObsoletePrivateFiles'})
           print(json.dumps(result,indent=2))
           assert result['status']=='PASS'
           PY
