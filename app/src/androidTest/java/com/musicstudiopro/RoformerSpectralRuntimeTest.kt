@@ -36,4 +36,34 @@ class RoformerSpectralRuntimeTest {
         val silent=RoformerSpectral.reconstruct(z,FloatArray(z.size),s)
         assertTrue(silent.all{it==0f})
     }
+    @Test fun nativeDspMatchesKotlinAndReusesWorkspace() {
+        check(NativeAudioDsp.available)
+        val s=RoformerSpectral.Spec(4096)
+        val audio=FloatArray(s.samples*2){ (0.3*sin(it*0.13)+0.1*cos(it*0.31)).toFloat() }
+        val ws=RoformerSpectral.Workspace(s)
+        val z=RoformerSpectral.encode(audio,s)
+        val native=RoformerSpectral.encode(audio,s,workspace=ws,native=true)
+        check(SwHardwareProbe.relativeL2(z,native)<1e-6)
+        val mask=FloatArray(z.size){ if(it%2==0)0.8f else 0.1f }
+        val expected=RoformerSpectral.reconstruct(z,mask,s)
+        val out=FloatArray(expected.size)
+        check(RoformerSpectral.reconstruct(native,mask,s,out,ws,true)===out)
+        check(SwHardwareProbe.relativeL2(expected,out)<1e-6)
+        val silent=RoformerSpectral.reconstruct(native,FloatArray(z.size),s,out,ws,true)
+        check(silent.all { it==0f })
+    }
+    @Test fun nativePcmStereoEdgesAndPadding() {
+        check(NativeAudioDsp.available)
+        val n=19;val window=24
+        val values=shortArrayOf(Short.MIN_VALUE,-1,0,1,Short.MAX_VALUE,12345,-12345)
+        val bytes=java.nio.ByteBuffer.allocate(n*4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(n*2) { bytes.putShort(values[it%values.size]) }
+        val out=FloatArray(window*2){99f}
+        check(NativeAudioDsp.unpack(bytes.array(),out,n,window))
+        for(i in 0 until window) for(ch in 0..1) {
+            val expected=if(i<n) values[(i*2+ch)%values.size]/32768f else 0f
+            check(out[ch*window+i]==expected)
+        }
+    }
+
 }
