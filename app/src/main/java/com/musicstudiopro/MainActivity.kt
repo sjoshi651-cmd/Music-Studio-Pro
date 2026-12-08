@@ -627,7 +627,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(separate)
         root.addView(Button(this).apply {
             text = "Cancel stem separation"
-            setOnClickListener { separationCancelled?.let { it.set(true); status.text = "Cancelling separation at the next processing boundary..." } }
+            setOnClickListener { separationCancelled?.let { it.set(true); status.text = "Cancelling separation… native inference will stop as soon as possible." } }
         })
         root.addView(Button(this).apply {
             text="AI Model Manager"
@@ -1198,7 +1198,24 @@ class MainActivity : AppCompatActivity() {
         var unpublished=false
         separating=true
         separate.isEnabled=false
-        status.text="Preparing BS-RoFormer SW offline..."
+        val started=android.os.SystemClock.elapsedRealtime()
+        var phase="Verifying offline model files"
+        fun updateSeparationStatus() {
+            if(importGeneration!=generation) return
+            val elapsed=(android.os.SystemClock.elapsedRealtime()-started)/1000
+            val message=if(cancel.get()) "Cancelling separation…" else phase
+            status.text="$message — ${elapsed/60}m ${elapsed%60}s elapsed"
+            separate.text=if(cancel.get()) "Cancelling…" else "Separating offline… ${elapsed/60}m ${elapsed%60}s"
+        }
+        val heartbeat=object:Runnable {
+            override fun run() {
+                if(separating && separationCancelled===cancel) {
+                    updateSeparationStatus()
+                    playbackHandler.postDelayed(this,1000)
+                }
+            }
+        }
+        heartbeat.run()
         lifecycleScope.launch {
             try {
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
@@ -1209,8 +1226,10 @@ class MainActivity : AppCompatActivity() {
                             ?: RoformerOnlyPipeline(this@MainActivity).separate(uri,root,targets,
                                 cancelled={cancel.get() || job?.isActive==false},
                                 progress={stage,done,total->runOnUiThread {
-                                    if(importGeneration==generation && !cancel.get())
-                                        status.text=stage+": "+(done*100/total)+"%"
+                                    if(importGeneration==generation && !cancel.get()) {
+                                        phase=if(total>0) "$stage: ${done*100/total}%" else stage
+                                        updateSeparationStatus()
+                                    }
                                 }}).also { unpublished=true }
                     }
                 }
@@ -1250,9 +1269,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }.onFailure { status.text=it.message ?: "RoFormer separation failed" }
             } finally {
-                if(unpublished) root.deleteRecursively()
+                playbackHandler.removeCallbacks(heartbeat)
+                if(unpublished) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { root.deleteRecursively() }
                 separationCancelled=null
                 separating=false
+                separate.text="4. Separate stems offline — BS-RoFormer"
                 separate.isEnabled=selected!=null
             }
         }
@@ -1509,6 +1530,7 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        separationCancelled?.set(true)
         playbackHandler.removeCallbacks(playbackTick)
         invalidateGroup()
         clearReplacement()
