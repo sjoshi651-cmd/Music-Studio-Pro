@@ -36,9 +36,11 @@ class SwParityRuntimeTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val model=candidate(context)
         val args=InstrumentationRegistry.getArguments()
-        val profile=MultiRoformerEngine.RuntimeProfile.valueOf(args.getString("swProfile") ?: "OPTIMIZED")
+        val profile=MultiRoformerEngine.RuntimeProfile.valueOf(args.getString("swProfile") ?: "ADVANCED")
         val benchmark=args.getString("swBenchmark")=="true"
         if(benchmark) check(profile.threads()==profile.maxThreads) { "Expected ${profile.maxThreads} available CPU threads, got ${profile.threads()}" }
+        val advanced=profile==MultiRoformerEngine.RuntimeProfile.ADVANCED
+        if(advanced) check(NativeAudioDsp.available) { "Native DSP library missing" }
         val s=model.spec
         check(s.samples==176400) // 4-second mobile window; exact checkpoint parity required
         fun floats(name:String):FloatArray {
@@ -59,29 +61,47 @@ class SwParityRuntimeTest {
             android.util.Log.i("SwParity","$name relative L2=$relative")
             check(relative.isFinite() && relative in 0.0..0.001) { "$name parity failed: $relative" }
         }
-        val spectral=RoformerSpectral.encode(floats("input"),s)
+        val workspace=if(advanced) RoformerSpectral.Workspace(s) else null
+        val spectral=RoformerSpectral.encode(floats("input"),s,workspace=workspace,native=advanced)
         compare("STFT",spectral,floats("spectral"))
         val shape=longArrayOf(1,s.frames.toLong(),s.width.toLong())
         val env=OrtEnvironment.getEnvironment()
-        OrtSession.SessionOptions().use { opts ->
-            profile.configure(opts)
-            env.createSession(model.graph.absolutePath,opts).use { session ->
-                check(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
-                OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
-                    session.run(mapOf("spectral" to tensor)).use { result ->
+        val holder=SwSessionPool.create(model,profile,profile.threads(),profile.graphOptimization,false)
+        var released=false
+        try {
+            val session=holder.session
+            check(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
+            val input=ByteBuffer.allocateDirect(spectral.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(spectral);flip() }
+            OnnxTensor.createTensor(env,input,shape).use { tensor ->
+                val buffers=linkedMapOf<String,FloatBuffer>()
+                val pinned=linkedMapOf<String,OnnxTensor>()
+                try {
+                    if(advanced) for(name in model.outputs) {
+                        val b=ByteBuffer.allocateDirect(spectral.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                        buffers[name]=b;pinned[name]=OnnxTensor.createTensor(env,b,shape)
+                    }
+                    CancellableOrt.run(session,mapOf("spectral" to tensor),model.outputs.toSet(),{false},pinned).use { result ->
                         for(i in model.stems.indices) {
                             val name=model.stems[i]
                             val value=result.get(model.outputs[i]).get() as OnnxTensor
                             check(value.info.shape.contentEquals(shape))
-                            val b=value.floatBuffer
+                            val b=buffers[model.outputs[i]]?.duplicate()?.apply { clear() } ?: value.floatBuffer
                             val mask=FloatArray(b.remaining()).also { b.get(it) }
                             compare(name+" mask",mask,floats(name+"-mask"))
-                            compare(name+" waveform",RoformerSpectral.reconstruct(spectral,mask,s),floats(name+"-waveform"))
+                            compare(name+" waveform",RoformerSpectral.reconstruct(spectral,mask,s,workspace=workspace,native=advanced),floats(name+"-waveform"))
                         }
                     }
-                }
+                } finally { pinned.values.forEach { it.close() } }
             }
-        }
+            if(advanced) {
+                // Verify genuine reuse of the same verified session without opening a second one.
+                SwSessionPool.release(holder,true);released=true
+                SwSessionPool.acquire(holder.key) { error("Expected warm session reuse") }.use {
+                    check(it===holder)
+                }
+                android.util.Log.i("SWSession","SESSION_REUSE PASS")
+            }
+        } finally { if(!released) holder.close();SwSessionPool.clear() }
         if(benchmark) {
             val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"sw-benchmark-").toFile()
             try {
