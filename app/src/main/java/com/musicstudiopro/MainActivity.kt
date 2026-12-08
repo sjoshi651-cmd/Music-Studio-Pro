@@ -561,6 +561,9 @@ class MainActivity : AppCompatActivity() {
             try {
                 withContext(Dispatchers.IO) {
                     runCatching { com.musicstudiopro.replacement.TemporaryWorkspaces.cleanupAtProcessStartup(cacheDir,protectedExport) }
+                    runCatching { LegacySeparatorCleanup.clean(this@MainActivity) }
+                        .onSuccess { android.util.Log.i("LegacyCleanup","Removed ${it.removed} obsolete files (${it.bytes} bytes); failed=${it.failed}") }
+                        .onFailure { android.util.Log.w("LegacyCleanup","Legacy cleanup will retry on next launch",it) }
                 }
             } finally { startupCleanupRunning = false }
         }
