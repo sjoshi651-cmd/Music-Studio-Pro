@@ -68,7 +68,7 @@ class DrumSepEngine {
                                 OnnxTensor.createTensor(env,FloatBuffer.wrap(mix),longArrayOf(1,2,W.toLong())).use { a ->
                                     OnnxTensor.createTensor(env,FloatBuffer.wrap(mag),longArrayOf(1,4,2048,431)).use { b ->
                                         memory("before inference")
-                                        session.run(mapOf("mix" to a,"mag" to b)).use { result ->
+                                        CancellableOrt.run(session,mapOf("mix" to a,"mag" to b),session.outputNames,cancelled).use { result ->
                                             memory("after inference")
                                             val freq=(result.get("freq_out").get() as OnnxTensor).floatBuffer
                                             val time=(result.get("time_out").get() as OnnxTensor).floatBuffer
