@@ -67,7 +67,9 @@ class RoformerEngine {
                     dst.write(header)
                     OrtSession.SessionOptions().use { opts ->
                         RoformerSessionOptions.configure(opts)
+                        android.util.Log.i("RoformerMemory","Loading specialist ${model.target}")
                         env.createSession(model.file.absolutePath,opts).use { session ->
+                            android.util.Log.i("RoformerMemory","Loaded specialist ${model.target}")
                             require(session.inputNames==setOf("spectral") && session.outputNames==setOf("mask"))
                             var start=0L
                             while(start<frames){
@@ -81,6 +83,7 @@ class RoformerEngine {
                                 val spectral=RoformerSpectral.encode(audio,s)
                                 val mask=FloatArray(spectral.size)
                                 OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
+                                    android.util.Log.i("RoformerMemory","Running specialist ${model.target} window at $start")
                                     CancellableOrt.run(session,mapOf("spectral" to tensor),session.outputNames,cancelled).use { result ->
                                         val value=result.get("mask").get() as OnnxTensor
                                         require(value.info.shape.contentEquals(shape))
