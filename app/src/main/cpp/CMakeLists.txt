@@ -14,3 +14,6 @@ set_target_properties(fluidsynth PROPERTIES IMPORTED_LOCATION "${FS}/lib/${ANDRO
 add_library(musicstudio_synth SHARED synth.cpp)
 target_include_directories(musicstudio_synth PRIVATE "${FS}/include")
 target_link_libraries(musicstudio_synth PRIVATE fluidsynth)
+
+add_library(musicstudio_dsp SHARED audio_dsp.cpp)
+target_compile_options(musicstudio_dsp PRIVATE -O3 -fno-fast-math -ffp-contract=off)
