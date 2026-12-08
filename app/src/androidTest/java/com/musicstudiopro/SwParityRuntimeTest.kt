@@ -104,7 +104,7 @@ class SwParityRuntimeTest {
                     val result=MultiRoformerEngine(profile).separate(model,input,File(root,"trial-"+trial))
                     val elapsed=android.os.SystemClock.elapsedRealtime()-before
                     check(result.keys==MultiRoformerEngine.swNames.toSet())
-                    check(result.values.all { com.musicstudiopro.replacement.AlignedWav.valid(it,44100,frames) })
+                    check(result.values.all { com.musicstudiopro.replacement.AlignedWav.valid(it,44100,frames.toLong()) })
                     val msg="profile=${profile.name} threads=${profile.threads()} trial=${trial+1} elapsed_ms=$elapsed audio_ms=5000"
                     android.util.Log.i("SWBenchmark",msg)
                     println("SW BENCH $msg")
