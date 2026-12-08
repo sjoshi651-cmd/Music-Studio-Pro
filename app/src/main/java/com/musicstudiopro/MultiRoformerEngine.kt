@@ -14,6 +14,7 @@ import kotlin.math.*
  */
 internal class MultiRoformerEngine {
     companion object {
+        fun inferenceThreads() = Runtime.getRuntime().availableProcessors().coerceIn(1,2)
         val swNames = listOf("bass","drums","other","vocals","guitar","piano")
         private const val SW_CHECKPOINT_SHA = "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
     }
@@ -42,7 +43,7 @@ internal class MultiRoformerEngine {
         val stft=j.getJSONObject("stft")
         val spec=RoformerSpectral.Spec(j.getInt("audio_samples"),2,stft.getInt("n_fft"),stft.getInt("hop_length"),
             stft.getInt("win_length"),stft.getBoolean("normalized"),j.getBoolean("zero_dc"))
-        require(spec.samples in 2049..882000 && spec.n==2048 && spec.win==2048 && spec.hop in 1..2048)
+        require(spec.samples==176400 && spec.n==2048 && spec.win==2048 && spec.hop in 1..2048)
         val shape=j.getJSONArray("input_shape")
         require(shape.length()==3 && (0 until 3).map { shape.getInt(it) }==listOf(1,spec.frames,spec.width))
         val files=j.getJSONObject("files")
@@ -132,8 +133,7 @@ internal class MultiRoformerEngine {
         return bytes.toByteArray()
     }
 
-    /** Keep model execution sequential and request each head separately to bound returned mask
-     * memory. This is a feasibility implementation, not a measured speed optimization. */
+    /** Short mobile windows bound attention memory; all six outputs share one inference pass. */
     fun separate(model:Model,input:File,dir:File,cancelled:()->Boolean={false},
         progress:(Long,Long)->Unit={_,_->}):Map<String,File> {
         require(model.kind=="sw" && model.stems==swNames)
@@ -155,17 +155,18 @@ internal class MultiRoformerEngine {
             val tail=Array(model.stems.size) { FloatArray(2*overlap) }
             val shape=longArrayOf(1,spec.frames.toLong(),spec.width.toLong())
             val env=OrtEnvironment.getEnvironment()
-            android.util.Log.i("SWMemory","Starting SW inference; one output at a time")
+            android.util.Log.i("SWMemory","Starting mobile SW inference with ${spec.samples} samples")
+            progress(0,frames)
             RandomAccessFile(input,"r").use { src ->
                 OrtSession.SessionOptions().use { opts ->
-                    opts.setIntraOpNumThreads(1);opts.setInterOpNumThreads(1)
+                    opts.setIntraOpNumThreads(inferenceThreads());opts.setInterOpNumThreads(1)
                     opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
                     opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
                     env.createSession(model.graph.absolutePath,opts).use { session ->
                         require(session.inputNames==setOf("spectral") && session.outputNames==model.outputs.toSet())
                         var start=0L
                         while(start<frames) {
-                            check(!cancelled())
+                            if(cancelled()) throw java.util.concurrent.CancellationException()
                             val valid=minOf(window.toLong(),frames-start).toInt()
                             val last=start+valid==frames
                             val emit=if(last)valid else stride
@@ -175,16 +176,15 @@ internal class MultiRoformerEngine {
                                 audio[ch*window+i]=java.lang.Short.reverseBytes(src.readShort())/32768f
                             val spectral=RoformerSpectral.encode(audio,spec)
                             OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
+                                CancellableOrt.run(session,mapOf("spectral" to tensor),model.outputs.toSet(),cancelled).use { result ->
                                 for(k in model.stems.indices) {
                                     check(!cancelled())
                                     val name=model.outputs[k]
                                     val mask=FloatArray(spectral.size)
-                                    session.run(mapOf("spectral" to tensor),setOf(name)).use { result ->
                                         val value=result.get(name).get() as OnnxTensor
                                         require(value.info.shape.contentEquals(shape))
                                         val buf=value.floatBuffer
                                         require(buf.remaining()==mask.size);buf.get(mask)
-                                    }
                                     val wave=RoformerSpectral.reconstruct(spectral,mask,spec)
                                     for(i in 0 until emit) for(ch in 0..1) {
                                         val weight=if(start>0 && i<overlap)(i+1f)/(overlap+1f) else 1f
@@ -194,6 +194,7 @@ internal class MultiRoformerEngine {
                                     }
                                     if(!last) for(ch in 0..1)
                                         wave.copyInto(tail[k],ch*overlap,ch*window+stride,ch*window+window)
+                                }
                                 }
                             }
                             progress(start+emit,frames)
