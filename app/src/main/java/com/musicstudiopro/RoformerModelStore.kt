@@ -68,9 +68,7 @@ class RoformerModelStore(private val context:Context) {
             ModelManager.verifyDigest(model,expectedSha)
             val shape=longArrayOf(1,m.spec.frames.toLong(),m.spec.width.toLong())
             OrtSession.SessionOptions().use { opts ->
-                opts.setIntraOpNumThreads(1);opts.setInterOpNumThreads(1)
-                opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
-                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+                RoformerSessionOptions.configure(opts)
                 OrtEnvironment.getEnvironment().createSession(model.absolutePath,opts).use { session ->
                     require(session.inputNames==setOf("spectral") && session.outputNames==setOf("mask"))
                     for(node in listOf(session.inputInfo.getValue("spectral"),session.outputInfo.getValue("mask"))){
