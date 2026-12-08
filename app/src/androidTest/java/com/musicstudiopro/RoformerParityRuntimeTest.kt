@@ -49,9 +49,7 @@ class RoformerParityRuntimeTest {
             val shape=longArrayOf(1,s.frames.toLong(),s.width.toLong())
             val env=OrtEnvironment.getEnvironment()
             val mask=OrtSession.SessionOptions().use{opts->
-                opts.setIntraOpNumThreads(1);opts.setInterOpNumThreads(1)
-                opts.setMemoryPatternOptimization(false);opts.setCPUArenaAllocator(false)
-                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+                RoformerSessionOptions.configure(opts)
                 env.createSession(model.file.absolutePath,opts).use{session->
                     OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use{tensor->
                         session.run(mapOf("spectral" to tensor)).use{result->
