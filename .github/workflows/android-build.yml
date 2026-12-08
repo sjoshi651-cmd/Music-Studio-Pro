@@ -202,67 +202,36 @@ jobs:
           gdown 115vtgUPpmfvmUO83wRNGWvgBqs7_5iBd \
             -O app/libs/onnxruntime-android-1.32.0.aar
 
-      - name: Convert exact SW checkpoint and retain independent reference fixtures
-        run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install huggingface_hub pyyaml einops rotary-embedding-torch beartype librosa
-          git init /tmp/mss-training
-          git -C /tmp/mss-training remote add origin https://github.com/ZFTurbo/Music-Source-Separation-Training.git
-          git -C /tmp/mss-training fetch --depth 1 origin a939b38dcf606c6e444aadacd133ef741e4df507
-          git -C /tmp/mss-training checkout a939b38dcf606c6e444aadacd133ef741e4df507
-          mkdir -p reports
-          MODEL_KIND=sw python -u .github/scripts/export-multi-roformer.py
-          python - <<'PY'
-          import json, pathlib, shutil, hashlib
-          report=pathlib.Path("reports")
-          manifest=json.loads((report/"manifest.json").read_text())
-          assert manifest["kind"]=="sw" and manifest["android_verified"] is False
-          assert manifest["stems"]==["bass","drums","other","vocals","guitar","piano"]
-          assert len(manifest["metrics"])==6
-          dest=pathlib.Path("app/src/main/assets/models/sw")
-          dest.mkdir(parents=True)
-          for name,record in manifest["files"].items():
-              assert pathlib.Path(name).name==name and name not in (".","..")
-              f=report/name
-              with f.open("rb") as stream: assert hashlib.file_digest(stream,"sha256").hexdigest()==record["sha256"]
-              assert f.stat().st_size==record["bytes"]
-              shutil.move(f,dest/name)
-          shutil.copy2(report/"manifest.json",dest/"manifest.json")
-          shutil.move("sw-reference","app/src/main/assets/sw-reference")
-          PY
-          rm -rf ~/.cache/huggingface/hub /tmp/mss-training
-          python -m pip cache purge || true
-          df -h /
-
-      - name: Preserve converted SW bundle and parity reference in private Drive
+      - name: Restore exact previously verified SW archive from private Drive
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
         run: |
           python - <<'PY'
-          import os, pathlib, hashlib, zipfile
+          import os, pathlib, hashlib, zipfile, json
           from google.oauth2.credentials import Credentials
           from googleapiclient.discovery import build
-          from googleapiclient.http import MediaFileUpload
-          root=pathlib.Path("app/src/main/assets")
-          archive=pathlib.Path(os.environ["RUNNER_TEMP"])/"sw-candidate.zip"
-          with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED,allowZip64=True) as z:
-              for sub in ("models/sw","sw-reference"):
-                  for f in sorted((root/sub).iterdir()):
-                      assert f.is_file()
-                      z.write(f,f.relative_to(root))
-          with archive.open("rb") as f: sha=hashlib.file_digest(f,"sha256").hexdigest()
+          from googleapiclient.http import MediaIoBaseDownload
           creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=["https://www.googleapis.com/auth/drive.file"])
           drive=build("drive","v3",credentials=creds,cache_discovery=False)
-          name="Music-Studio-Pro-SW-candidate-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+".zip"
-          request=drive.files().create(body={"name":name},media_body=MediaFileUpload(str(archive),mimetype="application/zip",chunksize=8*1024*1024,resumable=True),fields="id,name,size,sha256Checksum")
-          result=None
-          while result is None:
-              status,result=request.next_chunk(num_retries=5)
-              if status: print("Private SW archive upload:",int(status.progress()*100),"%",flush=True)
-          assert result["sha256Checksum"]==sha and int(result["size"])==archive.stat().st_size
-          print("Private SW archive verified:",name,sha,"file ID:",result["id"])
+          archive=pathlib.Path(os.environ["RUNNER_TEMP"])/"sw-candidate.zip"
+          with archive.open("wb") as f:
+              d=MediaIoBaseDownload(f,drive.files().get_media(fileId="1bPk2wtuCHGF_15GEq8xZVzwq0y2mHoQF"),chunksize=8*1024*1024)
+              done=False
+              while not done: _,done=d.next_chunk(num_retries=5)
+          with archive.open("rb") as f: assert hashlib.file_digest(f,"sha256").hexdigest()=="5d42b81c247dd67d85715732d21b9057b5b7c0c6908a91eea62bc7b4a070ac90"
+          root=pathlib.Path("app/src/main/assets")
+          with zipfile.ZipFile(archive) as z:
+              for n in z.namelist():
+                  p=pathlib.PurePosixPath(n)
+                  assert not p.is_absolute() and ".." not in p.parts and n.startswith(("models/sw/","sw-reference/"))
+              z.extractall(root)
+          manifest=json.loads((root/"models/sw/manifest.json").read_text())
+          for name,record in manifest["files"].items():
+              f=root/"models/sw"/name
+              with f.open("rb") as stream: assert hashlib.file_digest(stream,"sha256").hexdigest()==record["sha256"]
+              assert f.stat().st_size==record["bytes"]
           archive.unlink()
           PY
 
