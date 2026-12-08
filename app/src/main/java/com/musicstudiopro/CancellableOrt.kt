@@ -10,7 +10,9 @@ import java.util.concurrent.TimeUnit
 /** The watcher owns no tensor or session; join it before closing native RunOptions. */
 internal object CancellableOrt {
     fun run(session:OrtSession, inputs:Map<String,OnnxTensorLike>, outputs:Set<String>,
-            cancelled:()->Boolean,pinned:Map<String,OnnxValue> = emptyMap()):OrtSession.Result {
+            cancelled:()->Boolean):OrtSession.Result = run(session,inputs,outputs,cancelled,emptyMap())
+    fun run(session:OrtSession, inputs:Map<String,OnnxTensorLike>, outputs:Set<String>,
+            cancelled:()->Boolean,pinned:Map<String,OnnxValue>):OrtSession.Result {
         if(cancelled()) throw CancellationException()
         OrtSession.RunOptions().use { options ->
             val finished=CountDownLatch(1)
