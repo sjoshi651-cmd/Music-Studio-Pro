@@ -37,6 +37,7 @@ class ReplacementPanel(
     private var disposed = false
     private var finalMix: File? = null
     private var revision = 0L
+    private val progressText = android.widget.TextView(activity).apply { textSize=15f }
     private val cancelButton = Button(activity).apply {
         text = "Cancel replacement operation"
         visibility = android.view.View.GONE
@@ -54,6 +55,7 @@ class ReplacementPanel(
             text = "Only converted MIDI stems can be replaced. Originals are retained. Render each replacement before confirming it. Listening is optional; seek freely."
         })
         parent.addView(cancelButton)
+        parent.addView(progressText)
         parent.addView(rows)
         parent.addView(preview)
         refresh()
@@ -155,7 +157,9 @@ class ReplacementPanel(
         cancelButton.visibility = android.view.View.VISIBLE
         cancelButton.isEnabled = true
         status(message)
-        job = activity.lifecycleScope.launch {
+        job = com.musicstudiopro.ProcessingProgress.launch(activity,activity.lifecycleScope,message,{ text ->
+            if(!disposed) progressText.text=text
+        }) {
             try {
                 val running = kotlin.coroutines.coroutineContext[Job]
                 val result = withContext(Dispatchers.IO) { runCatching { task { running?.isActive == false } } }
@@ -210,7 +214,7 @@ class ReplacementPanel(
         worker("Rendering replacement preview for $id...", { cancelled ->
             ReplacementMixEngine(activity.applicationContext).render(
                 mapOf(id to source), mapOf(id to ReplacementMixEngine.Replacement(transcription, choice)),
-                frames, cancelled)
+                frames, cancelled){ com.musicstudiopro.ProcessingProgress.report("Replacement preview",(it*100000).toLong(),100000) }
         }) { file ->
             if (expected != revision) return@worker
             if (disposed || !AlignedWav.valid(file,44100,frames) || !session.previewRendered(ticket)) {
@@ -230,7 +234,7 @@ class ReplacementPanel(
         invalidatePreview()
         val expected = revision
         worker("Rendering aligned full mix...", { cancelled ->
-            ReplacementMixEngine(activity.applicationContext).render(originals, selection, frames, cancelled)
+            ReplacementMixEngine(activity.applicationContext).render(originals, selection, frames, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
         }) { file ->
             if (expected != revision) return@worker
             if (disposed || !session.readyForFinalMix() || !AlignedWav.valid(file,44100,frames)) {

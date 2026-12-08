@@ -13,6 +13,7 @@ class SoundStoreActivity : AppCompatActivity() {
     private lateinit var manager: SoundPackManager
     private lateinit var status: TextView
     private lateinit var listing: TextView
+    private lateinit var progressText: TextView
     private lateinit var root: LinearLayout
     private var busy = false
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -87,6 +88,8 @@ class SoundStoreActivity : AppCompatActivity() {
         status = TextView(this)
         listing = TextView(this)
         root.addView(status)
+        progressText=TextView(this).apply { textSize=15f }
+        root.addView(progressText)
         root.addView(listing)
         setContentView(ScrollView(this).apply { addView(root) })
         refresh()
@@ -103,11 +106,12 @@ class SoundStoreActivity : AppCompatActivity() {
         if (busy) return
         busy = true
         status.text = "Importing / downloading..."
-        lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { action() } }
-            status.text = result.fold({ "Installed: " + it.name }, { it.message ?: "Failed" })
-            busy = false
-            refresh()
+        com.musicstudiopro.ProcessingProgress.launch(this,lifecycleScope,"Download / import SoundFont",{progressText.text=it}) {
+            try {
+                val result = withContext(Dispatchers.IO) { runCatching { action() } }
+                status.text = result.fold({ "Installed: " + it.name }, { it.message ?: "Failed" })
+                refresh()
+            } finally { busy = false }
         }
     }
 }

@@ -16,8 +16,17 @@ class InstrumentDetector(private val context: Context) {
     )
     private val instrumentWords = Regex("instrument|guitar|piano|keyboard|organ|synthesizer|violin|fiddle|cello|bass|drum|cymbal|percussion|flute|saxophone|trumpet|trombone|clarinet|oboe|harp|accordion|banjo|mandolin|ukulele|harmonica|xylophone|marimba|tabla|sitar|gong|tambourine|castanet|didgeridoo|bagpipe", RegexOption.IGNORE_CASE)
     @Synchronized fun detect(uri: Uri, cancelled: () -> Boolean = {false}, onModel: (String, FloatArray) -> Unit = {_,_->}): List<Hit> {
+        val durationMs=runCatching {
+            val reader=android.media.MediaMetadataRetriever()
+            try { reader.setDataSource(context,uri);reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L }
+            finally { reader.release() }
+        }.getOrDefault(0L)
         val hits = mutableListOf<Hit>()
-        for (spec in specs) {
+        for ((index,spec) in specs.withIndex()) {
+            val phase="Identify "+(index+1)+"/"+specs.size+" — "+spec.file.substringBefore(".")
+            ProcessingProgress.report(phase)
+            var processed=0L
+            val expected=durationMs*spec.rate/1000
             val labels=context.assets.open("models/"+spec.labels).bufferedReader().use { it.readLines() }
             require(labels.size==spec.classes)
             val model=BundledAssetCache.get(context,"models/"+spec.file,File(context.cacheDir,spec.file),cancelled)
@@ -46,6 +55,8 @@ class InstrumentDetector(private val context: Context) {
                                 }
                             }
                         }
+                        processed+=used
+                        ProcessingProgress.report(phase,processed,expected)
                         used=0
                     }
                     AudioDecoder.decode(context,uri,cancelled) { pcm,rate,channels ->
