@@ -61,7 +61,7 @@ internal object ProcessingProgress {
         val app=activity.applicationContext
         val now=SystemClock.elapsedRealtime()
         val task=Task(next.incrementAndGet(),label,Estimate(now),activity.javaClass.name)
-        check(current==null) { "Another processing operation is already running." }
+        // A follow-up UI operation may be started while its predecessor is publishing results.
         task.estimate.update(label,0,0,now)
         current=task
         try {
@@ -86,7 +86,6 @@ internal object ProcessingProgress {
                 if(current===task) {
                     current=null
                     handler.removeCallbacks(tick)
-                    app.stopService(Intent(app,ProcessingForegroundService::class.java))
                     onText("")
                 }
             }
@@ -96,7 +95,6 @@ internal object ProcessingProgress {
             handler.post {
                 if(current===task) {
                     current=null;handler.removeCallbacks(tick)
-                    app.stopService(Intent(app,ProcessingForegroundService::class.java))
                     onText("")
                 }
             }
@@ -115,7 +113,8 @@ class ProcessingForegroundService:Service() {
     private val refresh=object:Runnable {
         override fun run() {
             val task=ProcessingProgress.current
-            if(task==null || task.id!=activeId) { stopSelf();return }
+            if(task==null) { stopSelf();return }
+            activeId=task.id
             getSystemService(NotificationManager::class.java).notify(notificationId,notification(task))
             handler.postDelayed(this,2000)
         }
