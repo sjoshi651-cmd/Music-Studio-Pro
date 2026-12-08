@@ -71,6 +71,17 @@ internal class RoformerOnlyPipeline(private val context:Context) {
     internal fun separateUsing(uri:Uri,dir:File,targets:Set<String>,sw:MultiRoformerEngine.Model,
         cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->}):Output {
         validateOtherTargets(targets)
+        fun memoryBoundary(stage:String) {
+            if(cancelled()) throw java.util.concurrent.CancellationException()
+            // Previous native session and tensors have already left their use blocks.
+            // Request collection of unreachable Java arrays and direct input buffers.
+            Runtime.getRuntime().gc()
+            val manager=context.getSystemService(android.app.ActivityManager::class.java)
+            val info=android.app.ActivityManager.MemoryInfo()
+            manager.getMemoryInfo(info)
+            android.util.Log.i("RoformerMemory","$stage availableMiB=${info.availMem/1048576} lowMemory=${info.lowMemory} nativeHeapMiB=${android.os.Debug.getNativeHeapAllocatedSize()/1048576}")
+            check(!info.lowMemory) { "Android reports low available memory before $stage. Close other apps and retry." }
+        }
         val engine=MultiRoformerEngine()
         progress("Checking selected specialist models",0,0)
         val catalog=DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use { it.readText() })
@@ -94,6 +105,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             progress("Decoding source audio",0,0)
             val frames=engine.decode(context,uri,input,cancelled)
             require(dir.usableSpace >= (6L+targets.size+4+2)*(44+frames*4)+32L*1024*1024) { "Insufficient output storage." }
+            memoryBoundary("SW")
             val base=engine.separate(sw,input,File(dir,"base"),cancelled){a,b->progress("1/3 BS-RoFormer SW",a,b)}
             require(base.keys==MultiRoformerEngine.swNames.toSet())
             input.delete()
@@ -105,6 +117,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             for(model in models) {
                 check(!cancelled())
                 val file=File(otherDir,model.target+".wav")
+                memoryBoundary("specialist "+model.target)
                 progress("2/3 Other — "+model.target,0,frames)
                 RoformerEngine().separate(model,base.getValue("other"),file,cancelled=cancelled){a,b->
                     progress("2/3 Other — "+model.target,a,b)
@@ -118,6 +131,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             }
             check(!cancelled())
             val drumDir=File(dir,"drums")
+            memoryBoundary("DrumSep")
             progress("3/3 DrumSep — Drums only",0,frames)
             val drums=DrumSepEngine().separate(drum,base.getValue("drums"),drumDir,cancelled){a,b->progress("3/3 DrumSep — Drums only",a,b)}
             val drumResidual=File(drumDir,"drums_residual.wav")
