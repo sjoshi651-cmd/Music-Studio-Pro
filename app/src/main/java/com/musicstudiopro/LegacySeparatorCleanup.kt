@@ -37,9 +37,8 @@ internal object LegacySeparatorCleanup {
                 if(file.delete()) { removed++;bytes+=length } else failed++
             }
         }
-        sweep(cache) { it in models || quarantine.matches(it) }
-        for(root in privateRoots.distinctBy { it.canonicalPath }) {
-            if(root.absoluteFile!=root.canonicalFile) continue
+        sweep(cache.canonicalFile) { it in models || quarantine.matches(it) }
+        for(root in privateRoots.map { it.canonicalFile }.distinct()) {
             sweep(File(root,"ai-models")) { it in models || quarantine.matches(it) || sixTemp.matches(it) }
             sweep(File(root,"model-downloads")) { it==sixPartial }
         }
