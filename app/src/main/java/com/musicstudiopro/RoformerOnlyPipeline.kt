@@ -165,7 +165,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         val drum=BundledAssetCache.get(context,"models/drumsep_v2.onnx",File(context.filesDir,"ai-models/drumsep_v2.onnx"),cancelled)
         ModelManager.verifyDigest(drum,DrumSepEngine.SHA)
         val frames=previous.frames
-        require(dir.parentFile?.isDirectory==true)
+        require(dir.parentFile?.isDirectory==true && !dir.exists())
         try {
             memoryBoundary("DrumSep",cancelled)
             progress("3/3 DrumSep — Drums only",0,frames)
