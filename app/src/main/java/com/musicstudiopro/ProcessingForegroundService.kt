@@ -81,7 +81,10 @@ internal object ProcessingProgress {
         }
         tick.run()
         val job=scope.launch(start=CoroutineStart.LAZY) {
-            try { block() }
+            try {
+                if(!label.startsWith("BS-RoFormer SW")) withContext(Dispatchers.IO) { SwSessionPool.clear() }
+                block()
+            }
             finally {
                 if(current===task) {
                     current=null
