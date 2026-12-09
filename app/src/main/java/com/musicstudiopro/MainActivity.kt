@@ -364,6 +364,7 @@ class MainActivity : AppCompatActivity() {
     private var sessionId: String? = null
     private var projectId: String? = null
     private var projectName = ""
+    private var savedPending: String? = null
     private var originalDocumentUri: String? = null
     private var detectedHits = emptyList<InstrumentDetector.Hit>()
     private var inspectionReport = ""
@@ -541,7 +542,10 @@ class MainActivity : AppCompatActivity() {
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             if (operationBusy()) return@registerForActivityResult
-            if (getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) { status.text = "Resume the paused MIDI batch before importing another song."; return@registerForActivityResult }
+            val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
+            val pending = recovery.getString("pending",null)
+            if (pending != null && pending != savedPending) { status.text = "Resume or save the paused MIDI batch before importing another song."; return@registerForActivityResult }
+            if (pending != null && !recovery.edit().remove("pending").commit()) { status.text = "Cannot switch project."; return@registerForActivityResult }
             identificationJob?.cancel()
             detectionEpoch++
             invalidateGroup()
@@ -554,7 +558,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             selected = uri
             originalDocumentUri = uri.toString()
-            projectId = null; projectName = ""; completedMidi.clear(); sessionId = null
+            projectId = null; projectName = ""; savedPending = null; completedMidi.clear(); sessionId = null
             detectedHits = emptyList(); inspectionReport = ""
             midiChecks.clear()
             selectedStems.clear()
@@ -622,6 +626,11 @@ class MainActivity : AppCompatActivity() {
         })
         status = TextView(this).apply { text = "Select an audio file to begin."; textSize = 16f }
         root.addView(status)
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(Button(this@MainActivity).apply { text = "Save Project"; setOnClickListener { saveProject() } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+            addView(Button(this@MainActivity).apply { text = "Load Project"; setOnClickListener { loadProject() } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+        })
         root.addView(Button(this).apply {
             text="SW acceleration settings"
             setOnClickListener {
@@ -743,6 +752,154 @@ class MainActivity : AppCompatActivity() {
         })
         setContentView(ScrollView(this).apply { addView(root) })
     }
+    private fun stringArray(values: Collection<String>) = org.json.JSONArray(values.toList())
+    private fun strings(array: org.json.JSONArray): Set<String> =
+        (0 until array.length()).map { array.getString(it) }.toSet()
+
+    private fun saveProject() {
+        val source = selected ?: run { status.text = "Import audio first."; return }
+        if (operationBusy()) { status.text = "Finish or pause the current processing step before saving."; return }
+        val name = EditText(this).apply { setSingleLine(true); setText(projectName.ifBlank { "Song project" }); selectAll() }
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Save project").setView(name)
+            .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ ->
+                if (operationBusy() || selected != source) return@setPositiveButton
+                val title = name.text.toString()
+                val store = ProjectStore(this)
+                val output = roformerCache?.output
+                val pending = getSharedPreferences("midi-recovery",MODE_PRIVATE).getString("pending",null)
+                if (pending != null && runCatching { org.json.JSONObject(pending).optString("source") }.getOrNull() != source.toString()) {
+                    status.text = "The paused batch belongs to another source."; return@setPositiveButton
+                }
+                val snapshot = runCatching {
+                    val state = org.json.JSONObject()
+                        .put("source",originalDocumentUri ?: source.toString())
+                        .put("bpm",estimatedBpm ?: org.json.JSONObject.NULL).put("key",estimatedKey.orEmpty())
+                        .put("inspection",inspectionReport).put("pending",pending.orEmpty())
+                        .put("hits",org.json.JSONArray().apply {
+                            for (hit in detectedHits) put(org.json.JSONObject().put("model",hit.model).put("label",hit.label).put("score",hit.score.toDouble()))
+                        })
+                        .put("instruments",stringArray(selectedInstruments)).put("midiSelection",stringArray(selectedStems))
+                        .put("playbackSelection",stringArray(selectedPlaybackStems))
+                        .put("models",stringArray(chosenRoformer)).put("useDrum",useDrum)
+                        .put("midi",store.encode(completedMidi)).put("session",sessionId.orEmpty())
+                        .put("choices",org.json.JSONArray().apply {
+                            for (track in replacementPanel?.tracksSnapshot().orEmpty()) track.instrument?.let { instrument ->
+                                put(org.json.JSONObject().put("id",track.id).put("font",instrument.soundFontId)
+                                    .put("bank",instrument.bank).put("program",instrument.program).put("confirmed",track.confirmed))
+                            }
+                        })
+                        .put("mixVisible",replacementPanel?.selectionWasVisible() == true)
+                        .put("included",stringArray(replacementPanel?.includedSnapshot() ?: output?.active?.keys.orEmpty()))
+                    if (output != null) state.put("output",org.json.JSONObject().put("frames",output.frames)
+                        .put("base",store.encode(output.base)).put("other",store.encode(output.other))
+                        .put("drums",store.encode(output.drums)).put("active",store.encode(output.active)))
+                    state
+                }.getOrElse { status.text=it.message ?: "Cannot snapshot project"; return@setPositiveButton }
+                val existing = projectId
+                val generation = importGeneration
+                advancedBusy = true
+                launchTracked("Save project") {
+                    try {
+                        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                        val result = withContext(Dispatchers.IO) { runCatching { store.save(existing,title,source,snapshot) { job?.isActive == false } } }
+                        if (generation == importGeneration) result.onSuccess {
+                            projectId = it.id; projectName = it.state.getString("name"); savedPending = pending
+                            status.text = "Project saved: $projectName"
+                        }.onFailure { status.text = it.message ?: "Project save failed" }
+                    } finally { advancedBusy = false }
+                }
+            }.show()
+    }
+
+    private data class OpenProject(val saved: ProjectStore.Loaded, val output: RoformerOnlyPipeline.Output?,
+        val midi: Map<String,File>, val hits: List<InstrumentDetector.Hit>,
+        val choices: Map<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>, val confirmed: Set<String>,
+        val pending: String?)
+
+    private fun loadProject() {
+        if (operationBusy()) return
+        val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
+        val currentPending = recovery.getString("pending",null)
+        if (currentPending != null && currentPending != savedPending) {
+            status.text = "Resume or save the paused MIDI batch before switching projects."; return
+        }
+        val store = ProjectStore(this)
+        val projects = store.list()
+        if (projects.isEmpty()) { status.text = "No saved projects."; return }
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Load saved project (unsaved changes will be closed)")
+            .setItems(projects.map { it.name }.toTypedArray()) { _,index ->
+                if (operationBusy()) return@setItems
+                advancedBusy = true
+                launchTracked("Load project") {
+                    val result = try {
+                        withContext(Dispatchers.IO) { runCatching {
+                            val saved = store.load(projects[index].id)
+                            val state = saved.state
+                            val output = state.optJSONObject("output")?.let { o ->
+                                RoformerOnlyPipeline.Output(o.getLong("frames"),store.decode(o.getJSONArray("base"),"stems"),
+                                    store.decode(o.getJSONArray("other"),"stems"),store.decode(o.getJSONArray("drums"),"stems"),
+                                    store.decode(o.getJSONArray("active"),"stems")).also { require(it.valid()) { "Saved stems invalid" } }
+                            }
+                            val midi = store.decode(state.getJSONArray("midi"),"midi")
+                            require(midi.keys.all { it in output?.active.orEmpty() } && midi.values.all { MidiWriter.isComplete(it) })
+                            val hits = state.getJSONArray("hits").let { a -> (0 until a.length()).map { i ->
+                                val h=a.getJSONObject(i); InstrumentDetector.Hit(h.getString("model"),h.getString("label"),h.getDouble("score").toFloat())
+                            } }
+                            val choices = linkedMapOf<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>()
+                            val confirmed = linkedSetOf<String>()
+                            val a = state.getJSONArray("choices")
+                            for (i in 0 until a.length()) {
+                                val c=a.getJSONObject(i); val id=c.getString("id")
+                                require(id in midi)
+                                choices[id]=com.musicstudiopro.replacement.ReplacementSession.Instrument(c.getString("font"),c.getInt("bank"),c.getInt("program"))
+                                if (c.optBoolean("confirmed")) confirmed.add(id)
+                            }
+                            require(strings(state.getJSONArray("included")).all { it in output?.active.orEmpty() })
+                            val pending = state.optString("pending").takeIf { it.isNotBlank() }?.let { raw ->
+                                val batch=org.json.JSONObject(raw)
+                                require(output != null)
+                                val all=store.decode(batch.getJSONArray("originals"),"stems")
+                                require(all == output.active)
+                                val selectedFiles=store.decode(batch.getJSONArray("stems"),"stems")
+                                require(selectedFiles.all { (id,file) -> all[id] == file })
+                                batch.put("source",Uri.fromFile(saved.audio).toString()).toString()
+                            }
+                            OpenProject(saved,output,midi,hits,choices,confirmed,pending)
+                        } }
+                    } finally { advancedBusy = false }
+                    result.onSuccess { opened ->
+                        val state=opened.saved.state
+                        val edit=recovery.edit().remove("pending")
+                        opened.pending?.let { edit.putString("pending",it) }
+                        if (!edit.commit()) { status.text="Cannot restore MIDI recovery state."; return@onSuccess }
+                        invalidateGroup(); clearReplacement(); releasePlayback()
+                        importGeneration++; detectionEpoch++
+                        projectId=opened.saved.id; projectName=state.getString("name"); savedPending=opened.pending
+                        selected=Uri.fromFile(opened.saved.audio); originalDocumentUri=state.optString("source").takeIf { it.isNotBlank() }
+                        estimatedBpm=state.optDouble("bpm").takeIf { it.isFinite() }; estimatedKey=state.optString("key").takeIf { it.isNotBlank() }
+                        inspectionReport=state.optString("inspection"); detectedHits=opened.hits
+                        selectedInstruments.clear(); selectedInstruments.addAll(strings(state.getJSONArray("instruments")))
+                        selectedStems.clear(); selectedStems.addAll(strings(state.getJSONArray("midiSelection")))
+                        selectedPlaybackStems.clear(); selectedPlaybackStems.addAll(strings(state.getJSONArray("playbackSelection")))
+                        chosenRoformer.clear(); chosenRoformer.addAll(strings(state.getJSONArray("models"))); useDrum=state.optBoolean("useDrum")
+                        completedMidi.clear(); completedMidi.putAll(opened.midi)
+                        sessionId=state.optString("session").takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                        roformerCache=opened.output?.let { PipelineCache(importGeneration,it) }
+                        renderDetectedHits()
+                        stems.removeAllViews(); midiChecks.clear()
+                        opened.output?.let { output ->
+                            renderStemRows(output)
+                            showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
+                            replacementPanel?.restoreMixSelection(strings(state.getJSONArray("included")),state.optBoolean("mixVisible"))
+                        }
+                        play.isEnabled=true; identify.isEnabled=true; inspect.isEnabled=true; refreshSeparationButtons()
+                        status.text="Project loaded: $projectName" + if (opened.pending != null) " — resume saved MIDI conversion." else if (inspectionReport.isBlank()) "" else "\n$inspectionReport"
+                        replacementPanel?.restoreChoices(opened.choices,opened.confirmed)
+                    }.onFailure { status.text=it.message ?: "Project load failed" }
+                }
+            }.setNegativeButton("Cancel",null).show()
+    }
+
     private fun showUsageGuide(){
         val guide=TextView(this).apply{
             textSize=16f
@@ -1105,7 +1262,7 @@ class MainActivity : AppCompatActivity() {
                 if(pending) "A pending conversion exists. Resume it before clearing checkpoints."
                 else "Clearing checkpoints does not remove MIDI files, original audio, stems or AI models.")
             .setNegativeButton("Close",null)
-        if(!pending && checkpoints.isNotEmpty()) builder.setPositiveButton("Clear checkpoints") { _,_ ->
+        if(!pending && ProjectStore(this).list().isEmpty() && checkpoints.isNotEmpty()) builder.setPositiveButton("Clear checkpoints") { _,_ ->
             if (operationBusy() || midiJob?.isActive == true ||
                 getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
                 status.text="Cleanup unavailable during pending processing."
