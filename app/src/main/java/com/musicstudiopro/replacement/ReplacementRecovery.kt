@@ -35,12 +35,16 @@ class ReplacementRecovery(context: Context) {
         return files
     }
 
-    fun complete(id: String, originals: Map<String,File>, midi: Map<String,File>, sourceUri: String?) {
+    fun complete(id: String, originals: Map<String,File>, midi: Map<String,File>, sourceUri: String?, tracks: List<ReplacementSession.Track> = emptyList()) {
         require(id.matches(Regex("[0-9a-f]{64}")))
         require(originals.isNotEmpty() && midi.isNotEmpty() && midi.keys.all { it in originals })
         val obj = JSONObject().put("version",1).put("id",id)
             .put("originals",encode(originals)).put("midi",encode(midi))
-            .put("source",sourceUri.orEmpty()).put("choices",JSONArray())
+            .put("source",sourceUri.orEmpty()).put("choices",JSONArray().apply {
+                for (track in tracks) track.instrument?.takeIf { track.id in midi }?.let { instrument ->
+                    put(JSONObject().put("track",track.id).put("font",instrument.soundFontId).put("bank",instrument.bank).put("program",instrument.program))
+                }
+            })
         check(prefs.edit().putString("completed-replacement",obj.toString()).remove("pending").commit()) {
             "Could not save completed replacement session"
         }
@@ -53,7 +57,7 @@ class ReplacementRecovery(context: Context) {
         val id = obj.getString("id")
         require(id.matches(Regex("[0-9a-f]{64}")))
         val originals = decode(obj.getJSONArray("originals"),"stems")
-        val midi = decode(obj.getJSONArray("midi"),"midi/$id")
+        val midi = decode(obj.getJSONArray("midi"),"midi")
         require(originals.isNotEmpty() && midi.isNotEmpty() && midi.keys.all { it in originals })
         val frames = AlignedWav.frames(originals.values.first())
         require(originals.values.all { AlignedWav.valid(it,44100,frames) })

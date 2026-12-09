@@ -28,7 +28,23 @@ class ReplacementPanel(
     private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {}
 ) {
     private val originals = originals.toSortedMap()
-    private val midi = midi.toMap()
+    private val midi = midi.toMutableMap()
+    private val included = this.originals.keys.toMutableSet()
+    private var selectionVisible = false
+    fun tracksSnapshot() = session.snapshot()
+    fun includedSnapshot() = included.toSet()
+    fun selectionWasVisible() = selectionVisible
+    fun addMidi(files: Map<String,File>) {
+        require(files.keys.all { it in originals } && files.values.all { com.musicstudiopro.MidiWriter.isComplete(it) })
+        require(files.all { (id,file) -> midi[id]?.let { it == file } ?: true })
+        midi.putAll(files)
+        refresh()
+    }
+    fun restoreMixSelection(ids: Set<String>, visible: Boolean) {
+        require(ids.all { it in originals })
+        included.clear(); included.addAll(ids); selectionVisible = visible
+        invalidatePreview(); refresh()
+    }
     private val session = ReplacementSession(this.originals.keys.toList(), originalsConfirmed = true)
     private val choices = mutableMapOf<ReplacementSession.Instrument, InstrumentSynthesis.Choice>()
     private val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -68,7 +84,7 @@ class ReplacementPanel(
         parent.removeAllViews()
     }
 
-    fun restoreChoices(saved: Map<String,ReplacementSession.Instrument>) {
+    fun restoreChoices(saved: Map<String,ReplacementSession.Instrument>, confirmed: Set<String> = emptySet()) {
         if (saved.isEmpty()) return
         worker("Restoring saved replacement choices...", { cancelled ->
             val synth = InstrumentSynthesis(activity.applicationContext)
@@ -78,15 +94,23 @@ class ReplacementPanel(
                 if (id !in midi) return@mapNotNull null
                 val file = runCatching { available[File(instrument.soundFontId).canonicalPath] }.getOrNull() ?: return@mapNotNull null
                 val preset = runCatching { synth.presets(file).firstOrNull { it.bank==instrument.bank && it.program==instrument.program } }.getOrNull() ?: return@mapNotNull null
-                Triple(id,instrument,InstrumentSynthesis.Choice(file,preset))
+                val choice = InstrumentSynthesis.Choice(file,preset)
+                val verified = id in confirmed && runCatching {
+                    val rendered = ReplacementMixEngine(activity.applicationContext).render(mapOf(id to originals.getValue(id)),
+                        mapOf(id to ReplacementMixEngine.Replacement(midi.getValue(id),choice)),frames,cancelled)
+                    AlignedWav.valid(rendered,44100,frames)
+                }.getOrDefault(false)
+                Triple(id,instrument,choice to verified)
             }
         }) { restored ->
-            for ((id,instrument,choice) in restored) {
-                choices[instrument] = choice
-                session.select(id,instrument)
+            for ((id,instrument) in saved) if (id in midi) session.select(id,instrument)
+            for ((id,instrument,result) in restored) {
+                choices[instrument] = result.first
+                if (result.second && session.previewRendered(session.previewTicket(id))) session.confirm(id)
             }
+            persistChoices()
             refresh()
-            status("Restored "+restored.size+"/"+saved.size+" replacement choices. Preview and confirm again; missing SoundFonts remain original.")
+            status("Restored "+restored.size+"/"+saved.size+" choices. Unavailable or unverified replacements need a new SoundFont selection or preview.")
         }
     }
 
@@ -144,7 +168,27 @@ class ReplacementPanel(
         button(rows, "Redo selection") {
             if (session.redo()) { persistChoices(); invalidatePreview(); refresh() }
         }
-        button(rows, "7. Preview complete mix", session.readyForFinalMix()) { previewMix() }
+        button(rows, if (selectionVisible) "7. Preview updated mix" else "7. Preview complete mix", session.readyForFinalMix() && included.isNotEmpty()) { previewMix() }
+        if (selectionVisible) {
+            rows.addView(TextView(activity).apply { text = "Select instruments for final export" })
+            for (track in session.snapshot()) {
+                rows.addView(CheckBox(activity).apply {
+                    text = track.id + if (track.instrument != null) " — Replaced SoundFont" else " — Original audio"
+                    isChecked = track.id in included
+                    setOnCheckedChangeListener { check, checked ->
+                        if (!usable()) {
+                            if (checked != (track.id in included)) check.isChecked = track.id in included
+                            return@setOnCheckedChangeListener
+                        }
+                        if (checked) included.add(track.id) else included.remove(track.id)
+                        invalidatePreview(); refresh()
+                        status("Selection changed. Preview updated mix before export.")
+                    }
+                })
+            }
+            button(rows,"Select all export tracks") { included.addAll(originals.keys); invalidatePreview(); refresh() }
+            button(rows,"Clear all export tracks") { included.clear(); invalidatePreview(); refresh() }
+        }
         button(rows, "8. Export final WAV", session.readyForFinalMix() && finalMix?.isFile == true) {
             finalMix?.takeIf { session.readyForFinalMix() && AlignedWav.valid(it,44100,frames) }?.let(export)
                 ?: status("Render the current full mix again before export.")
@@ -228,13 +272,15 @@ class ReplacementPanel(
     }
 
     private fun previewMix() {
-        val selection = session.finalSelection().mapNotNull { (id, instrument) ->
+        val active = originals.filterKeys { it in included }
+        if (active.isEmpty()) return
+        val selection = session.finalSelection().filterKeys { it in active }.mapNotNull { (id, instrument) ->
             instrument?.let { id to ReplacementMixEngine.Replacement(midi.getValue(id), choices.getValue(it)) }
         }.toMap()
         invalidatePreview()
         val expected = revision
         worker("Rendering aligned full mix...", { cancelled ->
-            ReplacementMixEngine(activity.applicationContext).render(originals, selection, frames, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
+            ReplacementMixEngine(activity.applicationContext).render(active, selection, frames, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
         }) { file ->
             if (expected != revision) return@worker
             if (disposed || !session.readyForFinalMix() || !AlignedWav.valid(file,44100,frames)) {
@@ -242,6 +288,7 @@ class ReplacementPanel(
                 return@worker
             }
             finalMix = file
+            selectionVisible = true
             status("Full mix ready. Export WAV now or listen to any portion (optional).")
             refresh()
             play(file, null, preview)
