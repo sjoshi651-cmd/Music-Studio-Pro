@@ -359,6 +359,14 @@ class MainActivity : AppCompatActivity() {
     private var detectionEpoch = 0L
     private var separationCancelled: java.util.concurrent.atomic.AtomicBoolean? = null
     private val selectedStems = linkedSetOf<String>()
+    private val completedMidi = linkedMapOf<String,File>()
+    private val midiChecks = mutableMapOf<String,CheckBox>()
+    private var sessionId: String? = null
+    private var projectId: String? = null
+    private var projectName = ""
+    private var originalDocumentUri: String? = null
+    private var detectedHits = emptyList<InstrumentDetector.Hit>()
+    private var inspectionReport = ""
     private val selectedPlaybackStems = linkedSetOf<String>()
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
@@ -533,6 +541,7 @@ class MainActivity : AppCompatActivity() {
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             if (operationBusy()) return@registerForActivityResult
+            if (getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) { status.text = "Resume the paused MIDI batch before importing another song."; return@registerForActivityResult }
             identificationJob?.cancel()
             detectionEpoch++
             invalidateGroup()
@@ -544,6 +553,10 @@ class MainActivity : AppCompatActivity() {
             roformerCache = null
             runCatching { contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             selected = uri
+            originalDocumentUri = uri.toString()
+            projectId = null; projectName = ""; completedMidi.clear(); sessionId = null
+            detectedHits = emptyList(); inspectionReport = ""
+            midiChecks.clear()
             selectedStems.clear()
             selectedPlaybackStems.clear()
             stems.removeAllViews()
@@ -907,7 +920,7 @@ class MainActivity : AppCompatActivity() {
         val file = pendingExport
         val generation = exportGeneration
         val sourceUri = pendingExportSource
-        val protectedUris = listOfNotNull(selected,sourceUri?.let { Uri.parse(it) })
+        val protectedUris = listOfNotNull(selected,sourceUri?.let { Uri.parse(it) },originalDocumentUri?.let { Uri.parse(it) })
         pendingExport = null
         pendingExportSource = null
         exportGeneration = -1L
@@ -1011,13 +1024,14 @@ class MainActivity : AppCompatActivity() {
         exportGeneration = -1L
     }
     private fun showReplacement(originals: Map<String,File>, midi: Map<String,File>, id: String, sourceUri: String?) {
-        if (originals.isEmpty() || midi.isEmpty() || !midi.keys.all { it in originals }) return
+        if (originals.isEmpty() || !midi.keys.all { it in originals }) return
         val frames = runCatching { com.musicstudiopro.replacement.AlignedWav.frames(originals.values.first()) }.getOrDefault(0L)
         if (frames <= 0 || originals.values.any { !com.musicstudiopro.replacement.AlignedWav.valid(it,44100,frames) }) {
             status.text = "Aligned original stems unavailable; separate the source again."
             return
         }
         clearReplacement()
+        sessionId = id
         replacementSourceUri = sourceUri
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         replacementContainer = container
@@ -1030,9 +1044,9 @@ class MainActivity : AppCompatActivity() {
             { releasePlayback() },
             { file,original,panel -> addStemPreview(file,panel,true,true,original) },
             { file ->
-                launchApprovedExport(file,replacementSourceUri ?: selected?.toString())
+                launchApprovedExport(file,originalDocumentUri ?: replacementSourceUri ?: selected?.toString())
             },
-            { tracks -> com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(id,tracks) })
+            { tracks -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(it,tracks) } })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
@@ -1046,6 +1060,8 @@ class MainActivity : AppCompatActivity() {
             result.onSuccess { saved ->
                 invalidateGroup()
                 releasePlayback()
+                if (selected != null && saved.sourceUri != selected?.toString()) { status.text = "The saved MIDI belongs to another source. Load its project instead."; return@onSuccess }
+                completedMidi.clear(); completedMidi.putAll(saved.midi)
                 showReplacement(saved.originals,saved.midi,saved.id,saved.sourceUri)
                 status.text = "Saved MIDI session reopened. No AI conversion needed."
                 replacementPanel?.restoreChoices(saved.choices)
@@ -1057,11 +1073,11 @@ class MainActivity : AppCompatActivity() {
     private var estimatedKey: String? = null
     private fun addMidiConversion(files: Map<String, File>) {
         stems.addView(Button(this).apply {
-            text = "5. Convert selected stems to MIDI"
+            text = "5. Convert selected new stems to MIDI"
             setOnClickListener {
                 if (operationBusy() || midiJob?.isActive == true) return@setOnClickListener
-                val chosen = selectedStems.mapNotNull { name -> files[name]?.let { name to it } }
-                if (chosen.isEmpty()) { status.text = "Select one or more instrument stems first."; return@setOnClickListener }
+                val chosen = selectedStems.filterNot { completedMidi[it]?.let { file -> MidiWriter.isComplete(file) } == true }.mapNotNull { name -> files[name]?.let { name to it } }
+                if (chosen.isEmpty()) { status.text = "Select one or more not-yet-converted stems first."; return@setOnClickListener }
                 if (getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
                     status.text = "A paused MIDI session exists. Resume it before starting a new conversion."
                     return@setOnClickListener
@@ -1130,6 +1146,7 @@ class MainActivity : AppCompatActivity() {
                     file.lastModified()==entry.getLong("modified")) { "Saved original stem missing or changed: $name" }
                 name to file
             }
+            require(selected == null || selected.toString() == obj.optString("source")) { "Paused MIDI batch belongs to another project." }
             startMidiBatch(chosen,obj.getDouble("bpm"),obj.optString("key").takeIf{it.isNotEmpty()},originals,obj.optString("source").takeIf { it.isNotBlank() })
         } catch (e: Exception) { status.text=e.message ?: "Cannot recover MIDI session" }
     }
@@ -1158,7 +1175,6 @@ class MainActivity : AppCompatActivity() {
                 val digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
                     .joinToString("") { "%02x".format(it.toInt() and 255) }
                 val directory = File(filesDir,"midi/"+digest)
-                clearReplacement()
                 releasePlayback()
                 val paused = java.util.concurrent.atomic.AtomicBoolean(false)
                 advancedBusy = true
@@ -1225,20 +1241,22 @@ class MainActivity : AppCompatActivity() {
                         if(importGeneration==generation) status.text = result.fold(
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else "MIDI conversion complete: "+chosen.size+" files. "+it.absolutePath},
                             {if(paused.get()) "Paused. Tap Step 5 with the same selection to resume saved inference windows." else it.message ?: "MIDI conversion failed"})
-                        if (result.isSuccess && !paused.get() && importGeneration == generation) {
-                            val completed = chosen.associate { it.first to File(directory,it.first+".mid") }
-                            if (completed.values.all { MidiWriter.isComplete(it) }) {
-                                if (originals.isNotEmpty()) {
-                                    runCatching {
-                                        com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity)
-                                            .complete(digest,originals,completed,sourceUri)
-                                    }.onSuccess { showReplacement(originals,completed,digest,sourceUri) }
-                                     .onFailure { status.text = it.message ?: "Unable to persist completed MIDI session" }
-                                } else {
-                                    recovery.edit().remove("pending").commit()
-                                    status.text = "Legacy MIDI conversion completed; separate the original song again for full-track replacement."
-                                }
-                            } else status.text = "Incomplete MIDI output; resume saved conversion."
+                        if (importGeneration == generation && originals.isNotEmpty()) {
+                            val newly = chosen.associate { it.first to File(directory,it.first+".mid") }
+                                .filterValues { MidiWriter.isComplete(it) }
+                            completedMidi.putAll(newly.filterKeys { it !in completedMidi })
+                            updateMidiChecks()
+                            if (replacementPanel == null) showReplacement(originals,completedMidi,digest,sourceUri)
+                            else replacementPanel?.addMidi(completedMidi)
+                            sessionId = digest
+                            if (result.isSuccess && !paused.get() && newly.size == chosen.size) {
+                                runCatching {
+                                    com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity)
+                                        .complete(digest,originals,completedMidi,sourceUri,replacementPanel?.tracksSnapshot().orEmpty())
+                                }.onFailure { status.text = it.message ?: "Unable to persist completed MIDI session" }
+                            }
+                        } else if (result.isSuccess && !paused.get() && importGeneration == generation) {
+                            recovery.edit().remove("pending").commit()
                         }
                     } finally {
                         dialog.dismiss()
@@ -1323,6 +1341,12 @@ class MainActivity : AppCompatActivity() {
                     return@launchTracked
                 }
                 result.onSuccess { output ->
+                    val oldActive = roformerCache?.output?.active.orEmpty()
+                    val previousTracks = replacementPanel?.tracksSnapshot().orEmpty()
+                    val oldIncluded = replacementPanel?.includedSnapshot().orEmpty()
+                    val oldVisible = replacementPanel?.selectionWasVisible() == true
+                    val unchanged = output.active.filter { (id,file) -> oldActive[id] == file }.keys
+                    completedMidi.keys.retainAll(unchanged)
                     roformerCache=PipelineCache(generation,output)
                     unpublished=false
                     invalidateGroup()
@@ -1348,6 +1372,26 @@ class MainActivity : AppCompatActivity() {
                         2 -> "Other separation complete. Drums refinement remains optional. ${base.size} active stems."
                         else -> "Drums separation complete. Other refinement remains optional. ${base.size} active stems."
                     }
+                    renderStemRows(output)
+                    showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
+                    if (oldVisible) replacementPanel?.restoreMixSelection((oldIncluded.intersect(unchanged) + (output.active.keys - unchanged)).toSet(),true)
+                    val retained = previousTracks.filter { it.id in unchanged && it.id in completedMidi }
+                    val choices = retained.mapNotNull { t -> t.instrument?.let { t.id to it } }.toMap()
+                    val confirmed = retained.filter { it.confirmed }.map { it.id }.toSet()
+                    if (choices.isNotEmpty()) playbackHandler.post { replacementPanel?.restoreChoices(choices,confirmed) }
+                }.onFailure { status.text=it.message ?: "Separation failed. Previous stems retained." }
+            } finally {
+                playbackHandler.removeCallbacks(heartbeat)
+                if(unpublished) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { root.deleteRecursively() }
+                separationCancelled=null
+                separating=false
+                refreshSeparationButtons()
+            }
+        }
+    }
+    private fun renderStemRows(output: RoformerOnlyPipeline.Output) {
+        midiChecks.clear()
+        val base = output.active
                     stems.addView(TextView(this@MainActivity).apply { text="Active stems — MIDI selection (left) / Group playback (right)" })
                     addGroupPreview(base)
                     stems.addView(TextView(this@MainActivity).apply { text = "Tick Group beside any active stems, then Play selected stems together. The mix has one Play/Pause and seek timeline. Changing the selection requires a new preview." })
@@ -1359,7 +1403,8 @@ class MainActivity : AppCompatActivity() {
                             addView(CheckBox(this@MainActivity).apply {
                                 text = name
                                 contentDescription = "$name MIDI selection"
-                                isChecked = name in selectedStems
+                                isChecked = name in selectedStems && name !in completedMidi
+                                midiChecks[name] = this
                                 setOnCheckedChangeListener { _, checked ->
                                     if (checked) selectedStems.add(name) else selectedStems.remove(name)
                                 }
@@ -1376,19 +1421,19 @@ class MainActivity : AppCompatActivity() {
                         })
                         addStemPreview(file)
                     }
+                    updateMidiChecks()
                     stems.addView(TextView(this@MainActivity).apply { text="Preserved parent previews (not included in active mix)" })
                     for((name,file) in output.base.filterKeys { it !in output.active }) {
                         stems.addView(TextView(this@MainActivity).apply { text=name })
                         addStemPreview(file)
                     }
-                }.onFailure { status.text=it.message ?: "Separation failed. Previous stems retained." }
-            } finally {
-                playbackHandler.removeCallbacks(heartbeat)
-                if(unpublished) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { root.deleteRecursively() }
-                separationCancelled=null
-                separating=false
-                refreshSeparationButtons()
-            }
+    }
+    private fun updateMidiChecks() {
+        for ((id,check) in midiChecks) {
+            val ready = completedMidi[id]?.let { MidiWriter.isComplete(it) } == true
+            check.text = if (ready) "$id — MIDI ready" else id
+            check.isEnabled = !ready
+            if (ready) { selectedStems.remove(id); check.isChecked = false }
         }
     }
     private fun identifyInstruments() {
@@ -1406,6 +1451,26 @@ class MainActivity : AppCompatActivity() {
                 result.onSuccess { hits ->
                     instruments.removeAllViews()
                     status.text=if(hits.isEmpty()) "No confident instrument candidates." else "Select instrument candidates for separation and replacement. Scores are model estimates."
+                    detectedHits = hits
+                    renderDetectedHits()
+                }.onFailure { status.text=it.message ?: "Instrument analysis failed" }
+            }
+            if (epoch==detectionEpoch) identify.isEnabled=selected!=null
+        }
+        val running = identificationJob
+        running?.invokeOnCompletion { cause ->
+            runOnUiThread {
+                if (!isDestroyed && identificationJob === running) {
+                    identify.isEnabled = selected != null
+                    if (cause is kotlinx.coroutines.CancellationException && generation == importGeneration)
+                        status.text = "Instrument identification cancelled."
+                }
+            }
+        }
+    }
+    private fun renderDetectedHits() {
+        instruments.removeAllViews()
+        val hits = detectedHits
                     for ((label, evidence) in hits.groupBy { it.label }) {
                         val check = CheckBox(this@MainActivity).apply {
                             text=label+" — "+evidence.joinToString(" / ") { it.model.substringBefore(".onnx")+": "+(it.score*100).toInt()+"%" }
@@ -1424,20 +1489,6 @@ class MainActivity : AppCompatActivity() {
                             addView(listen, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                         })
                     }
-                }.onFailure { status.text=it.message ?: "Instrument analysis failed" }
-            }
-            if (epoch==detectionEpoch) identify.isEnabled=selected!=null
-        }
-        val running = identificationJob
-        running?.invokeOnCompletion { cause ->
-            runOnUiThread {
-                if (!isDestroyed && identificationJob === running) {
-                    identify.isEnabled = selected != null
-                    if (cause is kotlinx.coroutines.CancellationException && generation == importGeneration)
-                        status.text = "Instrument identification cancelled."
-                }
-            }
-        }
     }
     private data class AuditionResult(val file:File,val output:RoformerOnlyPipeline.Output)
 
@@ -1600,6 +1651,7 @@ class MainActivity : AppCompatActivity() {
             if (selected == uri && generation == importGeneration) {
                 estimatedBpm = Regex("Estimated BPM: ([0-9]+(?:[.,][0-9]+)?)").find(report)?.groupValues?.get(1)?.replace(',','.')?.toDoubleOrNull()
                 estimatedKey = Regex("Estimated key: ([^\\n]+)").find(report)?.groupValues?.get(1)?.takeUnless { it == "uncertain" }
+                inspectionReport = report
                 status.text = report
             }
             inspect.isEnabled = selected != null
