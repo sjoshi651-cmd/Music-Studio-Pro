@@ -25,7 +25,8 @@ class ReplacementPanel(
     private val stopPlayback: () -> Unit,
     private val play: (File, File?, LinearLayout) -> Unit,
     private val export: (File) -> Unit,
-    private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {}
+    private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {},
+    private val invalidateApprovedExport: () -> Unit = {}
 ) {
     private val originals = originals.toSortedMap()
     private val midi = midi.toMutableMap()
@@ -180,14 +181,18 @@ class ReplacementPanel(
                             if (checked != (track.id in included)) check.isChecked = track.id in included
                             return@setOnCheckedChangeListener
                         }
+                        if (checked == (track.id in included)) return@setOnCheckedChangeListener
+                        if (runCatching { invalidateApprovedExport() }.isFailure) {
+                            status("Cannot invalidate previous approved export."); check.isChecked = track.id in included; return@setOnCheckedChangeListener
+                        }
                         if (checked) included.add(track.id) else included.remove(track.id)
                         invalidatePreview(); refresh()
                         status("Selection changed. Preview updated mix before export.")
                     }
                 })
             }
-            button(rows,"Select all export tracks") { included.addAll(originals.keys); invalidatePreview(); refresh() }
-            button(rows,"Clear all export tracks") { included.clear(); invalidatePreview(); refresh() }
+            button(rows,"Select all export tracks") { if (runCatching { invalidateApprovedExport() }.isSuccess) { included.addAll(originals.keys); invalidatePreview(); refresh() } else status("Cannot invalidate previous approved export.") }
+            button(rows,"Clear all export tracks") { if (runCatching { invalidateApprovedExport() }.isSuccess) { included.clear(); invalidatePreview(); refresh() } else status("Cannot invalidate previous approved export.") }
         }
         button(rows, "8. Export final WAV", session.readyForFinalMix() && finalMix?.isFile == true) {
             finalMix?.takeIf { session.readyForFinalMix() && AlignedWav.valid(it,44100,frames) }?.let(export)
@@ -272,7 +277,7 @@ class ReplacementPanel(
     }
 
     private fun previewMix() {
-        val active = originals.filterKeys { it in included }
+        val active = com.musicstudiopro.ProjectTrackState.includedTracks(originals,included)
         if (active.isEmpty()) return
         val selection = session.finalSelection().filterKeys { it in active }.mapNotNull { (id, instrument) ->
             instrument?.let { id to ReplacementMixEngine.Replacement(midi.getValue(id), choices.getValue(it)) }

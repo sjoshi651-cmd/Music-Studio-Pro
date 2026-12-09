@@ -544,7 +544,7 @@ class MainActivity : AppCompatActivity() {
             if (operationBusy()) return@registerForActivityResult
             val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
             val pending = recovery.getString("pending",null)
-            if (pending != null && pending != savedPending) { status.text = "Resume or save the paused MIDI batch before importing another song."; return@registerForActivityResult }
+            if (pending != null && pending != savedPending && !ProjectStore(this).hasSavedPending(pending)) { status.text = "Resume or save the paused MIDI batch before importing another song."; return@registerForActivityResult }
             if (pending != null && !recovery.edit().remove("pending").commit()) { status.text = "Cannot switch project."; return@registerForActivityResult }
             identificationJob?.cancel()
             detectionEpoch++
@@ -820,7 +820,7 @@ class MainActivity : AppCompatActivity() {
         if (operationBusy()) return
         val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
         val currentPending = recovery.getString("pending",null)
-        if (currentPending != null && currentPending != savedPending) {
+        if (currentPending != null && currentPending != savedPending && !ProjectStore(this).hasSavedPending(currentPending)) {
             status.text = "Resume or save the paused MIDI batch before switching projects."; return
         }
         val store = ProjectStore(this)
@@ -1203,7 +1203,8 @@ class MainActivity : AppCompatActivity() {
             { file ->
                 launchApprovedExport(file,originalDocumentUri ?: replacementSourceUri ?: selected?.toString())
             },
-            { tracks -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(it,tracks) } })
+            { tracks -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(it,tracks) } },
+            { com.musicstudiopro.replacement.ExportRecovery(this).clear() })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
@@ -1233,7 +1234,7 @@ class MainActivity : AppCompatActivity() {
             text = "5. Convert selected new stems to MIDI"
             setOnClickListener {
                 if (operationBusy() || midiJob?.isActive == true) return@setOnClickListener
-                val chosen = selectedStems.filterNot { completedMidi[it]?.let { file -> MidiWriter.isComplete(file) } == true }.mapNotNull { name -> files[name]?.let { name to it } }
+                val chosen = ProjectTrackState.newMidiSelection(selectedStems,files,completedMidi)
                 if (chosen.isEmpty()) { status.text = "Select one or more not-yet-converted stems first."; return@setOnClickListener }
                 if (getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
                     status.text = "A paused MIDI session exists. Resume it before starting a new conversion."
@@ -1260,7 +1261,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("MIDI checkpoint storage")
             .setMessage("Saved inference checkpoints: "+checkpoints.size+"\nStorage: "+(bytes/1048576)+" MiB\n"+
                 if(pending) "A pending conversion exists. Resume it before clearing checkpoints."
-                else "Clearing checkpoints does not remove MIDI files, original audio, stems or AI models.")
+                else if(ProjectStore(this).list().isNotEmpty()) "Saved projects may reference these checkpoints; cleanup is disabled to protect them." else "Clearing checkpoints does not remove MIDI files, original audio, stems or AI models.")
             .setNegativeButton("Close",null)
         if(!pending && ProjectStore(this).list().isEmpty() && checkpoints.isNotEmpty()) builder.setPositiveButton("Clear checkpoints") { _,_ ->
             if (operationBusy() || midiJob?.isActive == true ||
@@ -1401,7 +1402,7 @@ class MainActivity : AppCompatActivity() {
                         if (importGeneration == generation && originals.isNotEmpty()) {
                             val newly = chosen.associate { it.first to File(directory,it.first+".mid") }
                                 .filterValues { MidiWriter.isComplete(it) }
-                            completedMidi.putAll(newly.filterKeys { it !in completedMidi })
+                            ProjectTrackState.mergeMidi(completedMidi,newly)
                             updateMidiChecks()
                             if (replacementPanel == null) showReplacement(originals,completedMidi,digest,sourceUri)
                             else replacementPanel?.addMidi(completedMidi)
@@ -1435,6 +1436,7 @@ class MainActivity : AppCompatActivity() {
     private fun separateAudio(stage:Int=1) {
         val uri=selected ?: return
         if(operationBusy()) return
+        if (getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) { status.text = "Resume the paused MIDI batch before changing separated stems."; return }
         require(stage in 1..3)
         val generation=importGeneration
         val cached=roformerCache?.takeIf { it.generation==generation }?.output

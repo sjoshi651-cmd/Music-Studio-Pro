@@ -28,6 +28,14 @@ internal class ProjectStore(private val context: Context) {
         }.getOrNull()
     }.sortedByDescending { it.modified }
 
+    fun hasSavedPending(raw:String):Boolean {
+        fun identity(value:String):String = JSONObject(value).apply { remove("source") }.toString()
+        return list().any { entry -> runCatching {
+            val pending=load(entry.id).state.optString("pending")
+            pending.isNotBlank() && identity(pending)==identity(raw)
+        }.getOrDefault(false) }
+    }
+
     fun save(existing:String?,name:String,source:Uri,state:JSONObject,cancelled:()->Boolean):Loaded {
         require(name.trim().length in 1..100) { "Enter a project name (1–100 characters)" }
         val id=existing ?: UUID.randomUUID().toString()

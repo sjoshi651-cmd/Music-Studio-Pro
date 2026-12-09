@@ -1,4 +1,4 @@
-name: v1.1.7 native acceleration, synchronized stems and SoundFont manager signed candidate
+name: v1.1.7 project save-load, incremental MIDI and final track selection signed candidate
 on:
   push:
     branches: [v116-native-acceleration]
@@ -263,6 +263,9 @@ jobs:
           assert "com.musicstudiopro.SwRuntimePolicyTest#tuningExploresThenUsesFastestMeasuredThreads" in observed
           assert "com.musicstudiopro.SwRuntimePolicyTest#providerProbeRejectsNonFiniteAndWrongShape" in observed
           assert "com.musicstudiopro.soundpacks.SoundFontManagerRegressionTest#renameUninstallAndReservedIdentity" in observed
+          assert "com.musicstudiopro.ProjectWorkflowRegressionTest#namedProjectRoundTripAndOriginalCopy" in observed
+          assert "com.musicstudiopro.ProjectWorkflowRegressionTest#incrementalMidiNeverOverwritesExisting" in observed
+          assert "com.musicstudiopro.ProjectWorkflowRegressionTest#excludedOriginalTrackDoesNotReachRenderedMix" in observed
           assert "SESSION_REUSE PASS" in (root/"sw-benchmark/ADVANCED-log.txt").read_text(errors="replace")
           assert "SCREEN_OFF_SW PASS: six aligned stems completed while display off" in (root/"logcat.txt").read_text(errors="replace")
           print("Screen-off real SW inference and ETA verified; full regression:",len(observed),"tests")
