@@ -142,15 +142,15 @@ class MainActivity : AppCompatActivity() {
     }
     private fun addGroupPreview(files: Map<String, File>) {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val button = Button(this).apply { text = "Play selected instruments" }
+        val button = Button(this).apply { text = "Play selected stems together" }
         groupPanel = panel
         groupButton = button
         stems.addView(button)
         stems.addView(panel)
         button.setOnClickListener {
             if (operationBusy()) return@setOnClickListener
-            val inputs = selectedStems.mapNotNull { files[it] }
-            if (inputs.isEmpty()) { status.text = "Tick one or more stems first."; return@setOnClickListener }
+            val inputs = files.filterKeys { it in selectedPlaybackStems }.values.toList()
+            if (inputs.isEmpty()) { status.text = "Tick one or more Group playback checkboxes on the right first."; return@setOnClickListener }
             invalidateGroup()
             releasePlayback()
             val epoch = groupEpoch
@@ -161,7 +161,7 @@ class MainActivity : AppCompatActivity() {
                 val result = withContext(Dispatchers.IO) { runCatching { renderGroup(inputs) { job?.isActive == false } } }
                 if (epoch == groupEpoch) {
                     button.isEnabled = true
-                    result.onSuccess { addStemPreview(it, panel, true); status.text = "Selected instruments ready" }
+                    result.onSuccess { addStemPreview(it, panel, true); status.text = "Selected stems synchronized — use the shared playback timeline" }
                         .onFailure { status.text = it.message ?: "Group preview failed" }
                 }
             }
@@ -359,6 +359,7 @@ class MainActivity : AppCompatActivity() {
     private var detectionEpoch = 0L
     private var separationCancelled: java.util.concurrent.atomic.AtomicBoolean? = null
     private val selectedStems = linkedSetOf<String>()
+    private val selectedPlaybackStems = linkedSetOf<String>()
     private lateinit var instruments: LinearLayout
     private val selectedInstruments = linkedSetOf<String>()
     private var advancedBusy=false
@@ -544,6 +545,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             selected = uri
             selectedStems.clear()
+            selectedPlaybackStems.clear()
             stems.removeAllViews()
             refreshSeparationButtons()
             selectedInstruments.clear()
@@ -1328,30 +1330,49 @@ class MainActivity : AppCompatActivity() {
                     releasePlayback()
                     stems.removeAllViews()
                     val previousSelection=selectedStems.toSet()
+                    val previousPlayback=selectedPlaybackStems.toSet()
                     selectedStems.clear()
+                    selectedPlaybackStems.clear()
                     val base=output.active
                     if(stage==1) selectedStems.addAll(labels.mapNotNull { targetFor(it,base.keys) })
                     else {
                         selectedStems.addAll(previousSelection.intersect(base.keys))
                         if("other" in previousSelection && output.other.isNotEmpty()) selectedStems.addAll(output.other.keys+"other_residual")
                         if("drums" in previousSelection && output.drums.isNotEmpty()) selectedStems.addAll(output.drums.keys+"drums_residual")
+                        selectedPlaybackStems.addAll(previousPlayback.intersect(base.keys))
+                        if ("other" in previousPlayback && output.other.isNotEmpty()) selectedPlaybackStems.addAll((output.other.keys+"other_residual").intersect(base.keys))
+                        if ("drums" in previousPlayback && output.drums.isNotEmpty()) selectedPlaybackStems.addAll((output.drums.keys+"drums_residual").intersect(base.keys))
                     }
                     status.text=when(stage) {
                         1 -> "SW complete: six stems ready. Other and Drums refinement are optional."
                         2 -> "Other separation complete. Drums refinement remains optional. ${base.size} active stems."
                         else -> "Drums separation complete. Other refinement remains optional. ${base.size} active stems."
                     }
-                    stems.addView(TextView(this@MainActivity).apply { text="Active stems — mix and MIDI selection" })
+                    stems.addView(TextView(this@MainActivity).apply { text="Active stems — MIDI selection (left) / Group playback (right)" })
                     addGroupPreview(base)
+                    stems.addView(TextView(this@MainActivity).apply { text = "Tick Group beside any active stems, then Play selected stems together. The mix has one Play/Pause and seek timeline. Changing the selection requires a new preview." })
                     addMidiConversion(base)
                     for((name,file) in base) {
-                        stems.addView(CheckBox(this@MainActivity).apply {
-                            text=name
-                            isChecked=name in selectedStems
-                            setOnCheckedChangeListener { _,checked ->
-                                invalidateGroup()
-                                if(checked) selectedStems.add(name) else selectedStems.remove(name)
-                            }
+                        stems.addView(LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = android.view.Gravity.CENTER_VERTICAL
+                            addView(CheckBox(this@MainActivity).apply {
+                                text = name
+                                contentDescription = "$name MIDI selection"
+                                isChecked = name in selectedStems
+                                setOnCheckedChangeListener { _, checked ->
+                                    if (checked) selectedStems.add(name) else selectedStems.remove(name)
+                                }
+                            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                            addView(CheckBox(this@MainActivity).apply {
+                                text = "Group"
+                                contentDescription = "$name group playback"
+                                isChecked = name in selectedPlaybackStems
+                                setOnCheckedChangeListener { _, checked ->
+                                    if (checked) selectedPlaybackStems.add(name) else selectedPlaybackStems.remove(name)
+                                    invalidateGroup()
+                                }
+                            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                         })
                         addStemPreview(file)
                     }

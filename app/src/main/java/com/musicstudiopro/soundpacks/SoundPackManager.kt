@@ -35,6 +35,44 @@ class SoundPackManager(private val context: Context) {
     fun installed(): List<File> = directories().flatMap { it.listFiles().orEmpty().toList() }
         .filter { it.isFile && it.extension == "sf2" }.sortedBy { it.name }
 
+    /** Only the installed private copy may be changed; never the imported document. */
+    private fun managed(source: File): File {
+        val file = installed().firstOrNull { it.absolutePath == source.absolutePath }
+            ?: error("SoundFont is no longer installed")
+        require(file.canonicalFile.parentFile == file.parentFile?.canonicalFile &&
+            file.canonicalFile.name == file.name) { "Invalid managed SoundFont path" }
+        return file
+    }
+
+    @Synchronized fun rename(source: File, requestedName: String): File {
+        val file = managed(source)
+        val raw = requestedName.trim()
+        val stem = if (raw.endsWith(".sf2", true)) raw.dropLast(4).trim() else raw
+        require(stem.length in 1..80 && !stem.startsWith(".") &&
+            stem.all { it.isLetterOrDigit() || it in " _().-" }) { "Invalid SoundFont name" }
+        val reserved = SoundFontPresets.isReservedName(file.name)
+        val name = if (reserved && !SoundFontPresets.isReservedName(stem)) "sscanindia-$stem.sf2" else "$stem.sf2"
+        if (name == file.name) return file
+        val target = File(file.parentFile, name)
+        require(!target.exists() && installed().none { it.name.equals(name, true) }) { "SoundFont name already exists" }
+        if (reserved) {
+            val registry = ReservedSoundFonts(context)
+            registry.rememberNamed(file.name, registry.digest(file))
+        }
+        check(file.renameTo(target)) { "Cannot rename SoundFont" }
+        return target
+    }
+
+    @Synchronized fun uninstall(source: File): String {
+        val file = managed(source)
+        if (SoundFontPresets.isReservedName(file.name)) {
+            val registry = ReservedSoundFonts(context)
+            registry.rememberNamed(file.name, registry.digest(file))
+        }
+        check(file.delete()) { "Cannot uninstall SoundFont" }
+        return file.name
+    }
+
     /** Blocking IO: invoke from a worker thread, after explicit user approval. */
     @Synchronized fun download(pack: Pack): File {
         require(pack.id.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
