@@ -291,7 +291,9 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
             pinned.values.forEach { runCatching { it.close() } }
             persistentInput?.let { runCatching { it.close() } }
             holder?.let { h ->
-                val keep=successful && advanced && !nnapi && context!=null && runCatching { SwRuntimePolicy.warmCacheAllowed(context) }.getOrDefault(false)
+                val keep=successful && advanced && !nnapi && (context?.let { appContext ->
+                    runCatching { SwRuntimePolicy.warmCacheAllowed(appContext) }.getOrDefault(false)
+                } ?: false)
                 runCatching { SwSessionPool.release(h,keep) }
             }
         }
