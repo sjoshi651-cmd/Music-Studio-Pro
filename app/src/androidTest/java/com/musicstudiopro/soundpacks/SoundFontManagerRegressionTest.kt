@@ -12,6 +12,36 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class SoundFontManagerRegressionTest {
+    @Test fun bulkUninstallOnlySelectedCopiesAndLimit() {
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix="sf-bulk-"+UUID.randomUUID()
+        val dir=File(target.cacheDir,prefix).apply { check(mkdirs()) }
+        val context=object:ContextWrapper(target) {
+            override fun getFilesDir():File=dir
+            override fun getExternalFilesDirs(type:String?):Array<File> = emptyArray()
+            override fun getSharedPreferences(name:String,mode:Int)=target.getSharedPreferences("$prefix-$name",mode)
+        }
+        try {
+            val manager=SoundPackManager(context)
+            val header=byteArrayOf(82,73,70,70,4,0,0,0,115,102,98,107)
+            val source=File(dir,"original.sf2").apply { writeBytes(header) }
+            val a=source.inputStream().use { manager.importLocal(it,"a","a.sf2") }
+            val b=manager.importLocal(header.inputStream(),"b","b.sf2")
+            val keep=manager.importLocal(header.inputStream(),"keep","keep.sf2")
+            val result=manager.uninstallSelected(listOf(a,b,a,source))
+            assertEquals(2,result.removed.size);assertEquals(1,result.failed.size)
+            assertFalse(a.exists());assertFalse(b.exists());assertTrue(keep.exists())
+            assertArrayEquals(header,source.readBytes())
+            assertEquals(1_500_000_000L,SoundPackManager.MAX_BYTES)
+            SoundPackManager.requireImportSize(null)
+            SoundPackManager.requireImportSize(SoundPackManager.MAX_BYTES)
+            assertTrue(runCatching { SoundPackManager.requireImportSize(SoundPackManager.MAX_BYTES+1) }.isFailure)
+        } finally {
+            dir.deleteRecursively()
+            target.deleteSharedPreferences("$prefix-model-storage")
+            target.deleteSharedPreferences("$prefix-reserved-soundfont-identities")
+        }
+    }
     @Test fun renameUninstallAndReservedIdentity() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val prefix = "sf-manager-" + UUID.randomUUID()

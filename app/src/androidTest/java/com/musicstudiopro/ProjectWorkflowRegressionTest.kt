@@ -45,6 +45,35 @@ class ProjectWorkflowRegressionTest {
         assertTrue(runCatching { store.decode(reloaded.state.getJSONArray("stems"),"stems") }.isFailure)
     }
 
+    @Test fun lastPresetProjectRoundTripAndPreselection() = scratch { root ->
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val context=object:ContextWrapper(target) { override fun getFilesDir():File=root }
+        val source=File(root,"song.wav").apply { writeBytes(byteArrayOf(1,2,3,4)) }
+        val store=ProjectStore(context)
+        val a=File(root,"a.sf2");val b=File(root,"b.sf2")
+        val presets=listOf(com.musicstudiopro.soundpacks.SoundFontPresets.Preset("Guitar",0,24),
+            com.musicstudiopro.soundpacks.SoundFontPresets.Preset("Piano",0,0))
+        val memory=com.musicstudiopro.replacement.PresetMemory
+        val guitar=com.musicstudiopro.replacement.ReplacementSession.Instrument(a.absolutePath,0,24)
+        val piano=com.musicstudiopro.replacement.ReplacementSession.Instrument(b.absolutePath,0,0)
+        val first=store.save(null,"First",Uri.fromFile(source),JSONObject().put("lastPreset",memory.encode(guitar))) { false }
+        val second=store.save(null,"Second",Uri.fromFile(source),JSONObject().put("lastPreset",memory.encode(piano))) { false }
+        val fonts=listOf(a to presets,b to presets)
+        val last=memory.decode(store.load(first.id).state.optJSONObject("lastPreset"))
+        assertEquals(guitar,last)
+        assertEquals(0,memory.rememberedFont(fonts,last));assertEquals(0,memory.checkedIndex(a,presets,last))
+        assertEquals(-1,memory.checkedIndex(b,presets,last))
+        val other=memory.decode(store.load(second.id).state.optJSONObject("lastPreset"))
+        assertEquals(piano,other);assertEquals(1,memory.rememberedFont(fonts,other))
+        assertEquals(1,memory.checkedIndex(b,presets,other))
+        assertEquals(-1,memory.rememberedFont(listOf(a to presets),other))
+        assertEquals(-1,memory.rememberedFont(listOf(b to listOf(presets.first())),other))
+        assertNull(memory.decode(JSONObject().optJSONObject("lastPreset")))
+        val session=com.musicstudiopro.replacement.ReplacementSession(listOf("guitar","piano"),true)
+        assertEquals(1,memory.checkedIndex(b,presets,other))
+        assertNull(session.snapshot().first().instrument)
+    }
+
     @Test fun incrementalMidiNeverOverwritesExisting() = scratch { root ->
         val first=File(root,"first.mid");MidiWriter.write(emptyList(),first)
         val other=File(root,"other.mid");MidiWriter.write(emptyList(),other)

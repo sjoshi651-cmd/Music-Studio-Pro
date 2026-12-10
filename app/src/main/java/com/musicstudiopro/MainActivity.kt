@@ -364,6 +364,7 @@ class MainActivity : AppCompatActivity() {
     private var sessionId: String? = null
     private var projectId: String? = null
     private var projectName = ""
+    private var lastProjectPreset: com.musicstudiopro.replacement.ReplacementSession.Instrument? = null
     private var savedPending: String? = null
     private var originalDocumentUri: String? = null
     private var detectedHits = emptyList<InstrumentDetector.Hit>()
@@ -559,6 +560,7 @@ class MainActivity : AppCompatActivity() {
             selected = uri
             originalDocumentUri = uri.toString()
             projectId = null; projectName = ""; savedPending = null; completedMidi.clear(); sessionId = null
+            lastProjectPreset = null
             detectedHits = emptyList(); inspectionReport = ""
             midiChecks.clear()
             selectedStems.clear()
@@ -788,6 +790,7 @@ class MainActivity : AppCompatActivity() {
                                     .put("bank",instrument.bank).put("program",instrument.program).put("confirmed",track.confirmed))
                             }
                         })
+                        .put("lastPreset",com.musicstudiopro.replacement.PresetMemory.encode(lastProjectPreset) ?: org.json.JSONObject.NULL)
                         .put("mixVisible",replacementPanel?.selectionWasVisible() == true)
                         .put("included",stringArray(replacementPanel?.includedSnapshot() ?: output?.active?.keys.orEmpty()))
                     if (output != null) state.put("output",org.json.JSONObject().put("frames",output.frames)
@@ -814,7 +817,7 @@ class MainActivity : AppCompatActivity() {
     private data class OpenProject(val saved: ProjectStore.Loaded, val output: RoformerOnlyPipeline.Output?,
         val midi: Map<String,File>, val hits: List<InstrumentDetector.Hit>,
         val choices: Map<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>, val confirmed: Set<String>,
-        val pending: String?)
+        val pending: String?, val lastPreset: com.musicstudiopro.replacement.ReplacementSession.Instrument?)
 
     private fun loadProject() {
         if (operationBusy()) return
@@ -864,7 +867,8 @@ class MainActivity : AppCompatActivity() {
                                 require(selectedFiles.all { (id,file) -> all[id] == file })
                                 batch.put("source",Uri.fromFile(saved.audio).toString()).toString()
                             }
-                            OpenProject(saved,output,midi,hits,choices,confirmed,pending)
+                            OpenProject(saved,output,midi,hits,choices,confirmed,pending,
+                                com.musicstudiopro.replacement.PresetMemory.decode(state.optJSONObject("lastPreset")))
                         } }
                     } finally { advancedBusy = false }
                     result.onSuccess { opened ->
@@ -875,6 +879,7 @@ class MainActivity : AppCompatActivity() {
                         invalidateGroup(); clearReplacement(); releasePlayback()
                         importGeneration++; detectionEpoch++
                         projectId=opened.saved.id; projectName=state.getString("name"); savedPending=opened.pending
+                        lastProjectPreset=opened.lastPreset
                         selected=Uri.fromFile(opened.saved.audio); originalDocumentUri=state.optString("source").takeIf { it.isNotBlank() }
                         estimatedBpm=state.optDouble("bpm").takeIf { it.isFinite() }; estimatedKey=state.optString("key").takeIf { it.isNotBlank() }
                         inspectionReport=state.optString("inspection"); detectedHits=opened.hits
@@ -1203,8 +1208,10 @@ class MainActivity : AppCompatActivity() {
             { file ->
                 launchApprovedExport(file,originalDocumentUri ?: replacementSourceUri ?: selected?.toString())
             },
-            { tracks -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(it,tracks) } },
-            { com.musicstudiopro.replacement.ExportRecovery(this).clear() })
+            { tracks -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveChoices(it,tracks,lastProjectPreset) } },
+            { com.musicstudiopro.replacement.ExportRecovery(this).clear() },
+            lastProjectPreset,
+            { preset -> lastProjectPreset=preset })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
@@ -1220,6 +1227,7 @@ class MainActivity : AppCompatActivity() {
                 releasePlayback()
                 if (selected != null && saved.sourceUri != selected?.toString()) { status.text = "The saved MIDI belongs to another source. Load its project instead."; return@onSuccess }
                 completedMidi.clear(); completedMidi.putAll(saved.midi)
+                lastProjectPreset=saved.lastPreset
                 showReplacement(saved.originals,saved.midi,saved.id,saved.sourceUri)
                 status.text = "Saved MIDI session reopened. No AI conversion needed."
                 replacementPanel?.restoreChoices(saved.choices)
@@ -1410,7 +1418,7 @@ class MainActivity : AppCompatActivity() {
                             if (result.isSuccess && !paused.get() && newly.size == chosen.size) {
                                 runCatching {
                                     com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity)
-                                        .complete(digest,originals,completedMidi,sourceUri,replacementPanel?.tracksSnapshot().orEmpty())
+                                        .complete(digest,originals,completedMidi,sourceUri,replacementPanel?.tracksSnapshot().orEmpty(),lastProjectPreset)
                                 }.onFailure { status.text = it.message ?: "Unable to persist completed MIDI session" }
                             }
                         } else if (result.isSuccess && !paused.get() && importGeneration == generation) {

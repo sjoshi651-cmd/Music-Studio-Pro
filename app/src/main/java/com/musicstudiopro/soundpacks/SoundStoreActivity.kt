@@ -36,6 +36,12 @@ class SoundStoreActivity : AppCompatActivity() {
     }
 
     private fun install(uri: Uri, originalName: String): File {
+        val size=runCatching {
+            contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.SIZE),null,null,null)?.use { cursor ->
+                if(cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
+        }.getOrNull()
+        SoundPackManager.requireImportSize(size)
         val stem = originalName.substringBeforeLast('.', originalName)
             .replace(Regex("[^a-zA-Z0-9_-]+"), "-").trim('-','_').take(55).ifBlank { "soundfont" }
         val reservedPrefix = if (SoundFontPresets.isReservedName(originalName)) "sscanindia-" else ""
@@ -107,13 +113,59 @@ class SoundStoreActivity : AppCompatActivity() {
                 if (!busy) action(packs[index])
             }.setNegativeButton("Cancel", null).show()
     }
+    private fun chooseUninstall() {
+        if(busy)return
+        val packs=manager.installed()
+        if(packs.isEmpty()) { status.text="No installed SoundFonts";return }
+        val checked=BooleanArray(packs.size)
+        val labels=packs.map { it.name + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }
+        val dialog=AlertDialog.Builder(this).setTitle("Uninstall SoundFont")
+            .setMultiChoiceItems(labels.toTypedArray(),checked) { d,index,value ->
+                checked[index]=value
+                (d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+                    text="Uninstall selected ("+checked.count { it }+")"
+                    isEnabled=checked.any { it }
+                }
+                (d as AlertDialog).getButton(AlertDialog.BUTTON_NEUTRAL)?.text=if(checked.all { it }) "Clear all" else "Select all"
+            }
+            .setNeutralButton("Select all",null)
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Uninstall selected (0)") { _,_ ->
+                val selected=packs.filterIndexed { index,_->checked[index] }
+                if(selected.isNotEmpty() && !busy) {
+                    AlertDialog.Builder(this).setTitle("Uninstall ${selected.size} selected SoundFonts?")
+                        .setMessage("Only the selected installed copies will be removed. Original imported files are retained. Projects using these SoundFonts may need a new selection.")
+                        .setNegativeButton("Cancel",null)
+                        .setPositiveButton("Uninstall") { _,_ ->
+                            work("Uninstall selected SoundFonts") {
+                                val result=manager.uninstallSelected(selected)
+                                buildString {
+                                    append("Uninstalled: ${result.removed.size}/${selected.size}")
+                                    if(result.removed.isNotEmpty()) append("\n"+result.removed.joinToString("\n"))
+                                    if(result.failed.isNotEmpty()) append("\nFailed:\n"+result.failed.joinToString("\n"))
+                                }
+                            }
+                        }.show()
+                }
+            }.create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val value=!checked.all { it }
+            for(i in checked.indices) { checked[i]=value;dialog.listView.setItemChecked(i,value) }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+                text="Uninstall selected ("+checked.count { it }+")";isEnabled=checked.any { it }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).text=if(value) "Clear all" else "Select all"
+        }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         manager = SoundPackManager(applicationContext)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,64,32,32) }
         root.addView(TextView(this).apply { text = "Instrument Library — SoundFont Manager"; textSize = 24f })
         root.addView(Button(this).apply {
-            text = "Install SoundFont (.sf2) from device or Drive"
+            text = "Install SoundFont (.sf2) from device or Drive — max 1.5 GB"
             setOnClickListener { if (!busy) picker.launch(arrayOf("*/*")) }
         })
         root.addView(Button(this).apply {
@@ -140,17 +192,7 @@ class SoundStoreActivity : AppCompatActivity() {
         })
         root.addView(Button(this).apply {
             text = "Uninstall SoundFont"
-            setOnClickListener {
-                chooseInstalled("Uninstall SoundFont") { file ->
-                    AlertDialog.Builder(this@SoundStoreActivity)
-                        .setTitle("Uninstall ${file.name}?")
-                        .setMessage("Only this installed copy will be removed. The original imported file is retained. Projects using this SoundFont may need a new selection.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Uninstall") { _, _ ->
-                            work("Uninstall SoundFont") { "Uninstalled: " + manager.uninstall(file) }
-                        }.show()
-                }
-            }
+            setOnClickListener { chooseUninstall() }
         })
         root.addView(Button(this).apply {
             text = "SoundFont storage location"

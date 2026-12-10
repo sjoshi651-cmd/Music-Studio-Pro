@@ -73,6 +73,17 @@ class SoundPackManager(private val context: Context) {
         return file.name
     }
 
+    data class UninstallResult(val removed:List<String>,val failed:List<String>)
+    /** Each selected private copy is checked independently. Report partial failures honestly. */
+    @Synchronized fun uninstallSelected(sources:Collection<File>):UninstallResult {
+        val removed=mutableListOf<String>();val failed=mutableListOf<String>()
+        for(source in sources.distinctBy { it.absolutePath }) {
+            try { removed.add(uninstall(source)) }
+            catch(e:Exception) { failed.add(source.name+": "+(e.message ?: "Cannot uninstall")) }
+        }
+        return UninstallResult(removed,failed)
+    }
+
     /** Blocking IO: invoke from a worker thread, after explicit user approval. */
     @Synchronized fun download(pack: Pack): File {
         require(pack.id.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
@@ -144,7 +155,7 @@ class SoundPackManager(private val context: Context) {
                     val n = input.read(buffer)
                     if (n < 0) break
                     total += n
-                    require(total <= (expected ?: MAX_BYTES)) { "Sound pack too large" }
+                    require(total <= (expected ?: MAX_BYTES)) { "SoundFont exceeds the 1.5 GB limit or declared size" }
                     require(directory.usableSpace >= n.toLong()) { "Insufficient storage" }
                     digest.update(buffer, 0, n)
                     out.write(buffer, 0, n)
@@ -167,5 +178,10 @@ class SoundPackManager(private val context: Context) {
             return target
         } finally { temp.delete() }
     }
-    companion object { const val MAX_BYTES = 800L * 1024 * 1024 }
+    companion object {
+        const val MAX_BYTES = 1_500_000_000L
+        internal fun requireImportSize(bytes:Long?) {
+            require(bytes==null || bytes<0 || bytes<=MAX_BYTES) { "SoundFont exceeds the 1.5 GB limit" }
+        }
+    }
 }

@@ -35,7 +35,7 @@ class InstrumentSynthesis(private val context: Context) {
                             }
                         }
                     }
-                    require(tmp.length() in 12L..838860800L)
+                    require(tmp.length() in 12L..SoundPackManager.MAX_BYTES)
                     require(SoundFontPresets.read(tmp).isNotEmpty())
                     if (cancelled()) throw java.util.concurrent.CancellationException()
                     check(tmp.renameTo(file))

@@ -26,12 +26,15 @@ class ReplacementPanel(
     private val play: (File, File?, LinearLayout) -> Unit,
     private val export: (File) -> Unit,
     private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {},
-    private val invalidateApprovedExport: () -> Unit = {}
+    private val invalidateApprovedExport: () -> Unit = {},
+    initialLastPreset: ReplacementSession.Instrument? = null,
+    private val presetSelected: (ReplacementSession.Instrument) -> Unit = {}
 ) {
     private val originals = originals.toSortedMap()
     private val midi = midi.toMutableMap()
     private val included = this.originals.keys.toMutableSet()
     private var selectionVisible = false
+    private var lastPreset = initialLastPreset
     fun tracksSnapshot() = session.snapshot()
     fun includedSnapshot() = included.toSet()
     fun selectionWasVisible() = selectionVisible
@@ -233,23 +236,48 @@ class ReplacementPanel(
             }
         }) { fonts ->
             if (fonts.isEmpty()) { status("No eligible SoundFonts. Import a standard SF2 in Instrument Library."); return@worker }
-            AlertDialog.Builder(activity).setTitle("Choose SoundFont for $id")
-                .setItems(fonts.map { it.first.name }.toTypedArray()) { _, index ->
-                    if (!usable()) return@setItems
-                    val (file, presets) = fonts[index]
-                    AlertDialog.Builder(activity).setTitle("Choose instrument preset")
-                        .setItems(presets.map { "${it.name} (bank ${it.bank}, program ${it.program})" }.toTypedArray()) { _, i ->
-                            if (!usable()) return@setItems
-                            val preset = presets[i]
-                            val selected = ReplacementSession.Instrument(file.absolutePath, preset.bank, preset.program)
-                            choices[selected] = InstrumentSynthesis.Choice(file, preset)
-                            session.select(id, selected)
-                            persistChoices()
-                            invalidatePreview()
-                            refresh()
-                        }.setNegativeButton("Cancel", null).show()
-                }.setNegativeButton("Cancel", null).show()
+            val previous=PresetMemory.rememberedFont(fonts,lastPreset)
+            if(previous>=0) showPresets(id,fonts,previous) else showFonts(id,fonts)
         }
+    }
+
+    private fun showFonts(id:String,fonts:List<Pair<File,List<com.musicstudiopro.soundpacks.SoundFontPresets.Preset>>>) {
+        if(disposed)return
+        AlertDialog.Builder(activity).setTitle("Choose SoundFont for $id")
+            .setItems(fonts.map { it.first.name }.toTypedArray()) { _,index ->
+                if(usable()) showPresets(id,fonts,index)
+            }.setNegativeButton("Cancel",null).show()
+    }
+
+    private fun showPresets(id:String,fonts:List<Pair<File,List<com.musicstudiopro.soundpacks.SoundFontPresets.Preset>>>,fontIndex:Int) {
+        if(disposed)return
+        val (file,presets)=fonts[fontIndex]
+        var checked=PresetMemory.checkedIndex(file,presets,lastPreset)
+        val dialog=AlertDialog.Builder(activity).setTitle("Choose instrument preset")
+            .setSingleChoiceItems(presets.map { "${it.name} (bank ${it.bank}, program ${it.program})" }.toTypedArray(),checked) { d,i ->
+                checked=i
+                (d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled=true
+            }
+            .setNegativeButton("Back") { _,_ -> if(usable()) showFonts(id,fonts) }
+            .setNeutralButton("Cancel",null)
+            .setPositiveButton("Select") { _,_ ->
+                if(!usable() || checked !in presets.indices)return@setPositiveButton
+                if(!file.isFile) { status("SoundFont is no longer installed. Choose another SoundFont."); return@setPositiveButton }
+                if(runCatching { invalidateApprovedExport() }.isFailure) {
+                    status("Cannot invalidate previous approved export.");return@setPositiveButton
+                }
+                val preset=presets[checked]
+                val selected=ReplacementSession.Instrument(file.absolutePath,preset.bank,preset.program)
+                choices[selected]=InstrumentSynthesis.Choice(file,preset)
+                session.select(id,selected)
+                lastPreset=selected
+                presetSelected(selected)
+                persistChoices()
+                invalidatePreview()
+                refresh()
+            }.create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=checked in presets.indices
     }
 
     private fun previewTrack(id: String) {

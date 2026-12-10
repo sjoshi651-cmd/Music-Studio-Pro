@@ -1,4 +1,4 @@
-name: v1.1.7 both engines fixed four with constrained performance tuning signed candidate
+name: v1.1.7 SoundFont bulk management and project preset memory signed candidate
 on:
   push:
     branches: [v116-native-acceleration]
@@ -263,6 +263,8 @@ jobs:
           assert "com.musicstudiopro.SwRuntimePolicyTest#fourThreadsUnderNormalConditions" in observed
           assert "com.musicstudiopro.SwRuntimePolicyTest#providerProbeRejectsNonFiniteAndWrongShape" in observed
           assert "com.musicstudiopro.soundpacks.SoundFontManagerRegressionTest#renameUninstallAndReservedIdentity" in observed
+          assert "com.musicstudiopro.soundpacks.SoundFontManagerRegressionTest#bulkUninstallOnlySelectedCopiesAndLimit" in observed
+          assert "com.musicstudiopro.ProjectWorkflowRegressionTest#lastPresetProjectRoundTripAndPreselection" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#namedProjectRoundTripAndOriginalCopy" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#incrementalMidiNeverOverwritesExisting" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#excludedOriginalTrackDoesNotReachRenderedMix" in observed

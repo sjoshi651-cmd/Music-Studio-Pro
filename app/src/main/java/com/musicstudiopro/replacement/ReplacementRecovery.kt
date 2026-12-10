@@ -11,7 +11,8 @@ class ReplacementRecovery(context: Context) {
     private val root = context.filesDir
     private val prefs = context.getSharedPreferences("midi-recovery", Context.MODE_PRIVATE)
     data class Saved(val id: String, val originals: Map<String,File>, val midi: Map<String,File>,
-                     val sourceUri: String?, val choices: Map<String,ReplacementSession.Instrument>)
+                     val sourceUri: String?, val choices: Map<String,ReplacementSession.Instrument>,
+                     val lastPreset: ReplacementSession.Instrument? = null)
 
     private fun encode(files: Map<String,File>): JSONArray = JSONArray().apply {
         for ((name,file) in files.toSortedMap()) put(JSONObject().put("name",name)
@@ -35,7 +36,7 @@ class ReplacementRecovery(context: Context) {
         return files
     }
 
-    fun complete(id: String, originals: Map<String,File>, midi: Map<String,File>, sourceUri: String?, tracks: List<ReplacementSession.Track> = emptyList()) {
+    fun complete(id: String, originals: Map<String,File>, midi: Map<String,File>, sourceUri: String?, tracks: List<ReplacementSession.Track> = emptyList(), lastPreset: ReplacementSession.Instrument? = null) {
         require(id.matches(Regex("[0-9a-f]{64}")))
         require(originals.isNotEmpty() && midi.isNotEmpty() && midi.keys.all { it in originals })
         val obj = JSONObject().put("version",1).put("id",id)
@@ -45,6 +46,7 @@ class ReplacementRecovery(context: Context) {
                     put(JSONObject().put("track",track.id).put("font",instrument.soundFontId).put("bank",instrument.bank).put("program",instrument.program))
                 }
             })
+        obj.put("lastPreset",PresetMemory.encode(lastPreset) ?: JSONObject.NULL)
         check(prefs.edit().putString("completed-replacement",obj.toString()).remove("pending").commit()) {
             "Could not save completed replacement session"
         }
@@ -71,10 +73,10 @@ class ReplacementRecovery(context: Context) {
             choices[track] = ReplacementSession.Instrument(item.getString("font"),
                 item.getInt("bank"),item.getInt("program"))
         }
-        return Saved(id, originals, midi, obj.optString("source").takeIf { it.isNotBlank() },choices)
+        return Saved(id, originals, midi, obj.optString("source").takeIf { it.isNotBlank() },choices,PresetMemory.decode(obj.optJSONObject("lastPreset")))
     }
 
-    fun saveChoices(id: String, tracks: List<ReplacementSession.Track>) {
+    fun saveChoices(id: String, tracks: List<ReplacementSession.Track>, lastPreset: ReplacementSession.Instrument? = null) {
         val raw = prefs.getString("completed-replacement",null) ?: return
         val obj = JSONObject(raw)
         if (obj.getString("id") != id) return
@@ -83,7 +85,7 @@ class ReplacementRecovery(context: Context) {
             choices.put(JSONObject().put("track",track.id).put("font",instrument.soundFontId)
                 .put("bank",instrument.bank).put("program",instrument.program))
         }
-        obj.put("choices",choices)
+        obj.put("choices",choices).put("lastPreset",PresetMemory.encode(lastPreset) ?: JSONObject.NULL)
         check(prefs.edit().putString("completed-replacement",obj.toString()).commit()) {
             "Could not save replacement choices"
         }

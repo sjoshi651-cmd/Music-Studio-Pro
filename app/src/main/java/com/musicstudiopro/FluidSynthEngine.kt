@@ -11,7 +11,7 @@ class FluidSynthEngine {
     @Synchronized
     fun render(soundFont: File, midi: File, output: File, sampleRate: Int = 44100,
                maxFrames: Long = sampleRate.toLong() * 3600, bank: Int = 0, program: Int = -1, cancelled: () -> Boolean = { false }): Long {
-        require(soundFont.isFile && soundFont.length() in 12L..838860800L)
+        require(soundFont.isFile && soundFont.length() in 12L..com.musicstudiopro.soundpacks.SoundPackManager.MAX_BYTES)
         require(midi.isFile && midi.length() > 0)
         require(sampleRate in 8000..96000 && maxFrames > 0)
         require(bank in 0..16383 && program in -1..127)
