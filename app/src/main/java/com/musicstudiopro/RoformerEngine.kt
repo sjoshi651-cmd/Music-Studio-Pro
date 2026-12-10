@@ -76,7 +76,7 @@ class RoformerEngine(private val context:Context?=null) {
         progress:(Long,Long)->Unit,probe:Boolean) {
         val expectedFrames=com.musicstudiopro.replacement.AlignedWav.frames(other)
         require(requireNotNull(output.absoluteFile.parentFile).usableSpace>=other.length()+16L*1024*1024) { "Insufficient storage for refined stem" }
-        val healthyAtStart=OtherRuntime.learningAllowed(context)
+        val tuneLimit=OtherRuntime.tuningLimit(context)
         val threads=OtherRuntime.threads(context,model.sha)
         val s=model.spec;val w=s.samples;val overlap=w/4
         val count=Math.multiplyExact(s.frames,s.width)
@@ -153,7 +153,7 @@ class RoformerEngine(private val context:Context?=null) {
             }
             check(com.musicstudiopro.replacement.AlignedWav.valid(output,44100,expectedFrames))
             if(cancelled()) throw CancellationException()
-            if(!nnapi) OtherRuntime.record(context,model.sha,threads,elapsed,windows,healthyAtStart)
+            if(!nnapi) OtherRuntime.record(context,model.sha,threads,elapsed,windows,tuneLimit)
             successful=true
         } catch(t:Throwable) { output.delete();throw t }
         finally {

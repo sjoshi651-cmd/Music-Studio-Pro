@@ -12,7 +12,29 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
-/** SW prefers four intra-op threads; RAM, thermal and core-count safety remain active. */
+/** Fixed four in normal conditions; measured tuning only within a stable reduced cap. */
+internal object CpuThreadTuning {
+    fun choose(limit:Int,measurement:(Int)->Long?):Int {
+        require(limit in 1..4)
+        if(limit==4 || limit==1)return limit
+        val candidates=(limit downTo 1).toList()
+        return candidates.firstOrNull { (measurement(it) ?: 0L)<=0L }
+            ?: candidates.minBy { measurement(it) ?: Long.MAX_VALUE }
+    }
+    fun select(context:Context,key:String,limit:Int):Int {
+        val p=context.getSharedPreferences("cpu-constrained-tuning-v117",Context.MODE_PRIVATE)
+        return choose(limit) { t -> p.getLong("$key-$limit-$t",0L) }
+    }
+    fun record(context:Context,key:String,limit:Int,threads:Int,nanos:Long,windows:Int) {
+        if(limit !in 2..3 || threads !in 1..limit || nanos<=0 || windows<2)return
+        val p=context.getSharedPreferences("cpu-constrained-tuning-v117",Context.MODE_PRIVATE)
+        val k="$key-$limit-$threads";val measured=(nanos/windows).coerceAtLeast(1L)
+        val previous=p.getLong(k,measured)
+        p.edit().putLong(k,previous/2+measured/2+(previous%2+measured%2)/2).apply()
+    }
+}
+
+/** SW requests four threads when safe; keeps the existing low-RAM profile. */
 internal object SwRuntimePolicy {
     private const val PREFS="sw-runtime-v117"
     private fun prefs(context:Context)=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
@@ -36,7 +58,23 @@ internal object SwRuntimePolicy {
         val cores=Runtime.getRuntime().availableProcessors()
         if(context==null)return cores.coerceIn(1,4)
         val m=memory(context)
-        return threadLimit(cores,m.totalMem,m.availMem,m.lowMemory,hot(context))
+        val thermal=hot(context)
+        val limit=threadLimit(cores,m.totalMem,m.availMem,m.lowMemory,thermal)
+        return if(tuningAllowed(m.totalMem,m.availMem,m.lowMemory,thermal,limit))
+            CpuThreadTuning.select(context,"sw",limit) else limit
+    }
+    internal fun tuningAllowed(total:Long,available:Long,low:Boolean,hot:Boolean,limit:Int):Boolean =
+        OtherRuntime.sixGbClass(total) && total>=5500L*1024*1024 &&
+            available>=900L*1024*1024 && !low && !hot && limit in 2..3
+    fun tuningLimit(context:Context?):Int {
+        if(context==null)return 0
+        val m=memory(context);val thermal=hot(context)
+        val limit=threadLimit(Runtime.getRuntime().availableProcessors(),m.totalMem,m.availMem,m.lowMemory,thermal)
+        return if(tuningAllowed(m.totalMem,m.availMem,m.lowMemory,thermal,limit))limit else 0
+    }
+    fun record(context:Context?,startLimit:Int,threads:Int,nanos:Long,windows:Int) {
+        if(context!=null && startLimit in 2..3 && tuningLimit(context)==startLimit)
+            CpuThreadTuning.record(context,"sw",startLimit,threads,nanos,windows)
     }
     fun experimental(context:Context)=prefs(context).getBoolean("experimental-nnapi",false)
     fun setExperimental(context:Context,enabled:Boolean)=prefs(context).edit().putBoolean("experimental-nnapi",enabled).apply()

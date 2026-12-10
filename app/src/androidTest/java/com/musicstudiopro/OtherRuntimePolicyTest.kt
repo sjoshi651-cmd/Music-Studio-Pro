@@ -24,15 +24,18 @@ class OtherRuntimePolicyTest {
         check(OtherRuntime.cap(1,6144*mib,3000*mib,false,false)==1)
         check(OtherRuntime.cap(8,8192*mib,3000*mib,false,false)==1)
         check(OtherRuntime.threads(null,"test")==1)
+        check(OtherRuntime.choose(4){if(it==1)1L else 100L}==4)
+        check(OtherRuntime.choose(4){null}==4)
         val times=mutableMapOf<Int,Long>()
-        check(OtherRuntime.choose(4){times[it]}==4);times[4]=100
-        check(OtherRuntime.choose(4){times[it]}==2);times[2]=80
-        check(OtherRuntime.choose(4){times[it]}==3);times[3]=70
-        check(OtherRuntime.choose(4){times[it]}==1);times[1]=120
-        check(OtherRuntime.choose(4){times[it]}==3)
-        check(OtherRuntime.choose(4){if(it==1)50L else times[it]}==1)
-        check(OtherRuntime.choose(4){if(it==4)0L else times[it]}==4)
-        check(OtherRuntime.choose(2){null}==2)
+        check(OtherRuntime.choose(2){times[it]}==2);times[2]=100
+        check(OtherRuntime.choose(2){times[it]}==1);times[1]=80
+        check(OtherRuntime.choose(2){times[it]}==1)
+        check(OtherRuntime.choose(3){if(it==2)50L else 100L}==2)
+        check(OtherRuntime.choose(1){null}==1)
+        check(OtherRuntime.tuningAllowed(6144*mib,1500*mib,false,false,2))
+        check(!OtherRuntime.tuningAllowed(6144*mib,1500*mib,false,true,2))
+        check(!OtherRuntime.tuningAllowed(6144*mib,899*mib,false,false,2))
+        check(!OtherRuntime.tuningAllowed(4096*mib,1500*mib,false,false,2))
     }
     @Test fun sixGbOnlyRoutingAndCache() {
         val mib=1024L*1024

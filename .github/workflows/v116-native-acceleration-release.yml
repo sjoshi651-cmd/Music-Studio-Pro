@@ -1,4 +1,4 @@
-name: v1.1.7 final SW four-thread and Other 6GB adaptive CPU signed candidate
+name: v1.1.7 both engines fixed four with constrained performance tuning signed candidate
 on:
   push:
     branches: [v116-native-acceleration]
