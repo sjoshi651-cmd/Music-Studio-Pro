@@ -95,7 +95,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             val input=File(dir,"source.wav")
             progress("Decoding source audio",0,0)
             val frames=engine.decode(context,uri,input,cancelled)
-            SwSessionPool.clear()
+            SwSessionPool.clearOther()
             memoryBoundary("SW",cancelled)
             val base=engine.separate(sw,input,File(dir,"base"),cancelled){a,b->progress("1/3 BS-RoFormer SW",a,b)}
             input.delete()

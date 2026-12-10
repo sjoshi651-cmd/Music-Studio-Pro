@@ -65,6 +65,7 @@ internal object SwSessionPool {
     }
     fun clearOnWorker() { expiry.execute { clear() } }
     @Synchronized fun retainOnlyPath(path:String) { if(idle?.key?.path != path) clear() }
+    @Synchronized fun clearOther() { if(idle?.key?.profile?.startsWith("OTHER:")==true) clear() }
     @Synchronized fun retainOnlyOther() { if(idle?.key?.profile?.startsWith("OTHER:") != true) clear() }
     @Synchronized fun acquire(key:Key,create:()->Holder):Holder {
         val old=idle

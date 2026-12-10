@@ -13,13 +13,31 @@ import java.util.concurrent.CancellationException
 
 /** Specialist-specific timings; shares the single bounded SW/Other session slot. */
 internal object OtherRuntime {
+    private const val MIB=1024L*1024
+    // Android exposes usable physical RAM, not the manufacturer's advertised capacity.
+    // Approximate 6 GB class only; never route a 4 GB device to this new engine.
+    internal fun sixGbClass(total:Long):Boolean = total in (5120*MIB) until (7168*MIB)
+    internal fun advancedAllowed(total:Long,available:Long,low:Boolean):Boolean =
+        sixGbClass(total) && available>=900*MIB && !low
+    fun advancedAllowed(c:Context?):Boolean {
+        if(c==null)return false
+        val m=SwRuntimePolicy.memory(c)
+        return advancedAllowed(m.totalMem,m.availMem,m.lowMemory)
+    }
+    internal fun cacheAllowed(total:Long,available:Long,low:Boolean,hot:Boolean):Boolean =
+        sixGbClass(total) && available>=2500*MIB && !low && !hot
+    fun cacheAllowed(c:Context):Boolean {
+        val m=SwRuntimePolicy.memory(c)
+        return cacheAllowed(m.totalMem,m.availMem,m.lowMemory,hot(c))
+    }
     private fun prefs(c:Context)=c.getSharedPreferences("other-runtime-v117",Context.MODE_PRIVATE)
     private fun hot(c:Context)=c.getSystemService(PowerManager::class.java).currentThermalStatus>=PowerManager.THERMAL_STATUS_MODERATE
     internal fun cap(cores:Int,total:Long,available:Long,low:Boolean,hot:Boolean):Int {
         val mib=1024L*1024
+        if(!sixGbClass(total))return 1
         return minOf(cores.coerceIn(1,4),when {
             low || hot || available<900*mib -> 1
-            total<5500*mib || available<1800*mib -> 2
+            available<1800*mib -> 2
             else -> 4
         })
     }
@@ -38,12 +56,14 @@ internal object OtherRuntime {
         return choose(cap(c)) { t -> val k="$sha-$t";if(p.contains(k)) p.getLong(k,Long.MAX_VALUE) else null }
     }
     fun record(c:Context?,sha:String,threads:Int,nanos:Long,windows:Int) {
-        if(c==null || windows<2 || nanos<=0 || hot(c) || SwRuntimePolicy.memory(c).lowMemory)return
+        if(c==null || !advancedAllowed(c) || windows<2 || nanos<=0 || hot(c))return
         val p=prefs(c);val key="$sha-$threads";val measured=nanos/windows
         val previous=p.getLong(key,measured)
         p.edit().putLong(key,previous/2+measured/2).apply()
     }
-    fun eligible(c:Context?)=SwHardwareProbe.eligible(c)
+    fun eligible(c:Context?):Boolean = c!=null && cacheAllowed(c) && SwRuntimePolicy.experimental(c) &&
+        android.os.Build.SUPPORTED_ABIS.firstOrNull()=="arm64-v8a" &&
+        runCatching { OrtEnvironment.getAvailableProviders().contains(OrtProvider.NNAPI) }.getOrDefault(false)
     fun key(model:RoformerEngine.Model,threads:Int,nnapi:Boolean):SwSessionPool.Key {
         val f=model.file
         return SwSessionPool.Key(f.canonicalPath,f.length(),f.lastModified(),threads,true,"OTHER:"+model.sha,nnapi)

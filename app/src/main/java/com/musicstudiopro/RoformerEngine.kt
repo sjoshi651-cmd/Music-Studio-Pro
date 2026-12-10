@@ -4,6 +4,7 @@ import ai.onnxruntime.*
 import java.io.File
 import java.io.RandomAccessFile
 import java.io.DataOutputStream
+import java.nio.FloatBuffer
 import android.content.Context
 import android.os.SystemClock
 import java.util.concurrent.CancellationException
@@ -54,6 +55,11 @@ class RoformerEngine(private val context:Context?=null) {
         require(other.name==AdvancedStemPipeline.parentFor(model.target)+".wav"){"RoFormer requires the matching six-stem parent"}
         require(output.canonicalFile!=other.canonicalFile && output.canonicalFile!=model.file.canonicalFile)
         require(!output.exists())
+        if(model.diagnostic || !OtherRuntime.advancedAllowed(context)) {
+            SwSessionPool.clear()
+            android.util.Log.i("OtherRuntime","target=${model.target} profile=LEGACY threads=1")
+            return separateLegacy(model,other,output,allowDiagnostic,cancelled,progress)
+        }
         ModelManager.verifyDigest(model.file,model.sha)
         val probe=!model.diagnostic && OtherRuntime.eligible(context)
         try { separateOnce(model,other,output,cancelled,progress,probe) }
@@ -114,7 +120,7 @@ class RoformerEngine(private val context:Context?=null) {
                 holder=SwSessionPool.acquire(key) { OtherRuntime.create(model,threads,nnapi) }
                 val session=requireNotNull(holder).session
                 require(session.inputNames==setOf("spectral") && session.outputNames==setOf("mask"))
-                android.util.Log.i("OtherRuntime","target=${model.target} threads=$threads native=${NativeAudioDsp.available} neon=${NativeAudioDsp.neonAvailable} nnapi=$nnapi reusable=true")
+                android.util.Log.i("OtherRuntime","target=${model.target} profile=SIX_GB threads=$threads native=${NativeAudioDsp.available} neon=${NativeAudioDsp.neonAvailable} nnapi=$nnapi reusable=true")
                 DataOutputStream(output.outputStream().buffered()).use { dst ->
                     dst.write(header)
                     OtherRuntime.MaskBuffers(s,nnapi).use { tensors ->
@@ -152,9 +158,81 @@ class RoformerEngine(private val context:Context?=null) {
         finally {
             holder?.let { h ->
                 val keep=successful && !nnapi && !model.diagnostic &&
-                    (context?.let { runCatching { SwRuntimePolicy.warmCacheAllowed(it) }.getOrDefault(false) } ?: false)
+                    (context?.let { runCatching { OtherRuntime.cacheAllowed(it) }.getOrDefault(false) } ?: false)
                 runCatching { SwSessionPool.release(h,keep) }
             }
         }
+    }
+
+    private fun separateLegacy(model:Model,other:File,output:File,allowDiagnostic:Boolean=false,cancelled:()->Boolean={false},progress:(Long,Long)->Unit={_,_->}) {
+        require(!model.diagnostic || allowDiagnostic){"Production parity required"}
+        require(other.name==AdvancedStemPipeline.parentFor(model.target)+".wav"){"RoFormer requires the matching six-stem parent"}
+        require(output.canonicalFile!=other.canonicalFile && output.canonicalFile!=model.file.canonicalFile)
+        ModelManager.verifyDigest(model.file,model.sha)
+        val expectedFrames = com.musicstudiopro.replacement.AlignedWav.frames(other)
+        require(requireNotNull(output.absoluteFile.parentFile).usableSpace >= other.length()+16L*1024*1024) { "Insufficient storage for refined stem" }
+        require(output.createNewFile())
+        try {
+            RandomAccessFile(other,"r").use { src ->
+                fun tag()=ByteArray(4).also{src.readFully(it)}.toString(Charsets.US_ASCII)
+                fun intLE()=Integer.reverseBytes(src.readInt())
+                fun shortLE()=java.lang.Short.reverseBytes(src.readShort()).toInt()
+                require(tag()=="RIFF");intLE();require(tag()=="WAVE")
+                require(tag()=="fmt " && intLE()==16 && shortLE()==1 && shortLE()==2 && intLE()==44100)
+                require(intLE()==176400 && shortLE()==4 && shortLE()==16 && tag()=="data")
+                val bytes=intLE().toLong() and 0xffffffffL
+                require(bytes>0 && bytes%4==0L && src.length()==44+bytes)
+                val frames=bytes/4
+                val header=ByteArray(44);src.seek(0);src.readFully(header)
+                val s=model.spec;val w=s.samples;val overlap=w/4
+                val tail=FloatArray(2*overlap)
+                val shape=longArrayOf(1,s.frames.toLong(),s.width.toLong())
+                val env=OrtEnvironment.getEnvironment()
+                DataOutputStream(output.outputStream().buffered()).use { dst ->
+                    dst.write(header)
+                    OrtSession.SessionOptions().use { opts ->
+                        RoformerSessionOptions.configure(opts)
+                        android.util.Log.i("RoformerMemory","Loading specialist ${model.target}")
+                        env.createSession(model.file.absolutePath,opts).use { session ->
+                            android.util.Log.i("RoformerMemory","Loaded specialist ${model.target}")
+                            require(session.inputNames==setOf("spectral") && session.outputNames==setOf("mask"))
+                            var start=0L
+                            while(start<frames){
+                                check(!cancelled()){"Cancelled"}
+                                val valid=min(w.toLong(),frames-start).toInt()
+                                val last=start+valid==frames
+                                val emit=if(last)valid else w-overlap
+                                val audio=FloatArray(2*w)
+                                src.seek(44+start*4)
+                                for(i in 0 until valid)for(c in 0..1)audio[c*w+i]=shortLE()/32768f
+                                val spectral=RoformerSpectral.encode(audio,s)
+                                val mask=FloatArray(spectral.size)
+                                OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use { tensor ->
+                                    android.util.Log.i("RoformerMemory","Running specialist ${model.target} window at $start")
+                                    CancellableOrt.run(session,mapOf("spectral" to tensor),session.outputNames,cancelled).use { result ->
+                                        val value=result.get("mask").get() as OnnxTensor
+                                        require(value.info.shape.contentEquals(shape))
+                                        val buffer=value.floatBuffer
+                                        require(buffer.remaining()==mask.size);buffer.get(mask)
+                                    }
+                                }
+                                check(!cancelled()){"Cancelled"}
+                                val wave=RoformerSpectral.reconstruct(spectral,mask,s)
+                                for(i in 0 until emit)for(c in 0..1){
+                                    val a=if(start>0 && i<overlap)(i+1f)/(overlap+1f) else 1f
+                                    val v=if(a<1f)tail[c*overlap+i]*(1-a)+wave[c*w+i]*a else wave[c*w+i]
+                                    dst.writeShort(java.lang.Short.reverseBytes((v.coerceIn(-1f,1f)*32767).roundToInt().toShort()).toInt())
+                                }
+                                if(!last)for(c in 0..1)wave.copyInto(tail,c*overlap,c*w+w-overlap,c*w+w)
+                                progress(start+emit,frames)
+                                if(last)break
+                                start+=w-overlap
+                            }
+                        }
+                    }
+                }
+                check(com.musicstudiopro.replacement.AlignedWav.valid(output,44100,expectedFrames))
+            }
+        }catch(t:Throwable){output.delete();throw t}
     }
 }

@@ -10,7 +10,8 @@ class OtherRuntimePolicyTest {
     @Test fun memoryThermalAndTuningLimits() {
         val mib=1024L*1024
         check(OtherRuntime.cap(8,4096*mib,800*mib,false,false)==1)
-        check(OtherRuntime.cap(8,4096*mib,1500*mib,false,false)==2)
+        check(OtherRuntime.cap(8,4096*mib,1500*mib,false,false)==1)
+        check(OtherRuntime.cap(8,6144*mib,1500*mib,false,false)==2)
         check(OtherRuntime.cap(8,6144*mib,2100*mib,false,false)==4)
         check(OtherRuntime.cap(8,8192*mib,3000*mib,false,true)==1)
         check(OtherRuntime.cap(8,8192*mib,3000*mib,true,false)==1)
@@ -20,6 +21,23 @@ class OtherRuntimePolicyTest {
         check(OtherRuntime.choose(4){times[it]}==2);times[2]=90
         check(OtherRuntime.choose(4){times[it]}==3);times[3]=110
         check(OtherRuntime.choose(4){times[it]}==2)
+    }
+    @Test fun sixGbOnlyRoutingAndCache() {
+        val mib=1024L*1024
+        check(!OtherRuntime.sixGbClass(4096*mib))
+        check(OtherRuntime.sixGbClass(5500*mib))
+        check(OtherRuntime.sixGbClass(6144*mib))
+        check(!OtherRuntime.sixGbClass(8192*mib))
+        check(!OtherRuntime.advancedAllowed(4096*mib,3000*mib,false))
+        check(OtherRuntime.advancedAllowed(6144*mib,1800*mib,false))
+        check(!OtherRuntime.advancedAllowed(6144*mib,899*mib,false))
+        check(!OtherRuntime.advancedAllowed(6144*mib,3000*mib,true))
+        check(!OtherRuntime.advancedAllowed(8192*mib,4000*mib,false))
+        check(OtherRuntime.cacheAllowed(6144*mib,2600*mib,false,false))
+        check(!OtherRuntime.cacheAllowed(6144*mib,2499*mib,false,false))
+        check(!OtherRuntime.cacheAllowed(6144*mib,2600*mib,false,true))
+        check(!OtherRuntime.cacheAllowed(8192*mib,4000*mib,false,false))
+        check(!OtherRuntime.advancedAllowed(null))
     }
     @Test fun providerGateAndModelIdentity() {
         check(OtherRuntime.acceptProvider(100,80,0.0001,0.0001))
