@@ -11,7 +11,7 @@ import java.nio.FloatBuffer
 import java.util.EnumSet
 import java.util.concurrent.CancellationException
 
-/** Specialist-specific timings; shares the single bounded SW/Other session slot. */
+/** Six GB specialists prefer four intra-op threads, bounded by memory/thermal safety. */
 internal object OtherRuntime {
     private const val MIB=1024L*1024
     // Android exposes usable physical RAM, not the manufacturer's advertised capacity.
@@ -30,7 +30,6 @@ internal object OtherRuntime {
         val m=SwRuntimePolicy.memory(c)
         return cacheAllowed(m.totalMem,m.availMem,m.lowMemory,hot(c))
     }
-    private fun prefs(c:Context)=c.getSharedPreferences("other-runtime-v117",Context.MODE_PRIVATE)
     private fun hot(c:Context)=c.getSystemService(PowerManager::class.java).currentThermalStatus>=PowerManager.THERMAL_STATUS_MODERATE
     internal fun cap(cores:Int,total:Long,available:Long,low:Boolean,hot:Boolean):Int {
         val mib=1024L*1024
@@ -45,22 +44,9 @@ internal object OtherRuntime {
         val m=SwRuntimePolicy.memory(c)
         return cap(Runtime.getRuntime().availableProcessors(),m.totalMem,m.availMem,m.lowMemory,hot(c))
     }
-    internal fun choose(max:Int,measurement:(Int)->Long?):Int {
-        require(max in 1..4)
-        val choices=(listOf(max,1,2,3)).filter { it<=max }.distinct()
-        return choices.firstOrNull { measurement(it)==null } ?: choices.minBy { measurement(it) ?: Long.MAX_VALUE }
-    }
-    fun threads(c:Context?,sha:String):Int {
-        if(c==null)return 1
-        val p=prefs(c)
-        return choose(cap(c)) { t -> val k="$sha-$t";if(p.contains(k)) p.getLong(k,Long.MAX_VALUE) else null }
-    }
-    fun record(c:Context?,sha:String,threads:Int,nanos:Long,windows:Int) {
-        if(c==null || !advancedAllowed(c) || windows<2 || nanos<=0 || hot(c))return
-        val p=prefs(c);val key="$sha-$threads";val measured=nanos/windows
-        val previous=p.getLong(key,measured)
-        p.edit().putLong(key,previous/2+measured/2).apply()
-    }
+    // Do not let historical timing samples lower a healthy 6GB device's requested four threads.
+    // Evaluate the safety cap at the start of each specialist run.
+    fun threads(c:Context?):Int = if(c==null) 1 else cap(c)
     fun eligible(c:Context?):Boolean = c!=null && cacheAllowed(c) && SwRuntimePolicy.experimental(c) &&
         android.os.Build.SUPPORTED_ABIS.firstOrNull()=="arm64-v8a" &&
         runCatching { OrtEnvironment.getAvailableProviders().contains(OrtProvider.NNAPI) }.getOrDefault(false)

@@ -1,4 +1,4 @@
-name: v1.1.7 BS-RoFormer Other acceleration restricted to 6GB signed candidate
+name: v1.1.7 BS-RoFormer Other 6GB four-thread signed candidate
 on:
   push:
     branches: [v116-native-acceleration]
@@ -266,7 +266,7 @@ jobs:
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#namedProjectRoundTripAndOriginalCopy" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#incrementalMidiNeverOverwritesExisting" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#excludedOriginalTrackDoesNotReachRenderedMix" in observed
-          assert "com.musicstudiopro.OtherRuntimePolicyTest#memoryThermalAndTuningLimits" in observed
+          assert "com.musicstudiopro.OtherRuntimePolicyTest#sixGbFourThreadPreferenceAndSafety" in observed
           assert "com.musicstudiopro.OtherRuntimePolicyTest#providerGateAndModelIdentity" in observed
           assert "com.musicstudiopro.OtherRuntimePolicyTest#sixGbOnlyRoutingAndCache" in observed
           assert "OTHER_SESSION_REUSE PASS" in (root/"logcat.txt").read_text(errors="replace")

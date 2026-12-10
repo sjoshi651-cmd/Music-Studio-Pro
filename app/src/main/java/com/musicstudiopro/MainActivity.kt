@@ -637,7 +637,7 @@ class MainActivity : AppCompatActivity() {
                 if(operationBusy()) return@setOnClickListener
                 val enabled=SwRuntimePolicy.experimental(this@MainActivity)
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("SW / Other acceleration")
-                    .setMessage("SW keeps its existing runtime policy. New Other specialist acceleration is restricted to the detected 6 GB RAM class; all other devices retain the original specialist CPU engine. Experimental NNAPI requires ARM64, enough free RAM, and a successful CPU-reference parity and speed probe. Driver crashes cannot be recovered in-process.")
+                    .setMessage("SW keeps its existing runtime policy. New Other specialist acceleration is restricted to the detected 6 GB RAM class, with four CPU threads when memory and thermal conditions permit; safety limits may reduce threads to two or one. All other devices retain the original specialist CPU engine. Experimental NNAPI requires ARM64, enough free RAM, and a successful CPU-reference parity and speed probe. Driver crashes cannot be recovered in-process.")
                     .setSingleChoiceItems(arrayOf("CPU (recommended)","Experimental GPU / NPU via NNAPI"),if(enabled)1 else 0){dialog,index->
                         SwRuntimePolicy.setExperimental(this@MainActivity,index==1)
                         status.text=if(index==1) "Experimental NNAPI requested; CPU fallback remains available." else "CPU processing selected."

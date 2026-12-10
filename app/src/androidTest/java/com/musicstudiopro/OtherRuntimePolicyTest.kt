@@ -7,7 +7,7 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class OtherRuntimePolicyTest {
-    @Test fun memoryThermalAndTuningLimits() {
+    @Test fun sixGbFourThreadPreferenceAndSafety() {
         val mib=1024L*1024
         check(OtherRuntime.cap(8,4096*mib,800*mib,false,false)==1)
         check(OtherRuntime.cap(8,4096*mib,1500*mib,false,false)==1)
@@ -15,12 +15,15 @@ class OtherRuntimePolicyTest {
         check(OtherRuntime.cap(8,6144*mib,2100*mib,false,false)==4)
         check(OtherRuntime.cap(8,8192*mib,3000*mib,false,true)==1)
         check(OtherRuntime.cap(8,8192*mib,3000*mib,true,false)==1)
-        val times=mutableMapOf<Int,Long>()
-        check(OtherRuntime.choose(4){times[it]}==4);times[4]=100
-        check(OtherRuntime.choose(4){times[it]}==1);times[1]=120
-        check(OtherRuntime.choose(4){times[it]}==2);times[2]=90
-        check(OtherRuntime.choose(4){times[it]}==3);times[3]=110
-        check(OtherRuntime.choose(4){times[it]}==2)
+        check(OtherRuntime.cap(4,6144*mib,1800*mib,false,false)==4)
+        check(OtherRuntime.cap(8,6144*mib,1799*mib,false,false)==2)
+        check(OtherRuntime.cap(8,6144*mib,899*mib,false,false)==1)
+        check(OtherRuntime.cap(8,6144*mib,3000*mib,false,true)==1)
+        check(OtherRuntime.cap(8,6144*mib,3000*mib,true,false)==1)
+        check(OtherRuntime.cap(2,6144*mib,3000*mib,false,false)==2)
+        check(OtherRuntime.cap(1,6144*mib,3000*mib,false,false)==1)
+        check(OtherRuntime.cap(8,8192*mib,3000*mib,false,false)==1)
+        check(OtherRuntime.threads(null)==1)
     }
     @Test fun sixGbOnlyRoutingAndCache() {
         val mib=1024L*1024

@@ -6,7 +6,6 @@ import java.io.RandomAccessFile
 import java.io.DataOutputStream
 import java.nio.FloatBuffer
 import android.content.Context
-import android.os.SystemClock
 import java.util.concurrent.CancellationException
 import kotlin.math.*
 import org.json.JSONObject
@@ -76,13 +75,12 @@ class RoformerEngine(private val context:Context?=null) {
         progress:(Long,Long)->Unit,probe:Boolean) {
         val expectedFrames=com.musicstudiopro.replacement.AlignedWav.frames(other)
         require(requireNotNull(output.absoluteFile.parentFile).usableSpace>=other.length()+16L*1024*1024) { "Insufficient storage for refined stem" }
-        val threads=OtherRuntime.threads(context,model.sha)
+        val threads=OtherRuntime.threads(context)
         val s=model.spec;val w=s.samples;val overlap=w/4
         val count=Math.multiplyExact(s.frames,s.width)
         var holder:SwSessionPool.Holder?=null
         var successful=false
         var nnapi=false
-        var elapsed=0L;var windows=0
         val path=model.file.canonicalPath
         SwSessionPool.retainOnlyPath(path)
         require(output.createNewFile())
@@ -131,9 +129,7 @@ class RoformerEngine(private val context:Context?=null) {
                             val last=start+valid==frames
                             val emit=if(last)valid else w-overlap
                             encodeAt(start,valid)
-                            val before=SystemClock.elapsedRealtimeNanos()
                             tensors.run(session,spectral,mask,cancelled)
-                            elapsed+=SystemClock.elapsedRealtimeNanos()-before;windows++
                             if(cancelled()) throw CancellationException()
                             RoformerSpectral.reconstruct(spectral,mask,s,wave,workspace,true)
                             for(i in 0 until emit) for(c in 0..1) {
@@ -152,7 +148,6 @@ class RoformerEngine(private val context:Context?=null) {
             }
             check(com.musicstudiopro.replacement.AlignedWav.valid(output,44100,expectedFrames))
             if(cancelled()) throw CancellationException()
-            if(!nnapi) OtherRuntime.record(context,model.sha,threads,elapsed,windows)
             successful=true
         } catch(t:Throwable) { output.delete();throw t }
         finally {
