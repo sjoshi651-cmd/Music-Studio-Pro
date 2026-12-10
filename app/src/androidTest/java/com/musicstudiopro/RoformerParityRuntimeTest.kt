@@ -44,25 +44,33 @@ class RoformerParityRuntimeTest {
                 println("PARITY $target $name relative L2=$relative")
                 check(relative<0.001){"$name parity failed: $relative"}
             }
-            val spectral=RoformerSpectral.encode(floats("input"),s)
+            check(NativeAudioDsp.available)
+            val workspace=RoformerSpectral.Workspace(s)
+            val spectral=RoformerSpectral.encode(floats("input"),s,workspace=workspace,native=true)
             compare("STFT",spectral,floats("spectral"))
-            val shape=longArrayOf(1,s.frames.toLong(),s.width.toLong())
-            val env=OrtEnvironment.getEnvironment()
-            val mask=OrtSession.SessionOptions().use{opts->
-                RoformerSessionOptions.configure(opts)
-                env.createSession(model.file.absolutePath,opts).use{session->
-                    OnnxTensor.createTensor(env,FloatBuffer.wrap(spectral),shape).use{tensor->
-                        session.run(mapOf("spectral" to tensor)).use{result->
-                            val value=result.get("mask").get() as OnnxTensor
-                            check(value.info.shape.contentEquals(shape))
-                            val buffer=value.floatBuffer
-                            FloatArray(buffer.remaining()).also{buffer.get(it)}
-                        }
-                    }
+            val threads=OtherRuntime.threads(context,model.sha)
+            val mask=FloatArray(spectral.size)
+            val key=OtherRuntime.key(model,threads,false)
+            val holder=SwSessionPool.acquire(key) { OtherRuntime.create(model,threads,false) }
+            try {
+                OtherRuntime.MaskBuffers(s,false).use { buffers ->
+                    buffers.run(holder.session,spectral,mask) { false }
+                    compare("ONNX mask",mask,floats("mask"))
+                    compare("Waveform",RoformerSpectral.reconstruct(spectral,mask,s,workspace=workspace,native=true),floats("waveform"))
+                    // Reuse both tensors on a second input, then restore original spectral input.
+                    val zero=FloatArray(spectral.size)
+                    buffers.run(holder.session,zero,mask) { false }
+                    buffers.run(holder.session,spectral,mask) { false }
                 }
-            }
+                // Exercise the shared idle slot explicitly even on the 6GB test emulator.
+                SwSessionPool.release(holder,true)
+                val reused=SwSessionPool.acquire(key) { error("Verified specialist session was not reused") }
+                check(reused === holder)
+                SwSessionPool.release(reused,false)
+                android.util.Log.i("OtherRuntime","OTHER_SESSION_REUSE PASS")
+            } finally { SwSessionPool.clear() }
             compare("ONNX mask",mask,floats("mask"))
-            compare("Waveform",RoformerSpectral.reconstruct(spectral,mask,s),floats("waveform"))
+            compare("Waveform",RoformerSpectral.reconstruct(spectral,mask,s,workspace=workspace,native=true),floats("waveform"))
         }finally{dir.deleteRecursively()}
     }
 }

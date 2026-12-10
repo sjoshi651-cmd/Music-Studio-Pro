@@ -7,8 +7,9 @@ import ai.onnxruntime.OrtSession
  * graph fusions to avoid unnecessary intermediate buffers.
  */
 internal object RoformerSessionOptions {
-    fun configure(options:OrtSession.SessionOptions) {
-        options.setIntraOpNumThreads(1)
+    fun configure(options:OrtSession.SessionOptions,threads:Int=1) {
+        require(threads in 1..4)
+        options.setIntraOpNumThreads(threads)
         options.setInterOpNumThreads(1)
         options.setMemoryPatternOptimization(false)
         options.setCPUArenaAllocator(false)

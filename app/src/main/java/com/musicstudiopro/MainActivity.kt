@@ -632,12 +632,12 @@ class MainActivity : AppCompatActivity() {
             addView(Button(this@MainActivity).apply { text = "Load Project"; setOnClickListener { loadProject() } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
         })
         root.addView(Button(this).apply {
-            text="SW acceleration settings"
+            text="BS-RoFormer acceleration settings"
             setOnClickListener {
                 if(operationBusy()) return@setOnClickListener
                 val enabled=SwRuntimePolicy.experimental(this@MainActivity)
-                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("SW acceleration")
-                    .setMessage("CPU auto-tuning and native audio DSP are enabled. Experimental NNAPI requires a supported ARM64 device with sufficient free RAM, and must pass a CPU-reference parity and speed probe. Unsupported devices keep CPU processing. Driver crashes cannot be recovered in-process.")
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("SW / Other acceleration")
+                    .setMessage("CPU auto-tuning and native audio DSP are enabled for SW and Other specialists. Experimental NNAPI requires a supported ARM64 device with sufficient free RAM, and must pass a CPU-reference parity and speed probe. Unsupported devices keep CPU processing. Driver crashes cannot be recovered in-process.")
                     .setSingleChoiceItems(arrayOf("CPU (recommended)","Experimental GPU / NPU via NNAPI"),if(enabled)1 else 0){dialog,index->
                         SwRuntimePolicy.setExperimental(this@MainActivity,index==1)
                         status.text=if(index==1) "Experimental NNAPI requested; CPU fallback remains available." else "CPU processing selected."

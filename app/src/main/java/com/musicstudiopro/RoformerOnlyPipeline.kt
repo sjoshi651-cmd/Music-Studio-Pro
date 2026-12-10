@@ -95,6 +95,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             val input=File(dir,"source.wav")
             progress("Decoding source audio",0,0)
             val frames=engine.decode(context,uri,input,cancelled)
+            SwSessionPool.clear()
             memoryBoundary("SW",cancelled)
             val base=engine.separate(sw,input,File(dir,"base"),cancelled){a,b->progress("1/3 BS-RoFormer SW",a,b)}
             input.delete()
@@ -109,7 +110,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
     internal fun otherUsing(previous:Output,dir:File,targets:Set<String>,
         cancelled:()->Boolean={false},progress:(String,Long,Long)->Unit={_,_,_->},
         candidateSpecialists:Map<String,RoformerEngine.Model>?=null):Output {
-        SwSessionPool.clear()
+        SwSessionPool.retainOnlyOther()
         require(previous.valid())
         validateOtherTargets(targets)
         require(targets.isNotEmpty()) { "Select at least one Other specialist model first." }
@@ -141,10 +142,11 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             require(dir.usableSpace >= (targets.size+1L)*(44+frames*4)+32L*1024*1024) { "Insufficient output storage." }
             val other=linkedMapOf<String,File>()
             for(model in models) {
+                SwSessionPool.retainOnlyPath(model.file.canonicalPath)
                 memoryBoundary("specialist "+model.target,cancelled)
                 val file=File(dir,model.target+".wav")
                 progress("2/3 Other — "+model.target,0,frames)
-                RoformerEngine().separate(model,previous.base.getValue("other"),file,cancelled=cancelled){a,b->
+                RoformerEngine(context.applicationContext).separate(model,previous.base.getValue("other"),file,cancelled=cancelled){a,b->
                     progress("2/3 Other — "+model.target,a,b)
                 }
                 other[model.target]=file
