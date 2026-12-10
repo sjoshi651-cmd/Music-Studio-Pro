@@ -48,7 +48,7 @@ class RoformerParityRuntimeTest {
             val workspace=RoformerSpectral.Workspace(s)
             val spectral=RoformerSpectral.encode(floats("input"),s,workspace=workspace,native=true)
             compare("STFT",spectral,floats("spectral"))
-            val threads=OtherRuntime.threads(context)
+            val threads=OtherRuntime.threads(context,model.sha)
             val mask=FloatArray(spectral.size)
             val key=OtherRuntime.key(model,threads,false)
             val holder=SwSessionPool.acquire(key) { OtherRuntime.create(model,threads,false) }

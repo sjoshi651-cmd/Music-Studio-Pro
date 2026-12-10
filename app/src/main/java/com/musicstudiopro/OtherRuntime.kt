@@ -11,7 +11,7 @@ import java.nio.FloatBuffer
 import java.util.EnumSet
 import java.util.concurrent.CancellationException
 
-/** Six GB specialists prefer four intra-op threads, bounded by memory/thermal safety. */
+/** Six GB specialists learn per-model CPU timings, bounded by memory/thermal safety. */
 internal object OtherRuntime {
     private const val MIB=1024L*1024
     // Android exposes usable physical RAM, not the manufacturer's advertised capacity.
@@ -44,9 +44,27 @@ internal object OtherRuntime {
         val m=SwRuntimePolicy.memory(c)
         return cap(Runtime.getRuntime().availableProcessors(),m.totalMem,m.availMem,m.lowMemory,hot(c))
     }
-    // Do not let historical timing samples lower a healthy 6GB device's requested four threads.
-    // Evaluate the safety cap at the start of each specialist run.
-    fun threads(c:Context?):Int = if(c==null) 1 else cap(c)
+    private fun prefs(c:Context)=c.getSharedPreferences("other-runtime-tuning-v117-final",Context.MODE_PRIVATE)
+    internal fun choose(max:Int,measurement:(Int)->Long?):Int {
+        require(max in 1..4)
+        val choices=listOf(max,2,3,1).filter { it<=max }.distinct()
+        return choices.firstOrNull { (measurement(it) ?: 0L)<=0L }
+            ?: choices.minBy { measurement(it) ?: Long.MAX_VALUE }
+    }
+    fun threads(c:Context?,sha:String):Int {
+        if(c==null)return 1
+        val limit=cap(c)
+        if(limit<4)return limit
+        val p=prefs(c)
+        return choose(limit) { t -> val k="$sha-$t";if(p.contains(k)) p.getLong(k,0L) else null }
+    }
+    fun record(c:Context?,sha:String,threads:Int,nanos:Long,windows:Int,healthyAtStart:Boolean) {
+        if(c==null || !healthyAtStart || cap(c)<4 || windows<2 || nanos<=0 || threads !in 1..4)return
+        val p=prefs(c);val k="$sha-$threads";val measured=(nanos/windows).coerceAtLeast(1L)
+        val previous=p.getLong(k,measured)
+        p.edit().putLong(k,previous/2+measured/2+(previous%2+measured%2)/2).apply()
+    }
+    fun learningAllowed(c:Context?):Boolean = c!=null && cap(c)==4
     fun eligible(c:Context?):Boolean = c!=null && cacheAllowed(c) && SwRuntimePolicy.experimental(c) &&
         android.os.Build.SUPPORTED_ABIS.firstOrNull()=="arm64-v8a" &&
         runCatching { OrtEnvironment.getAvailableProviders().contains(OrtProvider.NNAPI) }.getOrDefault(false)

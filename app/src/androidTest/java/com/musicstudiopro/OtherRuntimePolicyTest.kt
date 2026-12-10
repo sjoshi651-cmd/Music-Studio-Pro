@@ -7,7 +7,7 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class OtherRuntimePolicyTest {
-    @Test fun sixGbFourThreadPreferenceAndSafety() {
+    @Test fun sixGbPerformanceTuningAndSafety() {
         val mib=1024L*1024
         check(OtherRuntime.cap(8,4096*mib,800*mib,false,false)==1)
         check(OtherRuntime.cap(8,4096*mib,1500*mib,false,false)==1)
@@ -23,7 +23,16 @@ class OtherRuntimePolicyTest {
         check(OtherRuntime.cap(2,6144*mib,3000*mib,false,false)==2)
         check(OtherRuntime.cap(1,6144*mib,3000*mib,false,false)==1)
         check(OtherRuntime.cap(8,8192*mib,3000*mib,false,false)==1)
-        check(OtherRuntime.threads(null)==1)
+        check(OtherRuntime.threads(null,"test")==1)
+        val times=mutableMapOf<Int,Long>()
+        check(OtherRuntime.choose(4){times[it]}==4);times[4]=100
+        check(OtherRuntime.choose(4){times[it]}==2);times[2]=80
+        check(OtherRuntime.choose(4){times[it]}==3);times[3]=70
+        check(OtherRuntime.choose(4){times[it]}==1);times[1]=120
+        check(OtherRuntime.choose(4){times[it]}==3)
+        check(OtherRuntime.choose(4){if(it==1)50L else times[it]}==1)
+        check(OtherRuntime.choose(4){if(it==4)0L else times[it]}==4)
+        check(OtherRuntime.choose(2){null}==2)
     }
     @Test fun sixGbOnlyRoutingAndCache() {
         val mib=1024L*1024

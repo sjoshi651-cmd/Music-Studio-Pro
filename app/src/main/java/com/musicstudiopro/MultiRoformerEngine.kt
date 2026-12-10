@@ -175,8 +175,6 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
         var persistentInput:OnnxTensor?=null
         var holder:SwSessionPool.Holder?=null
         var successful=false
-        var cpuNanos=0L
-        var windows=0
         val advanced=profile==RuntimeProfile.ADVANCED
         val threads=if(advanced) SwRuntimePolicy.threads(context) else profile.threads()
         val graph=profile.graphOptimization && (!advanced || context==null || SwRuntimePolicy.graphAllowed(context))
@@ -249,10 +247,7 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
                     val inputBuffer=reusableInput?.apply { clear();put(spectral);flip() } ?: FloatBuffer.wrap(spectral)
                     val tensor=persistentInput ?: OnnxTensor.createTensor(env,inputBuffer,shape)
                     try {
-                        val before=android.os.SystemClock.elapsedRealtimeNanos()
                         CancellableOrt.run(session,mapOf("spectral" to tensor),model.outputs.toSet(),cancelled,pinned).use { result ->
-                            cpuNanos+=android.os.SystemClock.elapsedRealtimeNanos()-before
-                            windows++
                             for(k in model.stems.indices) {
                                 check(!cancelled())
                                 val name=model.outputs[k]
@@ -280,7 +275,6 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
             }
             streams.forEach { it.close() }
             check(files.values.all { AlignedWav.valid(it,44100,frames) })
-            if(advanced && !nnapi && graph) SwRuntimePolicy.record(context,threads,cpuNanos,windows)
             successful=true
             return files
         } catch(t:Throwable) {

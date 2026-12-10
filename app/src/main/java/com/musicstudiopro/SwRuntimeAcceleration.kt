@@ -12,7 +12,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
-/** CPU measurements are learned only from completed jobs on this device. */
+/** SW prefers four intra-op threads; RAM, thermal and core-count safety remain active. */
 internal object SwRuntimePolicy {
     private const val PREFS="sw-runtime-v117"
     private fun prefs(context:Context)=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
@@ -25,23 +25,18 @@ internal object SwRuntimePolicy {
     }
     fun graphAllowed(context:Context)=memory(context).let { it.totalMem>=5500L*1024*1024 && !it.lowMemory }
     private fun hot(context:Context)=context.getSystemService(PowerManager::class.java).currentThermalStatus>=PowerManager.THERMAL_STATUS_MODERATE
+    internal fun threadLimit(cores:Int,total:Long,available:Long,low:Boolean,hot:Boolean):Int {
+        val max=cores.coerceIn(1,4)
+        val mib=1024L*1024
+        // Keep the existing low-RAM profile at no more than two threads.
+        if(low || hot || total<5500*mib || available<1800*mib)return minOf(2,max)
+        return max
+    }
     fun threads(context:Context?):Int {
-        val max=Runtime.getRuntime().availableProcessors().coerceIn(1,4)
-        if(context==null) return max
-        if(hot(context) || !graphAllowed(context)) return minOf(2,max)
-        val p=prefs(context)
-        return choose(max) { thread -> if(p.contains("time-"+thread)) p.getLong("time-"+thread,Long.MAX_VALUE) else null }
-    }
-    internal fun choose(max:Int,measurement:(Int)->Long?):Int {
-        require(max in 1..4)
-        val choices=listOf(max,2,3).filter { it<=max }.distinct()
-        return choices.firstOrNull { measurement(it)==null } ?: choices.minBy { measurement(it) ?: Long.MAX_VALUE }
-    }
-    fun record(context:Context?,threads:Int,nanos:Long,windows:Int) {
-        if(context==null || windows<2 || nanos<=0 || hot(context) || !graphAllowed(context)) return
-        val p=prefs(context);val measured=nanos/windows
-        val prior=p.getLong("time-"+threads,measured)
-        p.edit().putLong("time-"+threads,prior/2+measured/2).apply()
+        val cores=Runtime.getRuntime().availableProcessors()
+        if(context==null)return cores.coerceIn(1,4)
+        val m=memory(context)
+        return threadLimit(cores,m.totalMem,m.availMem,m.lowMemory,hot(context))
     }
     fun experimental(context:Context)=prefs(context).getBoolean("experimental-nnapi",false)
     fun setExperimental(context:Context,enabled:Boolean)=prefs(context).edit().putBoolean("experimental-nnapi",enabled).apply()

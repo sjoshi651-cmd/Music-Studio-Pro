@@ -6,17 +6,16 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SwRuntimePolicyTest {
-    @Test fun tuningExploresThenUsesFastestMeasuredThreads() {
-        val times=mutableMapOf<Int,Long>()
-        check(SwRuntimePolicy.choose(4){times[it]}==4)
-        times[4]=100
-        check(SwRuntimePolicy.choose(4){times[it]}==2)
-        times[2]=120
-        check(SwRuntimePolicy.choose(4){times[it]}==3)
-        times[3]=90
-        check(SwRuntimePolicy.choose(4){times[it]}==3)
-        check(SwRuntimePolicy.choose(1){null}==1)
-        check(SwRuntimePolicy.choose(2){null}==2)
+    @Test fun fourThreadsUnderNormalConditions() {
+        val mib=1024L*1024
+        check(SwRuntimePolicy.threadLimit(8,6144*mib,3000*mib,false,false)==4)
+        check(SwRuntimePolicy.threadLimit(4,6144*mib,1800*mib,false,false)==4)
+        check(SwRuntimePolicy.threadLimit(8,6144*mib,1799*mib,false,false)==2)
+        check(SwRuntimePolicy.threadLimit(8,6144*mib,3000*mib,true,false)==2)
+        check(SwRuntimePolicy.threadLimit(8,6144*mib,3000*mib,false,true)==2)
+        check(SwRuntimePolicy.threadLimit(8,4096*mib,3000*mib,false,false)==2)
+        check(SwRuntimePolicy.threadLimit(3,6144*mib,3000*mib,false,false)==3)
+        check(SwRuntimePolicy.threadLimit(1,6144*mib,3000*mib,false,false)==1)
     }
     @Test fun providerProbeRejectsNonFiniteAndWrongShape() {
         check(SwHardwareProbe.relativeL2(floatArrayOf(1f,2f),floatArrayOf(1f,2f))==0.0)
