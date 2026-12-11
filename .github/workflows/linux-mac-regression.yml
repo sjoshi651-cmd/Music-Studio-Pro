@@ -76,7 +76,7 @@ jobs:
               raise SystemExit(1)
           files={
               "pinned_apk":("1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi","4434a4de433ca86117aa16ef1645b2d4d800c4a0a1beed4eecf39cb7083735e3"),
-              "independent_sw_reference":("160wGGXJDteJTxXVUitE9kjOlVggIRAFQ","36e0e8919e49481d202fa3a0e99abfb5496793ec4335e58342cbf56441741")
+              "independent_sw_reference":("160wGGXJDteJTxXVUitE9kjOlVggIRAFQ","36e0e8919e49481d202fa3a0e99abfb5496793ec9634335e58342cbf56441741")
           }
           for name,(fid,expected) in files.items():
               try:
