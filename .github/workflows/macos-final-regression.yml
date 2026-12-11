@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   final-regression:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 360
     env:
       PYTHONUNBUFFERED: '1'
@@ -23,6 +23,7 @@ jobs:
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = arm64
           sw_vers
+          xcodebuild -version
           sysctl -n hw.memsize hw.logicalcpu
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -90,7 +91,22 @@ jobs:
           python macos/engine/desktop_smoke.py "$ROOT" "$R/desktop-smoke.json"
           python macos/engine/benchmark_profiles.py "$ROOT/sw" "$ROOT/fixtures" "$R/runtime-profiles.json"
           python -c 'import json; from pathlib import Path; r=json.loads(Path("macos/engine/reports/runtime-profiles.json").read_text()); assert r["tuned"]["max_reference_relative_l2"]<=.001'
+      - name: Native ARM64 experimental CPU graph candidate and direct six-stem parity
+        id: cpu_graph
+        continue-on-error: true
+        timeout-minutes: 35
+        run: |
+          ROOT="$RUNNER_TEMP/final-sw"
+          WORK="$RUNNER_TEMP/native-graph-review"
+          mkdir -p "$WORK/reports"
+          export PYTHONPATH="$PWD/macos/engine"
+          for MODE in original build candidate compare; do
+            python macos/scripts/linux_graph_review.py --native-mac "$MODE" "$ROOT/sw" "$ROOT/fixtures" "$WORK/reports" "$WORK/candidate"
+          done
+          cp "$WORK/reports/"*.json macos/engine/reports/
       - name: Native CoreML graph rewrite, provider execution and cold/warm cache diagnostics
+        id: coreml
+        continue-on-error: true
         timeout-minutes: 55
         run: |
           swift macos/native/metal_probe.swift > macos/engine/reports/metal.json
@@ -117,6 +133,27 @@ jobs:
                   "scope":"Hosted ARM64 evaluation only; rejected/timeout results do not verify CoreML; CPU candidate remains independent"}
           (p/"coreml-disposition.json").write_text(json.dumps(result,indent=2))
           print(json.dumps(result,indent=2))
+          PY
+      - name: Preserve experimental diagnostic status without bypassing CPU release gates
+        if: ${{ !cancelled() }}
+        env:
+          CPU_GRAPH_OUTCOME: ${{ steps.cpu_graph.outcome }}
+          COREML_OUTCOME: ${{ steps.coreml.outcome }}
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("macos/engine/reports")
+          p.mkdir(parents=True,exist_ok=True)
+          source=Path(os.environ["RUNNER_TEMP"])/"native-graph-review/reports"
+          if source.is_dir():
+              import shutil
+              for f in source.glob("*.json"):
+                  shutil.copyfile(f,p/f.name)
+          f=p/"coreml-disposition.json"
+          if not f.exists():
+              f.write_text(json.dumps({"status":"not_verified","reason":"CoreML diagnostic did not complete","production_backend":"CPU","physical_m4_verified":False},indent=2))
+          (p/"experimental-gates.json").write_text(json.dumps({"cpu_graph_step":os.environ["CPU_GRAPH_OUTCOME"],"coreml_step":os.environ["COREML_OUTCOME"],"scope":"Experimental gates are separate from the original CPU model release."},indent=2))
           PY
       - name: Real Basic Pitch, PANNs, YAMNet and MIDI desktop worker
         env:
@@ -152,6 +189,9 @@ jobs:
           f=p/'release-candidate.json';r=json.loads(f.read_text());c=json.loads((p/'coreml-disposition.json').read_text())
           r['coreml_hosted_diagnostic']=c
           r['coreml_graph_cache_verified']=c['status']=='hosted_candidate_verified'
+          g=p/'graph-comparison.json'
+          native_graph=json.loads(g.read_text()) if g.exists() else {}
+          r['experimental_cpu_graph_hosted_verified']=native_graph.get('status')=='passed' and native_graph.get('platform')=='darwin' and native_graph.get('architecture')=='arm64' and native_graph.get('original_integrity') is True
           f.write_text(json.dumps(r,indent=2)+'\n')
           PY
       - name: Upload CPU development release candidate only after required gates
@@ -164,6 +204,15 @@ jobs:
             macos/engine/reports/release-candidate.json
             macos/engine/reports/coreml-disposition.json
           if-no-files-found: error
+      - name: Require all experimental native verification gates for overall success
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("macos/engine/reports/release-candidate.json").read_text())
+          if not (r["experimental_cpu_graph_hosted_verified"] and r["coreml_graph_cache_verified"]):
+              raise SystemExit("CPU development DMG verified; one or more experimental native gates remain unverified. Do not claim complete release.")
+          PY
       - name: Upload aggregate regression reports even on failure
         if: always()
         uses: actions/upload-artifact@v4
