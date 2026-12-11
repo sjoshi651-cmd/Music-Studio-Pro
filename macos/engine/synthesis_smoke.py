@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
+import shutil
 import tempfile
 import time
 import wave
@@ -65,5 +67,25 @@ def main(helper,report):
         else:raise ValueError("Expected cancellation")
         require(not out.exists(),"Cancelled output published")
         data={"preset_count":len(presets),"frames":frames,"sample_rate":44100,"piano_seconds":pt,"violin_seconds":vt,"piano_rms":rms(piano),"quiet_rms":rms(quiet),"preset_difference":True,"polyphonic_energy":True,"pre_cancel_no_output":True,"scope":"real synthetic MIDI and pinned SF2; no real-song or physical M4 benchmark"}
+        project=root/"project"
+        source=project/"AIJobs/test/piano.wav";source.parent.mkdir(parents=True)
+        shutil.copyfile(root/"piano.wav",source)
+        midi=project/"AnalysisJobs/test/stem.mid";midi.parent.mkdir(parents=True)
+        shutil.copyfile(root/"piano.mid",midi)
+        job=project/"ReplacementJobs/test";job.mkdir(parents=True)
+        config={"project":str(project),"font_root":str(sf.parent),"font":str(sf),"mode":"catalog"}
+        cfg=job/"job.json";cfg.write_text(json.dumps(config))
+        cmd=[sys.executable,"-E","-s","-u",str(Path(__file__).with_name("desktop_replacement.py")),str(cfg)]
+        subprocess.run(cmd,check=True)
+        catalog=json.loads((job/"result.json").read_text())["presets"]
+        require(len(catalog)==len(presets),"Desktop preset catalog mismatch")
+        config.update(mode="render",source=str(source.relative_to(project)),midi=str(midi.relative_to(project)),bank=0,program=40,helper=str(helper.resolve()))
+        cfg.write_text(json.dumps(config))
+        subprocess.run(cmd,check=True)
+        result=json.loads((job/"result.json").read_text())
+        require(result["frames"]==frames and result["preset"]["program"]==40,"Invalid desktop preview result")
+        with wave.open(str(job/"preview.wav"),"rb") as f:
+            require(f.getnframes()==frames and f.getframerate()==44100,"Invalid desktop preview audio")
+        data["desktop_replacement_protocol"]="passed"
         report.write_text(json.dumps(data,indent=2));print(json.dumps(data),flush=True)
 if __name__=="__main__":main(Path(sys.argv[1]),Path(sys.argv[2]))

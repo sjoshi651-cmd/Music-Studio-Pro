@@ -156,7 +156,17 @@ public final class SoundFontStore {
         let original = source.deletingPathExtension().lastPathComponent
         let normalized = original.lowercased().filter { $0.isLetter || $0.isNumber }
         let reserved = digest == Self.reservedSHA || normalized.contains("sscanindia")
-        let prefix = reserved && !normalized.contains("sscanindia") ? "sscanindia-" : ""
+        // Persist learned named identities even after uninstall or a renamed re-import.
+        let registry = root.appendingPathComponent("reserved-identities.json")
+        var known=Set<String>()
+        if fm.fileExists(atPath:registry.path) {
+            known=Set(try JSONDecoder().decode([String].self,from:Data(contentsOf:registry)))
+        }
+        if reserved {
+            known.insert(digest)
+            try JSONEncoder().encode(known.sorted()).write(to:registry,options:.atomic)
+        }
+        let prefix = (reserved || known.contains(digest)) && !normalized.contains("sscanindia") ? "sscanindia-" : ""
         let name = prefix + String(original.prefix(100)) + "-" + String(UUID().uuidString.prefix(8)) + ".sf2"
         let target = root.appendingPathComponent(String(name))
         try fm.moveItem(at: part, to: target)

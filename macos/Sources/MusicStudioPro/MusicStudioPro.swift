@@ -33,6 +33,15 @@ import StudioCore
     @State private var analyses:[String:StemAnalysis]=[:]
     @State private var bpm=120.0
     @State private var midiKey=""
+    @AppStorage("synthesisHelperPath") private var helperPath=""
+    @State private var replacements:[String:ReplacementRecord]=[:]
+    @State private var pendingPreview:ReplacementRecord?
+    @State private var replacementSource:String?
+    @State private var chosenFontPath=""
+    @State private var presets:[InstrumentPreset]=[]
+    @State private var selectedPreset:InstrumentPreset?
+    @State private var choosingReplacement=false
+    @State private var presetSearch=""
 
     private func projectStore() throws -> ProjectStore {
         try ProjectStore(root: StudioPaths.root().appendingPathComponent("Projects"))
@@ -56,8 +65,8 @@ import StudioCore
             let a = try AudioInfo(url: url)
             player?.stop(); player = try AVAudioPlayer(contentsOf: url)
             current = p
-            stems=nil;analyses=[:];chosenTargets=[];drumsep=false
-            do {stems=try AIJob.load(project:url.deletingLastPathComponent());analyses=try AnalysisStore.load(project:url.deletingLastPathComponent(),stems:stems)}
+            stems=nil;analyses=[:];replacements=[:];pendingPreview=nil;replacementSource=nil;chosenTargets=[];drumsep=false
+            do {stems=try AIJob.load(project:url.deletingLastPathComponent());analyses=try AnalysisStore.load(project:url.deletingLastPathComponent(),stems:stems);replacements=try ReplacementStore.load(project:url.deletingLastPathComponent(),stems:stems,analyses:analyses)}
             catch {status="Saved AI stems unavailable: "+error.localizedDescription;return}
             info = String(format: "%.1f s · %.0f Hz · %d channels", a.seconds,a.sampleRate,a.channels)
             status = "Project opened: " + p.name
@@ -144,7 +153,7 @@ import StudioCore
                     let result=try await Task.detached(priority:.userInitiated) {
                         try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token)
                     }.value
-                    stems=result;analyses=analyses.filter{result.active.values.contains($0.key)};status="Completed: "+String(result.active.count)+" active stems. Saved to project."
+                    stems=result;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
                 } catch is CancellationError {status="Cancelled. Previous project stems preserved."}
                 catch {status=error.localizedDescription}
             }
@@ -175,6 +184,7 @@ import StudioCore
                     analyses=try await Task.detached(priority:.userInitiated) {
                         try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:tempo,key:key,token:token)
                     }.value
+                    replacements=replacements.filter{analyses[$0.key]?.midiPath==$0.value.midi};pendingPreview=nil
                     status="Analysis complete. Result saved to project."
                 } catch is CancellationError {status="Cancelled. Previous results preserved."}
                 catch {status=error.localizedDescription}
@@ -195,6 +205,127 @@ import StudioCore
             status="MIDI exported."
         } catch {status=error.localizedDescription}
     }
+    private var replacementConfigured:Bool {!pythonPath.isEmpty && !helperPath.isEmpty}
+    private func startReplacement(_ source:String) {
+        replacementSource=source;pendingPreview=nil;presets=[];selectedPreset=nil;presetSearch=""
+        chosenFontPath=current?.lastPreset?.soundFont ?? ""
+        choosingReplacement=true
+    }
+    private var availableFonts:[URL] {
+        var urls=fonts.map(\.url)
+        if !assetsPath.isEmpty && !originalAPK.isEmpty {
+            let folder=URL(fileURLWithPath:assetsPath).appendingPathComponent("soundfonts")
+            urls += ((try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? []).filter{$0.pathExtension.lowercased()=="sf2"}
+        }
+        return urls.filter{!$0.lastPathComponent.lowercased().filter{$0.isLetter || $0.isNumber}.contains("sscanindia")}
+    }
+    private func replacementWork(render:Bool) {
+        guard !busy,let p=current,let source=replacementSource,!chosenFontPath.isEmpty,availableFonts.contains(where:{$0.path==chosenFontPath}) else{return}
+        do {
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let fontRoot=try StudioPaths.root().appendingPathComponent("SoundFonts")
+            _=try SoundFontStore(root:fontRoot)
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/desktop_replacement.py") else{throw StudioError.invalid("Missing replacement worker")}
+            let job=try ReplacementStore.makeDirectory(project:root)
+            let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
+            let python=URL(fileURLWithPath:pythonPath),helper=URL(fileURLWithPath:helperPath),assets=URL(fileURLWithPath:assetsPath),font=URL(fileURLWithPath:chosenFontPath),apk=originalAPK
+            let preset=selectedPreset,midi=analyses[source]?.midiPath
+            let last=p.lastPreset
+            busy=true;jobToken=token;jobProgress=nil;cancelling=false
+            player?.stop();pendingPreview=nil
+            if !render {presets=[];selectedPreset=nil}
+            status=render ? "Rendering preview…":"Reading presets…"
+            Task {
+                let poll=Task { @MainActor in
+                    while !Task.isCancelled {
+                        if let data=try? Data(contentsOf:job.appendingPathComponent("progress.json")),
+                           let update=try? JSONDecoder().decode(AIProgress.self,from:data){jobProgress=update}
+                        try? await Task.sleep(nanoseconds:250_000_000)
+                    }
+                }
+                defer{poll.cancel();busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                do {
+                    if render,let preset=preset,let midi=midi {
+                        let result=try await Task.detached(priority:.userInitiated) {
+                            try ReplacementStore.preview(project:root,job:job,source:source,midi:midi,font:font,fontRoot:fontRoot,assets:assets,apk:apk,preset:preset,helper:helper,python:python,script:script,token:token)
+                        }.value
+                        pendingPreview=result;status="Preview ready. Confirm to use it, or keep original."
+                    } else if !render {
+                        let result=try await Task.detached(priority:.userInitiated) {
+                            try ReplacementStore.catalog(project:root,job:job,font:font,fontRoot:fontRoot,assets:assets,apk:apk,python:python,script:script,token:token)
+                        }.value
+                        presets=result
+                        selectedPreset=result.first{last?.soundFont==font.path && last?.bank==$0.bank && last?.program==$0.program}
+                        status=result.isEmpty ? "No standard presets available in this bank.":"Choose a preset."
+                    } else {try? FileManager.default.removeItem(at:job);status="Select a preset and valid MIDI."}
+                } catch is CancellationError {status="Cancelled. Previous confirmed replacement preserved."}
+                catch {status=error.localizedDescription}
+            }
+        } catch {status=error.localizedDescription}
+    }
+    private func playReplacement(_ record:ReplacementRecord) {
+        do {
+            guard let p=current else{return}
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let next=try AVAudioPlayer(contentsOf:ReplacementStore.audioURL(record,project:root))
+            player?.stop();player=next;next.play()
+        } catch {status=error.localizedDescription}
+    }
+    private func confirmReplacement() {
+        do {
+            guard !busy,var p=current,let record=pendingPreview else{return}
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            replacements=try ReplacementStore.confirm(record,project:root)
+            pendingPreview=nil;choosingReplacement=false;status="Replacement confirmed."
+            p.lastPreset=PresetSelection(soundFont:record.font,bank:record.preset.bank,program:record.preset.program);p.modified=Date()
+            current=p;try projectStore().save(p);refresh()
+        } catch {status=error.localizedDescription}
+    }
+    private func keepOriginal(_ source:String) {
+        do {
+            guard !busy,let p=current else{return}
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            replacements=try ReplacementStore.keepOriginal(source,project:root)
+            player?.stop();pendingPreview=nil;choosingReplacement=false;status="Original stem retained."
+        } catch {status=error.localizedDescription}
+    }
+    private var replacementSheet:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("Choose Instrument Preset").font(.title2.bold())
+            Picker("SoundFont",selection:$chosenFontPath) {
+                Text("Select a bank").tag("")
+                ForEach(availableFonts,id:\.path){font in Text(font.lastPathComponent).tag(font.path)}
+            }.disabled(busy)
+            .onChange(of:chosenFontPath){_,_ in presets=[];selectedPreset=nil;pendingPreview=nil;player?.stop()}
+            Button("Load Instrument Presets"){replacementWork(render:false)}.disabled(busy || chosenFontPath.isEmpty)
+            TextField("Search presets",text:$presetSearch).disabled(busy)
+            List(selection:$selectedPreset) {
+                ForEach(presets.filter{presetSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(presetSearch)},id:\.self){preset in
+                    Text(preset.name+"  ·  Bank "+String(preset.bank)+" / "+String(preset.program)).tag(preset)
+                }
+            }.disabled(busy).frame(minHeight:220)
+            .onChange(of:selectedPreset){_,_ in pendingPreview=nil;player?.stop()}
+            HStack {
+                Button("Render Preview"){replacementWork(render:true)}.disabled(busy || selectedPreset==nil || !replacementConfigured)
+                if let preview=pendingPreview {
+                    Button("Play Preview"){playReplacement(preview)}.disabled(busy)
+                    Button("Confirm"){confirmReplacement()}.disabled(busy)
+                }
+                Button("Play Original"){if let source=replacementSource{playStem(source)}}.disabled(busy)
+                Button("Pause"){player?.pause()}.disabled(busy)
+            }
+            if let update=jobProgress,busy {Text(update.stage);ProgressView()}
+            if busy,let token=jobToken {
+                Button(cancelling ? "Cancelling…" : "Cancel Processing"){token.cancel();cancelling=true}.disabled(cancelling)
+            }
+            Text(status).font(.caption).textSelection(.enabled)
+            HStack {
+                Button("Keep Original"){if let source=replacementSource{keepOriginal(source)}}.disabled(busy)
+                Spacer()
+                Button("Close"){player?.stop();pendingPreview=nil;choosingReplacement=false}.disabled(busy)
+            }
+        }.padding(24).frame(minWidth:660,minHeight:480).interactiveDismissDisabled(busy)
+    }
     @ViewBuilder private func analysisRow(name:String,path:String)->some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
@@ -209,6 +340,7 @@ import StudioCore
                     HStack {
                         Text(String(midi.noteCount)+" notes · "+String(format:"%.0f BPM",midi.bpm)+(midi.key.isEmpty ? "" : " · "+midi.key))
                         Button("Export MIDI…"){exportMIDI(file,name:name)}
+                        Button("Choose Instrument Preset"){startReplacement(path)}.disabled(!replacementConfigured || midi.noteCount==0)
                     }.font(.caption)
                 }
                 if let identified=record.identification {
@@ -220,6 +352,9 @@ import StudioCore
                         Text("Model scores are estimates, not calibrated probabilities of correct identification.").font(.caption)
                     }
                 }
+            }
+            if let r=replacements[path] {
+                HStack {Text("Confirmed: "+r.preset.name);Button("Play Replacement"){playReplacement(r)};Button("Keep Original"){keepOriginal(path)}}.font(.caption)
             }
             Divider()
         }
@@ -261,7 +396,7 @@ import StudioCore
                 .disabled(!engineConfigured || (chosenTargets.isEmpty && !drumsep))
             Text("Refinement replaces the active list only on success; original stems remain. Wind is parity-tested; other specialist models still need runtime testing.").font(.caption).foregroundStyle(.secondary)
         }
-        Text("Instrument replacement and final mix remain under development.").foregroundStyle(.secondary)
+        Text("Automatic best instrument selection and final mix remain under development.").foregroundStyle(.secondary)
     }
     @ViewBuilder private var engineSetup:some View {
         Text("Offline development runtime").font(.title2)
@@ -273,6 +408,9 @@ import StudioCore
         Button("Choose pinned original release APK (specialists, MIDI, identification)") {if let u=pick("Choose exact original-release.apk").first {originalAPK=u.path}}
         Text(originalAPK.isEmpty ? "Not configured":originalAPK).textSelection(.enabled).font(.caption)
         Text("Expected folders: models/sw, models/drumsep_v2.onnx, specialists/<target>/model-manifest.json and <target>-production.onnx. The worker checks pinned checksums before inference.")
+        Button("Choose native FluidSynth helper"){if let u=pick("Choose compiled studio-synth executable").first{helperPath=u.path}}
+        TextField("Full path to studio-synth",text:$helperPath).textFieldStyle(.roundedBorder)
+        Text("The development helper needs native Homebrew FluidSynth installed. See bundled Engine README.").font(.caption)
         Text("CPU-only baseline. Core ML acceleration and physical M4 benchmarks are pending.").foregroundStyle(.secondary)
     }
 
@@ -343,6 +481,7 @@ import StudioCore
                 }.padding(.top,8)
             }.padding(26)
         }.task { refresh() }
+        .sheet(isPresented:$choosingReplacement){replacementSheet}
         .confirmationDialog("Remove selected installed SoundFonts?",isPresented:$confirmRemoval,titleVisibility:.visible) {
             Button("Uninstall",role:.destructive) {
                 do {
