@@ -1,5 +1,5 @@
-# Run Phase 6E alone; the candidate is CPU-only and development-signed.
-name: Music Studio Pro macOS Phase 6E release candidate regression
+# Native CPU release gate plus isolated experimental CoreML evaluation; development-signed candidate only.
+name: Music Studio Pro native ARM64 final regression and CoreML diagnostics
 on:
   push:
     branches: [macos-m4-native]
@@ -14,10 +14,16 @@ concurrency:
 jobs:
   final-regression:
     runs-on: macos-15
-    timeout-minutes: 350
+    timeout-minutes: 360
     env:
       PYTHONUNBUFFERED: '1'
     steps:
+      - name: Require native Apple Silicon runner before checkout
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          sw_vers
+          sysctl -n hw.memsize hw.logicalcpu
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -28,7 +34,7 @@ jobs:
           test "$(uname -m)" = arm64
           mkdir -p macos/engine/reports
           python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth onnx==1.19.1
-          python -c 'import numpy as n, onnxruntime as o; assert n.__version__=="2.2.6" and o.__version__=="1.32.0" and "CPUExecutionProvider" in o.get_available_providers()'
+          python -c 'import sys,platform,numpy as n,onnxruntime as o; assert sys.platform=="darwin" and platform.machine()=="arm64" and sys.version_info[:2]==(3,11) and n.__version__=="2.2.6" and o.__version__=="1.32.0" and "CPUExecutionProvider" in o.get_available_providers()'
       - name: Source and full Python regression
         run: |
           python -m compileall -q macos/engine macos/scripts
@@ -84,6 +90,34 @@ jobs:
           python macos/engine/desktop_smoke.py "$ROOT" "$R/desktop-smoke.json"
           python macos/engine/benchmark_profiles.py "$ROOT/sw" "$ROOT/fixtures" "$R/runtime-profiles.json"
           python -c 'import json; from pathlib import Path; r=json.loads(Path("macos/engine/reports/runtime-profiles.json").read_text()); assert r["tuned"]["max_reference_relative_l2"]<=.001'
+      - name: Native CoreML graph rewrite, provider execution and cold/warm cache diagnostics
+        timeout-minutes: 55
+        run: |
+          swift macos/native/metal_probe.swift > macos/engine/reports/metal.json
+          ROOT="$RUNNER_TEMP/final-sw"
+          python macos/engine/coreml_graph_evaluation.py "$ROOT/sw" "$ROOT/fixtures" macos/engine/reports/graph-cache.json --metal-report macos/engine/reports/metal.json
+          python - <<'PY'
+          import json,math
+          from pathlib import Path
+          p=Path("macos/engine/reports")
+          r=json.loads((p/"graph-cache.json").read_text())
+          cold=r["cold_cache"];warm=r["warm_cache"]
+          status=cold["status"]
+          assert status in ("rejected","candidate_for_physical_device_validation"), "Missing CoreML evaluation outcome"
+          assert r["production_backend"]=="CPU"
+          def parity_ok(v):
+              e=v.get("max_reference_relative_l2")
+              return isinstance(e,(int,float)) and math.isfinite(e) and 0<=e<=.001
+          observed=warm.get("execution",{}).get("kernel_events",{}).get("CoreMLExecutionProvider",0)>0
+          verified=status=="candidate_for_physical_device_validation" and parity_ok(cold) and parity_ok(warm) and observed and r["cache_after_cold"]["files"]>0 and r["cache_after_warm"]["files"]>0
+          result={"status":"hosted_candidate_verified" if verified else "not_verified",
+                  "cold_outcome":status,"warm_outcome":warm.get("status","completed"),
+                  "warm_coreml_events_observed":observed,
+                  "production_backend":"CPU","physical_m4_verified":False,
+                  "scope":"Hosted ARM64 evaluation only; rejected/timeout results do not verify CoreML; CPU candidate remains independent"}
+          (p/"coreml-disposition.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          PY
       - name: Real Basic Pitch, PANNs, YAMNet and MIDI desktop worker
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
@@ -111,6 +145,15 @@ jobs:
         run: |
           (cd macos/dist && shasum -a 256 -c SHA256.txt)
           python macos/scripts/release_gate.py macos/engine/reports --dist macos/dist --revision "$(git rev-parse HEAD)"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('macos/engine/reports')
+          f=p/'release-candidate.json';r=json.loads(f.read_text());c=json.loads((p/'coreml-disposition.json').read_text())
+          r['coreml_hosted_diagnostic']=c
+          r['coreml_graph_cache_verified']=c['status']=='hosted_candidate_verified'
+          f.write_text(json.dumps(r,indent=2)+'\n')
+          PY
       - name: Upload CPU development release candidate only after required gates
         uses: actions/upload-artifact@v4
         with:
@@ -119,6 +162,7 @@ jobs:
             macos/dist/*.dmg
             macos/dist/SHA256.txt
             macos/engine/reports/release-candidate.json
+            macos/engine/reports/coreml-disposition.json
           if-no-files-found: error
       - name: Upload aggregate regression reports even on failure
         if: always()
