@@ -3,14 +3,14 @@
 This is a separate native macOS port of Android commit 0205c083f9550bc3d8dc678338e155d731c28f54.
 The Android release branch remains untouched. Target macOS 14 or newer, Apple Silicon ARM64.
 
-## Phase 1: implemented, CI verification pending
+## Phase 1: verified on native ARM64 CI
 - SwiftUI/AppKit desktop interface, native AVFoundation import/inspection/playback.
 - Named local projects with independent original audio copies and atomic JSON save/load.
 - Project schema reserves per-project last preset and replacement history, not yet wired to replacement UI.
 - SF2 streaming import up to 1,500,000,000 bytes, RIFF size/header checks, pinned SSCANINDIA hash/name marking, bulk selected uninstall. Native synth/preset validation not yet implemented.
 - Swift unit tests and ARM64 macOS CI with ad-hoc signed development DMG.
 - Offline exact-asset extraction tool for the previously pinned Android APK. The checked-in Android catalog predates the verified release; use the catalog extracted from the exact APK, not the stale source file.
-- No AI processing buttons are enabled yet. This is not feature-complete or a notarized release.
+- Phase 2D preview adds offline separation controls using a configured local ARM64 Python environment and verified assets. See engine/README.md. This is not feature-complete or notarized.
 
 ## Development and build
 On an Apple Silicon Mac with Xcode Command Line Tools:

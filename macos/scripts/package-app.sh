@@ -8,6 +8,12 @@ OUT="$PWD/dist"
 APP="$OUT/Music Studio Pro.app"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/MusicStudioPro"
+mkdir -p "$APP/Contents/Resources/Engine"
+for f in roformer.py specialist.py drumsep.py refinement.py desktop_job.py requirements.txt; do
+  cp "engine/$f" "$APP/Contents/Resources/Engine/$f"
+done
+cp scripts/restore_verified_assets.py "$APP/Contents/Resources/Engine/"
+cp engine/README.md "$APP/Contents/Resources/Engine/README.md"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -17,7 +23,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Music Studio Pro</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.1.7</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

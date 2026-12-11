@@ -17,9 +17,13 @@ jobs:
           test "$(uname -m)" = arm64
           swift --version
           sw_vers
-      - name: Test native project and SoundFont storage
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: arm64
+      - name: Test native storage, audio conversion and AI bridge
         working-directory: macos
-        run: swift test
+        run: STUDIO_TEST_PYTHON="$(command -v python)" swift test
       - name: Build and verify ad-hoc signed development DMG
         run: bash macos/scripts/package-app.sh
       - name: Upload development DMG and checksum

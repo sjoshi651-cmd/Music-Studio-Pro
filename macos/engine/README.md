@@ -54,3 +54,13 @@ selected parents with children plus exact PCM16 residuals; overflow, invalid
 input or cancellation aborts the entire new directory. Unit tests cover these
 paths. Desktop GUI, bulk specialist asset installation and production packaging
 are not yet implemented.\n
+## Phase 2D: desktop development integration
+The application now includes the separation workers and GUI controls for SW, specialist selection and DrumSep. The preview requires a user-configured native ARM64 Python 3.11 virtual environment with the pinned requirements. For example, from the repository on Apple Silicon:
+
+```sh
+cd macos/engine
+python3.11 -m venv "$HOME/.musicstudio-venv"
+"$HOME/.musicstudio-venv/bin/python" -m pip install -r requirements.txt
+```
+
+Select that exact venv/bin/python path and the verified asset directory in AI Engines. Restore the verified assets with scripts/restore_verified_assets.py; place downloaded and verified specialist model-manifest.json and <target>-production.onnx in specialists/<target>/ under that directory. Specialists also require selection of the exact original-release.apk to authenticate the catalog against its pinned APK digest. Do not substitute the current development DMG or another APK. The app never executes the APK. No cloud processing is used. Existing stem results are stored via an atomic project pointer; failed/cancelled new jobs preserve the previous result. The desktop worker uses stage-specific ETA and cooperative cancellation; conversion and model loading are indeterminate, and cancellation cannot interrupt an active ONNX call. Old successful job directories are preserved; disk cleanup and crash recovery are future work. CI exercises conversion and the process protocol using a synthetic fixture and a real SW subprocess, not GUI interaction. Python, ONNX libraries and model binaries are not bundled. Native app launch on physical M4, signing/notarization, all remaining specialist parity tests and production runtime packaging are pending.

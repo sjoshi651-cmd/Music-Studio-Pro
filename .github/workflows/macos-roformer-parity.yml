@@ -50,6 +50,8 @@ jobs:
           cat macos/engine/reports/wind-parity.json
       - name: Run native DrumSep multiwindow smoke test
         run: python macos/engine/drumsep.py "$RUNNER_TEMP/mac-sw/drumsep/drumsep_v2.onnx" macos/engine/reports/drumsep-smoke.json
+      - name: Verify real SW desktop worker protocol
+        run: python macos/engine/desktop_smoke.py "$RUNNER_TEMP/mac-sw" macos/engine/reports/desktop-smoke.json
       - name: Upload parity metrics only
         uses: actions/upload-artifact@v4
         with:
