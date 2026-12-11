@@ -1,0 +1,21 @@
+name: Linux runner-only diagnostic
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/linux-runner-smoke.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  runner-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Confirm Linux runner execution
+        shell: bash
+        run: |
+          set -eu
+          echo "LINUX_RUNNER_STARTED"
+          uname -sm
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          echo "LINUX_RUNNER_SMOKE_PASSED"
