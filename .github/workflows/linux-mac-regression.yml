@@ -1,0 +1,252 @@
+name: Linux comprehensive Mac project diagnostic (CPU only)
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/linux-mac-regression.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: linux-mac-regression
+  cancel-in-progress: false
+jobs:
+  linux-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Initialize diagnostic directory and verify Linux architecture
+        id: setup
+        run: |
+          test "$(uname -sm)" = "Linux x86_64"
+          mkdir -p macos/engine/reports
+          echo "REPORTS=$GITHUB_WORKSPACE/macos/engine/reports" >> "$GITHUB_ENV"
+          echo "COPY=$RUNNER_TEMP/msp-linux" >> "$GITHUB_ENV"
+          echo "INPUT=$RUNNER_TEMP/msp-input" >> "$GITHUB_ENV"
+          python macos/scripts/linux_diagnostic_copy.py macos "$RUNNER_TEMP/msp-linux" > macos/engine/reports/linux-scope.json
+      - name: Check Mac OAuth refresh and pinned file metadata without downloading
+        id: oauth
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, urllib.parse, urllib.error
+          from pathlib import Path
+          p=Path("macos/engine/reports")
+          p.mkdir(parents=True,exist_ok=True)
+          report={"scope":"Read-only credential and metadata check; no file downloads or binary verification", "oauth":"not_tested", "files":{}}
+          def finish():
+              (p/"mac-oauth-preflight.json").write_text(json.dumps(report,indent=2))
+              print(json.dumps(report),flush=True)
+          def request(req):
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  return json.load(response)
+          keys=("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN")
+          if not all(os.environ.get(k) for k in keys):
+              report["oauth"]="missing_secret"
+              finish()
+              raise SystemExit(1)
+          body=urllib.parse.urlencode({"client_id":os.environ[keys[0]],"client_secret":os.environ[keys[1]],"refresh_token":os.environ[keys[2]],"grant_type":"refresh_token"}).encode()
+          try:
+              result=request(urllib.request.Request("https://oauth2.googleapis.com/token",data=body,headers={"Content-Type":"application/x-www-form-urlencoded"}))
+              token=result.get("access_token")
+              if not isinstance(token,str) or not token:raise ValueError("No access token")
+              report["oauth"]="passed"
+          except urllib.error.HTTPError as error:
+              try: reason=json.loads(error.read(65536)).get("error")
+              except Exception: reason=None
+              report["oauth"]=reason if reason in ("invalid_grant","invalid_client","unauthorized_client","invalid_scope","invalid_request","access_denied") else "http_error"
+              report["http_status"]=error.code
+              finish()
+              raise SystemExit(1)
+          except Exception:
+              report["oauth"]="request_failed"
+              finish()
+              raise SystemExit(1)
+          files={
+              "pinned_apk":("1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi","4434a4de433ca86117aa16ef1645b2d4d800c4a0a1beed4eecf39cb7083735e3"),
+              "independent_sw_reference":("160wGGXJDteJTxXVUitE9kjOlVggIRAFQ","36e0e8919e49481d202fa3a0e99abfb5496793ec4335e58342cbf56441741")
+          }
+          for name,(fid,expected) in files.items():
+              try:
+                  query=urllib.parse.urlencode({"fields":"size,sha256Checksum,trashed,capabilities(canDownload)","supportsAllDrives":"true"})
+                  data=request(urllib.request.Request("https://www.googleapis.com/drive/v3/files/"+fid+"?"+query,headers={"Authorization":"Bearer "+token}))
+                  checksum=data.get("sha256Checksum")
+                  match="matched" if checksum==expected else "unavailable" if not checksum else "mismatch"
+                  allowed=data.get("capabilities",{}).get("canDownload") is True and not data.get("trashed",False) and int(data.get("size",0))>0
+                  report["files"][name]={"status":"passed" if allowed and match!="mismatch" else "failed","metadata_sha256":match,"can_download":allowed}
+              except urllib.error.HTTPError as error:
+                  report["files"][name]={"status":"failed","http_status":error.code}
+              except Exception:
+                  report["files"][name]={"status":"failed","reason":"metadata_request_failed"}
+          finish()
+          if any(r["status"]!="passed" for r in report["files"].values()):raise SystemExit(1)
+          PY
+      - name: Install pinned Linux CPU runtime and dependencies
+        id: deps
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          python -m pip install -r macos/engine/requirements.txt onnx==1.19.1 google-api-python-client google-auth
+          python -c 'import numpy as n, onnxruntime as o; assert n.__version__=="2.2.6" and o.__version__=="1.32.0" and "CPUExecutionProvider" in o.get_available_providers()'
+      - name: All original portable Python tests (FFT, PCM, cancellation, routing, MIDI, SF2, graph rewrite)
+        id: unit
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          python -m compileall -q macos/engine macos/scripts
+          bash -n macos/scripts/package-app.sh
+          python macos/scripts/test_offline_runtime.py -v 2>&1 | tee "$REPORTS/offline-unit.txt"
+          (cd macos/engine && python -m unittest discover -v) 2>&1 | tee "$REPORTS/python-unit.txt"
+      - name: All 53 source catalog records and Swift target list
+        id: catalog
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: python macos/engine/specialist_audit.py --report "$REPORTS/specialist-source-audit.json"
+      - name: Actual Linux wheelhouse offline installation (not Mac wheels)
+        id: wheels
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          python "$COPY/scripts/offline_runtime.py" prepare "$RUNNER_TEMP/linux-wheels"
+          python "$COPY/scripts/offline_runtime.py" verify "$RUNNER_TEMP/linux-wheels"
+          python "$COPY/scripts/offline_runtime.py" install "$RUNNER_TEMP/linux-wheels" "$RUNNER_TEMP/linux-venv"
+          rm -rf "$RUNNER_TEMP/linux-wheels" "$RUNNER_TEMP/linux-venv"
+      - name: Build Linux FluidSynth helper and verify initialization
+        id: synth
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libfluidsynth-dev pkg-config
+          g++ -std=c++17 -O2 -Wall -Wextra macos/native/synth.cpp $(pkg-config --cflags --libs fluidsynth) -o "$RUNNER_TEMP/studio-synth"
+          "$RUNNER_TEMP/studio-synth" --self-test > "$REPORTS/fluidsynth-self-test.json"
+      - name: Verify original APK and all bundled asset hashes
+        id: assets
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' }}
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          PYTHONPATH="$COPY/engine" python -c 'import os; from pathlib import Path; from restore_parity_inputs import download; from specialist_runtime_suite import drive, APK_ID, APK_SHA; download(drive(), APK_ID, Path(os.environ["RUNNER_TEMP"])/"original.apk", APK_SHA)'
+          python macos/scripts/restore_verified_assets.py "$RUNNER_TEMP/original.apk" "$RUNNER_TEMP/assets"
+          python "$COPY/engine/offline_readiness.py" --apk "$RUNNER_TEMP/original.apk" --assets "$RUNNER_TEMP/assets" > "$REPORTS/linux-asset-readiness.json"
+          rm -rf "$RUNNER_TEMP/assets" "$RUNNER_TEMP/original.apk"
+      - name: Download independent wind reference metadata
+        id: windmeta
+        if: ${{ !cancelled() && steps.oauth.outcome == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: mobile-evidence-wind
+          path: mobile-wind
+          github-token: ${{ github.token }}
+          run-id: "47995503438"
+      - name: Restore pinned SW and independent reference inputs
+        id: restore
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' }}
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          if [ -f mobile-wind/mobile-wind-archive.json ]; then
+            python macos/engine/restore_parity_inputs.py "$INPUT" mobile-wind/mobile-wind-archive.json
+          else
+            python macos/engine/restore_parity_inputs.py "$INPUT"
+          fi
+      - name: SW independent six-stem parity and CPU profile performance
+        id: sw
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          for profile in baseline tuned; do
+            PYTHONPATH="$COPY/engine" python - "$profile" <<'PY'
+          import json,math,os,resource,sys
+          from pathlib import Path
+          from benchmark_profiles import run
+          root=Path(os.environ["INPUT"])
+          result=run(root/"sw",root/"fixtures",sys.argv[1],2)
+          assert math.isfinite(result["max_reference_relative_l2"]) and result["max_reference_relative_l2"]<=.001
+          result.update(platform="linux",architecture="x86_64",peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024)
+          (Path(os.environ["REPORTS"])/(sys.argv[1]+"-linux.json")).write_text(json.dumps(result,indent=2,allow_nan=False))
+          print(json.dumps(result,allow_nan=False))
+          PY
+          done
+      - name: Desktop separation protocol on Linux diagnostic copy
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        timeout-minutes: 10
+        run: python "$COPY/engine/desktop_smoke.py" "$INPUT" "$REPORTS/desktop-smoke.json"
+      - name: Real DrumSep multiwindow smoke
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        timeout-minutes: 15
+        run: python macos/engine/drumsep.py "$INPUT/drumsep/drumsep_v2.onnx" "$REPORTS/drumsep-smoke.json"
+      - name: Independent wind model parity
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.windmeta.outcome == 'success' }}
+        timeout-minutes: 10
+        run: python macos/engine/specialist.py "$INPUT/catalog.json" "$INPUT/wind" "$REPORTS/wind-parity.json"
+      - name: Experimental ONNX graph rewrite and derived CPU parity (not CoreML)
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          PYTHONPATH="$COPY/engine" python - <<'PY'
+          import json,os,tempfile
+          from pathlib import Path
+          from coreml_graph_opt import build,verified_candidate
+          from roformer import Engine,SW_STEMS,parity
+          root=Path(os.environ["INPUT"])
+          report=Path(os.environ["REPORTS"])/"graph-cpu.json"
+          data={"scope":"Linux CPU-only derived graph test; CoreML and Apple cache not tested"}
+          try:
+              with tempfile.TemporaryDirectory() as tmp:
+                  dest=Path(tmp)/"candidate"
+                  data["rewrite"]=build(root/"sw",dest)
+                  graph,spec=verified_candidate(root/"sw",dest)
+                  engine=Engine.__new__(Engine);engine.stems=SW_STEMS
+                  engine._open(graph,spec,["mask_"+str(i) for i in range(6)],2)
+                  data["parity"]=parity(engine,root/"fixtures")
+                  data["status"]="passed"
+          except Exception as error:
+              data.update(status="rejected",error_type=type(error).__name__,reason=str(error)[:300])
+              raise
+          finally:
+              report.write_text(json.dumps(data,indent=2))
+          PY
+      - name: Real Basic Pitch, PANNs, YAMNet and desktop worker protocols
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python "$COPY/engine/transcription_smoke.py" "$REPORTS/transcription-smoke.json"
+      - name: Real SF2 synthesis, replacement and best instrument matching
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.synth.outcome == 'success' && steps.oauth.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python "$COPY/engine/synthesis_smoke.py" "$RUNNER_TEMP/studio-synth" "$REPORTS/synthesis-smoke.json"
+      - name: Verify all 53 specialist binaries and serial CPU inference
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' }}
+        timeout-minutes: 265
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python "$COPY/engine/specialist_runtime_suite.py" --report "$REPORTS/specialist-runtime.json"
+      - name: Upload diagnostic evidence only, including partial results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-mac-regression-evidence
+          path: |
+            macos/engine/reports/*.json
+            macos/engine/reports/*-unit.txt
+          if-no-files-found: warn
