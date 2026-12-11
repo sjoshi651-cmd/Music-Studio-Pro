@@ -1,4 +1,4 @@
-"""Linux-only graph candidate diagnostics; never overwrite or approve production models."""
+"""Explicit Linux or native macOS CPU graph diagnostics; no production promotion."""
 import argparse
 import gc
 import json
@@ -20,8 +20,9 @@ def write(path,data):
     temp.write_text(json.dumps(data,indent=2,allow_nan=False))
     temp.replace(path)
 
-def native_linux():
-    require(sys.platform=="linux" and platform.machine()=="x86_64" and sys.version_info[:2]==(3,11),"Linux x86_64 Python 3.11 only")
+def check_host(native_mac):
+    expected=("darwin","arm64") if native_mac else ("linux","x86_64")
+    require((sys.platform,platform.machine())==expected and sys.version_info[:2]==(3,11),"Unexpected diagnostic platform or Python version")
 
 def build_candidate(root,dest,report):
     import onnx
@@ -29,7 +30,7 @@ def build_candidate(root,dest,report):
     original,_=verify_sw(root)
     original_digest=sha(original)
     require(not dest.exists(),"Candidate directory already exists")
-    data={"status":"incomplete","scope":"Linux CPU-only experimental graph, no CoreML or production approval","original_graph_sha256":original_digest}
+    data={"status":"incomplete","scope":"CPU-only experimental graph, no CoreML or production approval","platform":sys.platform,"architecture":platform.machine(),"original_graph_sha256":original_digest}
     write(report,data)
     try:
         script=Path(__file__).resolve().parents[1]/"engine/coreml_graph_opt.py"
@@ -49,7 +50,7 @@ def build_candidate(root,dest,report):
             data["method"]="ort_basic_cpu_serialization"
             write(report,data)
             require(ort.__version__=="1.32.0","Pinned ONNX Runtime required")
-            p=Profile("linux-basic",4)
+            p=Profile("diagnostic-basic",min(4,__import__("os").cpu_count() or 1))
             options=configure(ort,p)
             options.optimized_model_filepath=str(dest/"candidate.onnx")
             # External weights keep the protobuf smaller, if the runtime emits them.
@@ -86,7 +87,7 @@ def evaluate(root,fixtures,report,dest=None):
     import numpy as np
     import onnxruntime as ort
     require(ort.__version__=="1.32.0","Pinned ONNX Runtime required")
-    p=Profile("linux-basic",4)
+    p=Profile("diagnostic-basic",min(4,__import__("os").cpu_count() or 1))
     start=time.monotonic()
     if dest is None:
         engine=Engine(root,profile=p)
@@ -116,7 +117,7 @@ def evaluate(root,fixtures,report,dest=None):
     for name,mask in zip(SW_STEMS,masks):
         np.save(out/(name+"-mask.npy"),mask,allow_pickle=False)
         np.save(out/(name+"-waveform.npy"),engine.dsp.reconstruct(spectral,mask),allow_pickle=False)
-    data={"status":"passed","architecture":"x86_64","platform":"linux","threads":p.threads,"reference_parity":metrics,"max_reference_relative_l2":max(errs),"load_seconds":load,"window_seconds":times,"median_seconds":statistics.median(times),"peak_rss_bytes":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024}
+    data={"status":"passed","architecture":platform.machine(),"platform":sys.platform,"threads":p.threads,"reference_parity":metrics,"max_reference_relative_l2":max(errs),"load_seconds":load,"window_seconds":times,"median_seconds":statistics.median(times),"peak_rss_bytes":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=="darwin" else 1024)}
     write(report,data)
     print(json.dumps(data,allow_nan=False),flush=True)
 
@@ -126,6 +127,7 @@ def compare(root,reports):
     after=json.loads((reports/"candidate-cpu.json").read_text())
     review=json.loads((reports/"graph-review.json").read_text())
     require(before["status"]==after["status"]=="passed" and review["status"]=="candidate_created","Incomplete graph evidence")
+    require(before["platform"]==after["platform"]==sys.platform and before["architecture"]==after["architecture"]==platform.machine() and before["threads"]==after["threads"],"Mixed platform or CPU evidence")
     folder=reports.parent/"private-comparison"
     errors={}
     for stem in SW_STEMS:
@@ -136,18 +138,19 @@ def compare(root,reports):
     max_error=max(v for row in errors.values() for v in row.values())
     intact=sha(verify_sw(root)[0])==review["original_graph_sha256"]
     passed=intact and math.isfinite(max_error) and 0<=max_error<=.001
-    data={"status":"passed" if passed else "rejected","method":review["method"],"original_integrity":intact,"original_reference_l2":before["max_reference_relative_l2"],"candidate_reference_l2":after["max_reference_relative_l2"],"direct_relative_l2":errors,"max_direct_relative_l2":max_error,"speedup":before["median_seconds"]/after["median_seconds"],"peak_rss_reduction_percent":100*(1-after["peak_rss_bytes"]/before["peak_rss_bytes"]),"production_backend":"original CPU graph","coreml_verified":False,"physical_m4_verified":False}
+    data={"status":"passed" if passed else "rejected","platform":sys.platform,"architecture":platform.machine(),"method":review["method"],"original_integrity":intact,"original_reference_l2":before["max_reference_relative_l2"],"candidate_reference_l2":after["max_reference_relative_l2"],"direct_relative_l2":errors,"max_direct_relative_l2":max_error,"speedup":before["median_seconds"]/after["median_seconds"],"peak_rss_reduction_percent":100*(1-after["peak_rss_bytes"]/before["peak_rss_bytes"]),"production_backend":"original CPU graph","coreml_verified":False,"physical_m4_verified":False}
     write(reports/"graph-comparison.json",data)
     print(json.dumps(data,allow_nan=False),flush=True)
     require(passed,"Derived graph direct parity or original integrity failed")
 
 if __name__=="__main__":
-    native_linux()
     p=argparse.ArgumentParser()
+    p.add_argument("--native-mac",action="store_true")
     p.add_argument("mode",choices=("build","original","candidate","compare"))
     p.add_argument("root",type=Path);p.add_argument("fixtures",type=Path)
     p.add_argument("reports",type=Path);p.add_argument("candidate",type=Path)
     a=p.parse_args()
+    check_host(a.native_mac)
     if a.mode=="build":build_candidate(a.root,a.candidate,a.reports/"graph-review.json")
     elif a.mode=="original":evaluate(a.root,a.fixtures,a.reports/"original-cpu.json")
     elif a.mode=="candidate":evaluate(a.root,a.fixtures,a.reports/"candidate-cpu.json",a.candidate)
