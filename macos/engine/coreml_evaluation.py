@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import platform
+import re
 import resource
 import statistics
 import subprocess
@@ -32,7 +33,7 @@ class Stages:
         now=time.monotonic()
         if self.previous is not None:self.completed.append({"stage":self.previous,"seconds":now-self.entered})
         self.previous=name;self.entered=now
-        data={"stage":name,"entered_after_seconds":now-self.start,"completed":self.completed}
+        data={"stage":name,"entered_after_seconds":now-self.start,"completed":self.completed,"peak_rss_bytes_at_checkpoint":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
         tmp=self.path.with_suffix(".part")
         tmp.write_text(json.dumps(data));tmp.replace(self.path)
         print("STAGE",name,flush=True)
@@ -72,7 +73,7 @@ def small_graph(trace_dir,p,stages):
             "model_format":p.model_format,"initialization_seconds":load,"first_inference_seconds":elapsed,
             "relative_l2":error,"execution":evidence,"scope":"Synthetic MatMul/Relu only"}
 
-def child(root,fixtures,report,name,trace_dir,small=False):
+def child(root,fixtures,report,name,trace_dir,small=False,candidate=None,cache=None,parity_only=False):
     stages=Stages(trace_dir/"stages.json")
     stages.mark("runtime_import")
     import numpy as np
@@ -81,13 +82,16 @@ def child(root,fixtures,report,name,trace_dir,small=False):
     from runtime_profile import profile
     require(platform.machine()=="arm64" and sys.version_info[:2]==(3,11),"Native ARM64 Python 3.11 required")
     require(ort.__version__=="1.32.0","Pinned ONNX runtime required")
-    p=replace(profile(name),trace_prefix=str(trace_dir/"ort-trace"))
+    p=replace(profile(name),trace_prefix=str(trace_dir/"ort-trace"),cache_dir=str(cache.resolve()) if cache is not None else None)
     if small:
         result=small_graph(trace_dir,p,stages)
     else:
         stages.mark("model_checksum_verification")
         start=time.monotonic()
-        graph,spec=verify_sw(root)
+        if candidate is None:graph,spec=verify_sw(root)
+        else:
+            from coreml_graph_opt import verified_candidate
+            graph,spec=verified_candidate(root,candidate)
         verification=time.monotonic()-start
         # Separate the verified model hash scan from ORT session initialization.
         # ORT initialization includes graph partitioning, conversion, compilation and load.
@@ -98,11 +102,13 @@ def child(root,fixtures,report,name,trace_dir,small=False):
         load=time.monotonic()-start
         active=engine.session.get_providers()
         metrics=parity(engine,fixtures,stage=stages.mark)
+        partial={"parity":metrics,"max_reference_relative_l2":max(max(v.values()) for v in metrics["stems"].values()),"session_initialization_seconds":load,"first_inference_seconds":metrics["inference_seconds"]}
+        (trace_dir/"parity.json").write_text(json.dumps(partial))
         stages.mark("warm_input_preparation")
         s=engine.dsp.s
         audio=np.fromfile(fixtures/"input.f32",dtype="<f4").reshape(2,s.samples)
         windows=[]
-        for i in range(2):
+        for i in range(0 if parity_only else 2):
             stages.mark("warm_window_"+str(i+1))
             start=time.monotonic()
             outputs=list(engine.waveforms(audio))
@@ -115,7 +121,7 @@ def child(root,fixtures,report,name,trace_dir,small=False):
         result={"profile":name,"model_format":p.model_format if p.provider!="CPUExecutionProvider" else None,
                 "threads":p.threads,"available_providers":ort.get_available_providers(),"active_providers":active,
                 "requested_provider":p.provider,"verification_seconds":verification,"session_initialization_seconds":load,
-                "first_inference_seconds":metrics["inference_seconds"],"profiled_window_seconds":windows,"median_seconds":statistics.median(windows),
+                "first_inference_seconds":metrics["inference_seconds"],"profiled_window_seconds":windows,"median_seconds":statistics.median(windows) if windows else None,
                 "peak_rss_bytes":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                 "parity":metrics,"max_reference_relative_l2":max(max(v.values()) for v in metrics["stems"].values()),"execution":evidence}
     stages.mark("complete")
@@ -132,6 +138,17 @@ def compare(baseline,candidate,metal):
            "metal_device_visible":metal.get("device_count",0)>0}
     return dict(candidate,speedup=speed,gates=gates,status="candidate_for_physical_device_validation" if all(gates.values()) else "rejected")
 
+def log_evidence(path):
+    result={"partition_reports":[],"zero_dimension_warnings":0}
+    if not path.is_file():return result
+    pattern=re.compile(r"number of partitions supported by CoreML: (\d+) number of nodes in the graph: (\d+) number of nodes supported by CoreML: (\d+)")
+    with path.open(errors="replace") as f:
+        for line in f:
+            m=pattern.search(line)
+            if m:result["partition_reports"].append({"partitions":int(m[1]),"graph_nodes":int(m[2]),"supported_nodes":int(m[3])})
+            if "CoreML does not support shapes with dimension values of 0" in line:result["zero_dimension_warnings"]+=1
+    return result
+
 def failure_details(trace_dir,reason,**extra):
     stage=trace_dir/"stages.json"
     data=json.loads(stage.read_text()) if stage.is_file() else {"stage":"before_first_checkpoint","completed":[]}
@@ -141,28 +158,33 @@ def failure_details(trace_dir,reason,**extra):
         with log.open("rb") as f:
             f.seek(max(0,log.stat().st_size-2500))
             tail=f.read().decode("utf-8",errors="replace")
-    return {"status":"rejected","reason":reason,"last_stage":data["stage"],"stage_timings":data,"diagnostic_tail":tail,**extra}
+    partial=trace_dir/"parity.json"
+    return {"status":"rejected","reason":reason,"last_stage":data["stage"],"stage_timings":data,"diagnostic_tail":tail,"graph_diagnostics":log_evidence(log),"first_reference_parity":json.loads(partial.read_text()) if partial.is_file() else None,**extra}
 
-def launch(root,fixtures,name,timeout,folder,small=False):
-    trace_dir=folder/(name+("-small" if small else ""));trace_dir.mkdir()
+def launch(root,fixtures,name,timeout,folder,small=False,candidate=None,cache=None,parity_only=False,label=None):
+    trace_dir=folder/(label or name+("-small" if small else ""));trace_dir.mkdir()
     report=trace_dir/"result.json"
     command=[sys.executable,"-E","-s","-u",str(Path(__file__).resolve()),str(root.resolve()),str(fixtures.resolve()),str(report),
              "--child",name,"--trace-dir",str(trace_dir)]+(["--small"] if small else [])
+    if candidate is not None:command+=["--candidate",str(candidate.resolve())]
+    if cache is not None:command+=["--cache",str(cache.resolve())]
+    if parity_only:command+=["--parity-only"]
     with (trace_dir/"worker.log").open("w") as log:
         try:r=subprocess.run(command,stdout=log,stderr=log,timeout=timeout)
         except subprocess.TimeoutExpired:return failure_details(trace_dir,"child timeout",timeout_seconds=timeout)
     if r.returncode!=0 or not report.is_file():
         return failure_details(trace_dir,"child failure",returncode=r.returncode)
-    return json.loads(report.read_text())
+    result=json.loads(report.read_text());result["graph_diagnostics"]=log_evidence(trace_dir/"worker.log");return result
 
 def main():
     a=argparse.ArgumentParser()
     a.add_argument("root",type=Path);a.add_argument("fixtures",type=Path);a.add_argument("report",type=Path)
     a.add_argument("--metal-report",type=Path);a.add_argument("--child",choices=["baseline","coreml-probe","coreml-neuralnetwork"])
     a.add_argument("--trace-dir",type=Path);a.add_argument("--small",action="store_true")
+    a.add_argument("--candidate",type=Path);a.add_argument("--cache",type=Path);a.add_argument("--parity-only",action="store_true")
     args=a.parse_args()
     if args.child:
-        child(args.root,args.fixtures,args.report,args.child,args.trace_dir,args.small);return
+        child(args.root,args.fixtures,args.report,args.child,args.trace_dir,args.small,args.candidate,args.cache,args.parity_only);return
     metal={"device_count":0,"status":"not measured"}
     if args.metal_report and args.metal_report.is_file():metal=json.loads(args.metal_report.read_text())
     with tempfile.TemporaryDirectory(prefix="studio-coreml-") as td:
