@@ -24,6 +24,11 @@ jobs:
       - name: Test native storage, audio conversion and AI bridge
         working-directory: macos
         run: STUDIO_TEST_PYTHON="$(command -v python)" swift test
+      - name: Verify offline wheelhouse integrity policy and package script syntax
+        run: |
+          python macos/scripts/test_offline_runtime.py
+          python -m compileall -q macos/engine macos/scripts
+          bash -n macos/scripts/package-app.sh
       - name: Build and verify ad-hoc signed development DMG
         run: bash macos/scripts/package-app.sh
       - name: Upload development DMG and checksum

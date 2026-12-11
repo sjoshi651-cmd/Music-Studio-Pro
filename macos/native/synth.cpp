@@ -40,6 +40,17 @@ int main(int argc,char** argv){
     // Helper is invoked only through the checked SF2/MIDI wrapper.
     fs::path temp;
     try{
+        if(argc==2 && std::string(argv[1])=="--self-test"){
+            std::unique_ptr<fluid_settings_t,decltype(&delete_fluid_settings)> settings(new_fluid_settings(),delete_fluid_settings);
+            check(bool(settings),"Cannot create settings");
+            fluid_settings_setnum(settings.get(),"synth.sample-rate",44100);
+            std::unique_ptr<fluid_synth_t,decltype(&delete_fluid_synth)> synth(new_fluid_synth(settings.get()),delete_fluid_synth);
+            check(bool(synth),"Cannot create synth");
+            std::array<int16_t,128> pcm{};
+            check(fluid_synth_write_s16(synth.get(),64,pcm.data(),0,2,pcm.data(),1,2)==FLUID_OK,"Synth self-test failed");
+            std::cout<<"{\"status\":\"ok\",\"frames\":64,\"sample_rate\":44100}"<<std::endl;
+            return 0;
+        }
         check(argc==8,"Usage: studio-synth sf2 midi output.wav frames bank program cancel-file");
         fs::path sf=argv[1],midi=argv[2],out=argv[3],flag=argv[7];
         const auto frames=number(argv[4]),bank=number(argv[5]),program=number(argv[6]);

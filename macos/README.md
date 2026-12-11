@@ -40,3 +40,23 @@ Project search, specialist search and clear selection, current project marker, a
 
 ## Phase 6B — error handling and recovery
 Project metadata and the separation result index retain one previous snapshot before atomic publication. When an existing primary fails decoding or validation, the previous snapshot is independently validated against the project identity and referenced files before being restored. The damaged index is saved with a unique suffix for inspection. A missing index is not automatically recreated, and invalid backups are never restored. Opening a project loads each independent derived stage separately, preserving usable audio/stems and showing recovery notices for failed stages. Other damaged derived indexes require manual repair; no automatic reset, silent re-render, or deletion of project audio. Worker start failures, nonzero exits, signals, integrity errors, dependency errors and disk-space errors produce actionable hints. A signal is not proof of out-of-memory. Recovery is designed for the single-app local workflow, not concurrent writers; no mid-window inference resume. Regression tests are added but macOS compilation and runtime verification remain pending.
+
+## Phase 6C — offline setup and asset readiness
+The DMG packages the native Swift application and local Python worker scripts. It does not embed a Python interpreter, Python wheel binaries, private AI weights, SoundFonts, or FluidSynth shared libraries. Obtain these from trusted sources with applicable distribution rights. On a network-connected Apple Silicon Mac with native Python 3.11, prepare a local wheelhouse:
+```sh
+python3.11 scripts/offline_runtime.py prepare /path/to/new/wheelhouse
+```
+Transfer the entire wheelhouse to the offline Mac using trusted storage. Preserve the generated wheelhouse.json inventory; its hashes detect corruption but do not authenticate a substituted inventory. With a separately installed native ARM64 Python 3.11 and an existing destination parent, run:
+```sh
+python3.11 scripts/offline_runtime.py verify /path/to/wheelhouse
+python3.11 scripts/offline_runtime.py install /path/to/wheelhouse /path/to/new/venv
+```
+Installation uses local wheels only, no package index, checks dependencies and verifies the pinned NumPy/ONNX Runtime versions and CPU provider. It will not replace an existing environment. The Python interpreter itself must be installed separately. Restore the exact pinned APK assets using restore_verified_assets.py and install separately obtained specialist pairs using specialist_install.py. Build studio-synth on Apple Silicon with the required FluidSynth installation using native/build-synth.sh. The helper remains dependent on its native shared libraries; it is not a self-contained binary.
+Use the bundled Engine/offline_readiness.py with the configured venv:
+```sh
+/path/to/venv/bin/python offline_readiness.py --apk /path/to/pinned.apk --assets /path/to/VerifiedAssets --helper /path/to/studio-synth --all-specialists
+```
+The report checks runtime versions, pinned asset hashes, specialist manifests and model files, and native helper initialization. Optional checks not requested are explicitly reported as such. The helper self-test renders 64 silent samples without a SoundFont and does not establish real synthesis parity. Readiness does not certify inference accuracy or performance.
+
+## Phase 6D — disk image packaging
+The packager builds an ARM64 release executable with clean temporary staging, bundles offline setup scripts and a README, creates an Applications shortcut and a compressed read-only DMG, verifies the image, mounts it read-only, checks the mounted signature and required files, then publishes the DMG and SHA256.txt. The default is a development ad-hoc signature. An optional local Apple Developer ID Application identity and existing notarytool Keychain profile can be supplied with MSP_SIGN_IDENTITY and MSP_NOTARY_PROFILE. The release path uses hardened runtime, timestamped signatures, Apple notarization, stapling and Gatekeeper assessment; it must succeed before publishing a notarized-labeled image. No Apple credentials are embedded or assumed available. Do not ship a development image as a fully signed/notarized release. The final Mac build, actual offline installation, all model binaries, runtime/FluidSynth availability, notarization and physical M4 regression remain to be verified.
