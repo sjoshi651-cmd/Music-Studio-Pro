@@ -43,6 +43,8 @@ import StudioCore
     @State private var choosingReplacement=false
     @State private var presetSearch=""
     @State private var bestHistories:[String:BestTrackHistory]=[:]
+    @State private var mixExcluded:Set<String>=[]
+    @State private var finalMix:FinalMixRecord?
     @State private var bestStem:String?
     @State private var bestMode=false
     @State private var bestExhausted=false
@@ -70,8 +72,8 @@ import StudioCore
             let a = try AudioInfo(url: url)
             player?.stop(); player = try AVAudioPlayer(contentsOf: url)
             current = p
-            stems=nil;analyses=[:];replacements=[:];bestHistories=[:];pendingPreview=nil;replacementSource=nil;bestStem=nil;bestMode=false;bestExhausted=false;chosenTargets=[];drumsep=false
-            do {stems=try AIJob.load(project:url.deletingLastPathComponent());analyses=try AnalysisStore.load(project:url.deletingLastPathComponent(),stems:stems);replacements=try ReplacementStore.load(project:url.deletingLastPathComponent(),stems:stems,analyses:analyses);bestHistories=try BestInstrumentStore.load(project:url.deletingLastPathComponent(),stems:stems,analyses:analyses)}
+            stems=nil;analyses=[:];replacements=[:];bestHistories=[:];mixExcluded=[];finalMix=nil;pendingPreview=nil;replacementSource=nil;bestStem=nil;bestMode=false;bestExhausted=false;chosenTargets=[];drumsep=false
+            do {stems=try AIJob.load(project:url.deletingLastPathComponent());analyses=try AnalysisStore.load(project:url.deletingLastPathComponent(),stems:stems);replacements=try ReplacementStore.load(project:url.deletingLastPathComponent(),stems:stems,analyses:analyses);bestHistories=try BestInstrumentStore.load(project:url.deletingLastPathComponent(),stems:stems,analyses:analyses);mixExcluded=try FinalMixStore.excluded(project:url.deletingLastPathComponent(),stems:stems);finalMix=try FinalMixStore.load(project:url.deletingLastPathComponent())}
             catch {status="Saved AI stems unavailable: "+error.localizedDescription;return}
             info = String(format: "%.1f s · %.0f Hz · %d channels", a.seconds,a.sampleRate,a.channels)
             status = "Project opened: " + p.name
@@ -158,7 +160,7 @@ import StudioCore
                     let result=try await Task.detached(priority:.userInitiated) {
                         try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token)
                     }.value
-                    stems=result;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};bestHistories=bestHistories.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
+                    stems=result;mixExcluded.formIntersection(Set(result.active.values));finalMix=nil;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};bestHistories=bestHistories.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
                 } catch is CancellationError {status="Cancelled. Previous project stems preserved."}
                 catch {status=error.localizedDescription}
             }
@@ -189,6 +191,7 @@ import StudioCore
                     analyses=try await Task.detached(priority:.userInitiated) {
                         try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:tempo,key:key,token:token)
                     }.value
+                    if mode == .midi {finalMix=nil}
                     replacements=replacements.filter{analyses[$0.key]?.midiPath==$0.value.midi};bestHistories=bestHistories.filter{analyses[$0.key]?.midiPath==$0.value.midi};pendingPreview=nil
                     status="Analysis complete. Result saved to project."
                 } catch is CancellationError {status="Cancelled. Previous results preserved."}
@@ -326,7 +329,7 @@ import StudioCore
         do {
             guard !busy,var p=current,let record=pendingPreview else{return}
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
-            replacements=try ReplacementStore.confirm(record,project:root)
+            replacements=try ReplacementStore.confirm(record,project:root);finalMix=nil
             pendingPreview=nil;choosingReplacement=false;status="Replacement confirmed."
             p.lastPreset=PresetSelection(soundFont:record.font,bank:record.preset.bank,program:record.preset.program);p.modified=Date()
             current=p;try projectStore().save(p);refresh()
@@ -336,7 +339,7 @@ import StudioCore
         do {
             guard !busy,let p=current else{return}
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
-            replacements=try ReplacementStore.keepOriginal(source,project:root)
+            replacements=try ReplacementStore.keepOriginal(source,project:root);finalMix=nil
             player?.stop();pendingPreview=nil;choosingReplacement=false;status="Original stem retained."
         } catch {status=error.localizedDescription}
     }
@@ -392,10 +395,107 @@ import StudioCore
             Button("Cancel",role:.cancel){}
         } message:{Text("This resets the ranked preset history for this MIDI track only. Confirmed audio is unchanged.")}
     }
+    private func setMixExcluded(_ value:Set<String>) {
+        guard !busy,let p=current else{return}
+        do {
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            try FinalMixStore.saveExcluded(value,project:root)
+            mixExcluded=value;finalMix=nil
+            player?.stop();status="Mix selection saved. Render final mix again."
+        } catch {status=error.localizedDescription}
+    }
+    private func renderFinalMix() {
+        guard !busy,let p=current else{return}
+        do {
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let job=try FinalMixStore.makeDirectory(project:root)
+            let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
+            busy=true;jobToken=token;jobProgress=nil;cancelling=false;player?.stop()
+            status="Rendering final audio mix…"
+            Task {
+                let poll=Task { @MainActor in
+                    while !Task.isCancelled {
+                        if let data=try? Data(contentsOf:job.appendingPathComponent("progress.json")),
+                           let update=try? JSONDecoder().decode(AIProgress.self,from:data){jobProgress=update}
+                        try? await Task.sleep(nanoseconds:250_000_000)
+                    }
+                }
+                defer{poll.cancel();busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                do {
+                    let result=try await Task.detached(priority:.userInitiated) {
+                        let start=Date()
+                        var last=Date.distantPast
+                        return try FinalMixStore.render(project:root,job:job,token:token){done,total in
+                            let now=Date()
+                            if now.timeIntervalSince(last)<0.25 && done<total{return}
+                            last=now
+                            let eta=now.timeIntervalSince(start)*Double(max(0,total-done))/Double(max(1,done))
+                            let json:[String:Any]=["stage":"Mixing selected tracks","done":done,"total":total,"eta_seconds":eta]
+                            if let data=try? JSONSerialization.data(withJSONObject:json){try? data.write(to:job.appendingPathComponent("progress.json"),options:.atomic)}
+                        }
+                    }.value
+                    finalMix=result
+                    status="Final WAV ready: "+String(result.tracks.count)+" tracks."
+                } catch is CancellationError {status="Mix cancelled. Previous valid mix preserved."}
+                catch {status=error.localizedDescription}
+            }
+        } catch {status=error.localizedDescription}
+    }
+    private func playFinalMix() {
+        do {
+            guard let p=current else{return}
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            guard let record=try FinalMixStore.load(project:root) else{throw StudioError.invalid("Render the current mix first")}
+            let next=try AVAudioPlayer(contentsOf:FinalMixStore.audioURL(record,project:root))
+            player?.stop();player=next;next.play()
+        } catch {status=error.localizedDescription}
+    }
+    private func exportFinalMix() {
+        guard !busy,let p=current else{return}
+        do {
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let panel=NSSavePanel();panel.nameFieldStringValue="Final Mix.wav"
+            guard panel.runModal() == .OK,let destination=panel.url else{return}
+            busy=true;status="Exporting WAV…"
+            Task {
+                defer{busy=false}
+                do {
+                    try await Task.detached(priority:.userInitiated) {try FinalMixStore.export(project:root,destination:destination)}.value
+                    status="Final WAV exported."
+                } catch {status=error.localizedDescription}
+            }
+        } catch {status=error.localizedDescription}
+    }
+    @ViewBuilder private var finalMixControls:some View {
+        if let result=stems {
+            Divider()
+            Text("Final Audio Mix").font(.title2.bold())
+            Text("Include only selected active stems. Confirmed replacements take precedence over original audio.").font(.caption)
+            HStack {
+                Button("Include All"){setMixExcluded([])}
+                Button("Exclude All"){setMixExcluded(Set(result.active.values))}
+                Spacer()
+                Text(String(result.active.values.filter{!mixExcluded.contains($0)}.count)+" tracks included").font(.caption)
+            }
+            Button("Render Final Mix"){renderFinalMix()}.disabled(result.active.values.allSatisfy{mixExcluded.contains($0)})
+            if let mix=finalMix {
+                Text(String(format:"%.1f seconds · stereo PCM16 · 44.1 kHz · peak scale %.3f",Double(mix.frames)/44100,mix.scale)).font(.caption)
+                HStack {
+                    Button("Play Final Mix"){playFinalMix()}
+                    Button("Pause"){player?.pause()}
+                    Button("Export Final WAV…"){exportFinalMix()}
+                }
+            } else {Text("Render after changing tracks or confirmed replacements.").font(.caption).foregroundStyle(.secondary)}
+        }
+    }
     @ViewBuilder private func analysisRow(name:String,path:String)->some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
-                Text(name).font(.headline)
+                Toggle(isOn:Binding(get:{!mixExcluded.contains(path)},set:{included in
+                    var next=mixExcluded
+                    if included{next.remove(path)}else{next.insert(path)}
+                    setMixExcluded(next)
+                })){Text(name).font(.headline)}
                 Spacer()
                 Button("Play"){playStem(path)}
                 Button("Convert to MIDI"){analyze(path,mode:.midi)}.disabled(!analysisConfigured)
@@ -463,7 +563,7 @@ import StudioCore
                 .disabled(!engineConfigured || (chosenTargets.isEmpty && !drumsep))
             Text("Refinement replaces the active list only on success; original stems remain. Wind is parity-tested; other specialist models still need runtime testing.").font(.caption).foregroundStyle(.secondary)
         }
-        Text("Final audio mixing remains under development.").foregroundStyle(.secondary)
+        finalMixControls
     }
     @ViewBuilder private var engineSetup:some View {
         Text("Offline development runtime").font(.title2)
