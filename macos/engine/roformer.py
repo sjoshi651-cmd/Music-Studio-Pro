@@ -123,6 +123,15 @@ class Engine:
         require(len(ins)==1 and ins[0].name=="spectral" and tuple(ins[0].shape)==spec.shape and ins[0].type=="tensor(float)","Invalid graph input")
         require({x.name for x in outs}==set(self.names) and all(tuple(x.shape)==spec.shape and x.type=="tensor(float)" for x in outs),"Invalid graph outputs")
 
+    @property
+    def samples(self):
+        return self.dsp.s.samples
+
+    def waveforms(self,audio):
+        spectral=self.dsp.encode(audio)
+        for mask in self.masks(spectral):
+            yield self.dsp.reconstruct(spectral,mask)
+
     def masks(self, spectral):
         # Session is reused across every window of a job.
         out=self.session.run(self.names,{"spectral":spectral})
@@ -157,11 +166,11 @@ def parity(engine, fixtures):
 
 def separate(engine, source, output, cancelled=lambda:False, progress=lambda done,total,eta:None):
     # Input is canonical PCM16 stereo 44.1kHz; native audio conversion is a later UI step.
-    s=engine.dsp.s
-    stems=getattr(engine,"stems",SW_STEMS)
+    samples=engine.samples
+    stems=engine.stems
     require(bool(stems) and len(set(stems))==len(stems) and all(re.fullmatch(r"[a-z0-9_-]+",x) for x in stems),"Invalid stem names")
-    overlap=s.samples//4
-    stride=s.samples-overlap
+    overlap=samples//4
+    stride=samples-overlap
     with wave.open(str(source),"rb") as src:
         require((src.getnchannels(),src.getsampwidth(),src.getframerate(),src.getcomptype())==(2,2,44100,"NONE"),"Input must be 44.1kHz stereo PCM16 WAV")
         total=src.getnframes()
@@ -181,26 +190,26 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
             before=time.monotonic()
             while start<total:
                 if cancelled(): raise InterruptedError("Cancelled")
-                valid=min(s.samples,total-start)
+                valid=min(samples,total-start)
                 last=start+valid==total
                 emit=valid if last else stride
                 src.setpos(start)
                 raw=src.readframes(valid)
                 require(len(raw)==valid*4,"Truncated input")
-                audio=np.zeros((2,s.samples),dtype=np.float32)
+                audio=np.zeros((2,samples),dtype=np.float32)
                 audio[:,:valid]=np.frombuffer(raw,dtype="<i2").reshape(valid,2).T/32768.0
-                spectral=engine.dsp.encode(audio)
-                masks=engine.masks(spectral)
-                require(len(masks)==len(stems),"Invalid stem count")
-                for k,mask in enumerate(masks):
+                count=0
+                for k,wav in enumerate(engine.waveforms(audio)):
                     if cancelled(): raise InterruptedError("Cancelled")
-                    wav=engine.dsp.reconstruct(spectral,mask)
+                    require(k<len(stems) and wav.shape==(2,samples) and np.isfinite(wav).all(),"Invalid stem waveform")
+                    count+=1
                     if start:
                         n=min(overlap,emit)
                         wav[:,:n]=tail[k,:,:n]*(1-ramp[:n])+wav[:,:n]*ramp[:n]
                     pcm=np.floor(np.clip(wav[:,:emit],-1,1)*32767+.5).T.astype("<i2")
                     streams[k].writeframesraw(pcm.tobytes())
                     if not last: tail[k]=wav[:,stride:]
+                require(count==len(stems),"Invalid stem count")
                 done=start+emit
                 progress(done,total,(time.monotonic()-before)*(total-done)/done)
                 if last: break

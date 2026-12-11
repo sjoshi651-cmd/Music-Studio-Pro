@@ -51,6 +51,11 @@ def main(root):
         from specialist import read_catalog_from_verified_zip
         catalog=read_catalog_from_verified_zip(z)
         (root/"catalog.json").write_text(json.dumps(catalog))
+        extract(z,"assets/models/",["drumsep_v2.onnx"],root/"drumsep")
+        from drumsep import SHA,BYTES
+        drum=root/"drumsep/drumsep_v2.onnx"
+        from roformer import sha
+        if drum.stat().st_size!=BYTES or sha(drum)!=SHA:raise ValueError("DrumSep checksum mismatch")
     apk.unlink()
     verify_sw(root/"sw")
     archive=root/"reference.zip"

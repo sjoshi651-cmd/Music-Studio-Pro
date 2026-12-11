@@ -43,3 +43,14 @@ in inference. The Python bridge is not bundled in the desktop DMG. Specialist
 bulk installation, residual/active-track transaction handling, DrumSep, GUI and
 native conversion, physical M4 benchmarks, Core ML, and production runtime/DMG
 packaging remain pending. Android branch unchanged.
+
+## Phase 2C: DrumSep and transactional refinement
+The hybrid spectral worker ports the original 4096-point normalized FFT, reflection,
+Nyquist omission, inverse overlap normalization, four outputs and time/frequency
+sum. The exact original model is restored with its pinned digest and byte count.
+The two-window native smoke test checks shape, nonzero output and alignment, not
+independent model parity. Refinement preserves original six stems and replaces
+selected parents with children plus exact PCM16 residuals; overflow, invalid
+input or cancellation aborts the entire new directory. Unit tests cover these
+paths. Desktop GUI, bulk specialist asset installation and production packaging
+are not yet implemented.\n

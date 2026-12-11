@@ -6,6 +6,11 @@ import numpy as np
 from roformer import Spec,Spectral,SW_STEMS,relative,separate,verify_sw
 
 class FixtureEngine:
+    stems=SW_STEMS
+    samples=4096
+    def waveforms(self,audio):
+        z=self.dsp.encode(audio)
+        for m in self.masks(z):yield self.dsp.reconstruct(z,m)
     def __init__(self):
         self.dsp=Spectral(Spec(4096,512,2048,False,False))
         self.calls=0

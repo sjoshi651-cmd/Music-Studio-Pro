@@ -48,9 +48,11 @@ jobs:
         run: |
           python macos/engine/specialist.py "$RUNNER_TEMP/mac-sw/catalog.json" "$RUNNER_TEMP/mac-sw/wind" macos/engine/reports/wind-parity.json
           cat macos/engine/reports/wind-parity.json
+      - name: Run native DrumSep multiwindow smoke test
+        run: python macos/engine/drumsep.py "$RUNNER_TEMP/mac-sw/drumsep/drumsep_v2.onnx" macos/engine/reports/drumsep-smoke.json
       - name: Upload parity metrics only
         uses: actions/upload-artifact@v4
         with:
           name: macos-arm64-sw-parity
-          path: macos/engine/reports/*-parity.json
+          path: macos/engine/reports/*.json
           if-no-files-found: error
