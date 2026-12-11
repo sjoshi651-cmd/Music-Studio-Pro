@@ -1,3 +1,4 @@
+# Standalone serial Phase 5D validation; no other Mac workflows triggered.
 name: Music Studio Pro macOS all 53 specialist verification
 on:
   push:
