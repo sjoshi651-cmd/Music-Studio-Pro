@@ -1,0 +1,44 @@
+name: Music Studio Pro macOS native BS-RoFormer parity
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['macos/engine/**', '.github/workflows/macos-roformer-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sw-parity:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Verify native ARM64 and install CPU runtime
+        run: |
+          test "$(uname -m)" = arm64
+          python -c 'import platform; assert platform.machine()=="arm64"'
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -c 'import onnxruntime as o; print(o.__version__,o.get_available_providers()); assert o.__version__=="1.32.0" and "CPUExecutionProvider" in o.get_available_providers()'
+      - name: STFT and streaming regression
+        working-directory: macos/engine
+        run: python -m unittest -v
+      - name: Restore exact private graph and independent references
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/mac-sw"
+      - name: Run six-stem native CPU numerical parity
+        run: |
+          mkdir -p macos/engine/reports
+          python macos/engine/roformer.py --model-dir "$RUNNER_TEMP/mac-sw/sw" parity "$RUNNER_TEMP/mac-sw/fixtures" macos/engine/reports/sw-parity.json
+          cat macos/engine/reports/sw-parity.json
+      - name: Upload parity metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-sw-parity
+          path: macos/engine/reports/sw-parity.json
+          if-no-files-found: error

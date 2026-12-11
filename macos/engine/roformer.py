@@ -1,0 +1,229 @@
+"""Offline native ARM64 ONNX CPU worker, development-only until parity passes."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import time
+import wave
+from dataclasses import dataclass
+import numpy as np
+
+SW_STEMS = ("bass", "drums", "other", "vocals", "guitar", "piano")
+SW_MANIFEST_SHA = "6b3c86d38ea02d571b5ee60f5d28d2cb026858b4242e70be200dc70bb01b2561"
+CHECKPOINT_SHA = "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+def sha(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+@dataclass(frozen=True)
+class Spec:
+    samples: int
+    hop: int = 512
+    n: int = 2048
+    normalized: bool = False
+    zero_dc: bool = True
+
+    def __post_init__(self):
+        require(self.n == 2048 and 0 < self.hop <= self.n and self.samples > self.n//2, "Invalid STFT")
+
+    @property
+    def frames(self):
+        return 1 + self.samples//self.hop
+
+    @property
+    def shape(self):
+        return (1, self.frames, (self.n//2+1)*4)
+
+class Spectral:
+    def __init__(self, spec):
+        self.s = spec
+        self.window = 0.5 - 0.5*np.cos(2*np.pi*np.arange(spec.n)/spec.n)
+        self.norm = np.zeros(spec.samples+spec.n, dtype=np.float64)
+        for t in range(spec.frames):
+            self.norm[t*spec.hop:t*spec.hop+spec.n] += self.window**2
+        self.norm = self.norm[spec.n//2:spec.n//2+spec.samples]
+        require(np.all(self.norm > 1e-11), "Invalid overlap normalization")
+
+    def encode(self, audio):
+        s = self.s
+        require(audio.shape == (2,s.samples) and np.isfinite(audio).all(), "Bad PCM window")
+        padded = np.pad(audio, ((0,0),(s.n//2,s.n//2)), mode="reflect")
+        frames = np.lib.stride_tricks.sliding_window_view(padded,s.n,axis=1)[:,::s.hop,:]
+        fft = np.fft.rfft(frames*self.window, axis=-1, norm="ortho" if s.normalized else "backward")
+        # frame, frequency, channel, real/imag: same as Android and PyTorch export.
+        z = fft.transpose(1,2,0)
+        out = np.stack((z.real,z.imag),axis=-1).reshape(s.shape)
+        return np.ascontiguousarray(out,dtype=np.float32)
+
+    def reconstruct(self, spectral, mask):
+        s = self.s
+        require(spectral.shape == mask.shape == s.shape and np.isfinite(mask).all(), "Invalid mask")
+        a = spectral.reshape(s.frames,s.n//2+1,2,2).astype(np.float64)
+        b = mask.reshape(a.shape).astype(np.float64)
+        z = (a[...,0]+1j*a[...,1])*(b[...,0]+1j*b[...,1])
+        if s.zero_dc:
+            z[:,0,:] = 0
+        frames = np.fft.irfft(z.transpose(2,0,1),n=s.n,axis=-1,norm="ortho" if s.normalized else "backward")
+        result = np.zeros((2,s.samples+s.n),dtype=np.float64)
+        for t in range(s.frames):
+            result[:,t*s.hop:t*s.hop+s.n] += frames[:,t,:]*self.window
+        result = (result[:,s.n//2:s.n//2+s.samples]/self.norm).astype(np.float32)
+        require(np.isfinite(result).all(),"Nonfinite waveform")
+        return result
+
+def verify_sw(root):
+    root = root.resolve()
+    manifest = root/"manifest.json"
+    require(sha(manifest)==SW_MANIFEST_SHA,"Unapproved SW manifest")
+    m = json.loads(manifest.read_text())
+    require(m["kind"]=="sw" and m["checkpoint_sha256"]==CHECKPOINT_SHA and m["android_verified"] is True,"Wrong SW model")
+    require(m["sample_rate"]==44100 and m["channels"]==2 and m["audio_samples"]==176400,"Wrong audio spec")
+    require(tuple(m["stems"])==SW_STEMS and m["outputs"]==[f"mask_{i}" for i in range(6)],"Wrong output mapping")
+    st = m["stft"]
+    require(st["n_fft"]==st["win_length"]==2048,"Wrong STFT window")
+    spec = Spec(m["audio_samples"],st["hop_length"],st["n_fft"],st["normalized"],m["zero_dc"])
+    require(tuple(m["input_shape"])==spec.shape,"Wrong input shape")
+    require("sw-production.onnx" in m["files"],"Missing graph")
+    for name, record in m["files"].items():
+        require(re.fullmatch(r"[A-Za-z0-9_.-]+",name) and name not in (".",".."),"Unsafe graph member")
+        path = (root/name).resolve()
+        require(path.parent==root and path.is_file() and path.stat().st_size==record["bytes"] and sha(path)==record["sha256"],"Graph checksum mismatch: "+name)
+    require(set(m["metrics"])==set(SW_STEMS) and all(0<=x[k]<=.001 for x in m["metrics"].values() for k in ("mask_relative_l2","waveform_relative_l2")),"Invalid original parity evidence")
+    return root/"sw-production.onnx",spec
+
+class Engine:
+    def __init__(self, root, threads=4):
+        import onnxruntime as ort
+        graph,spec = verify_sw(root)
+        self.dsp = Spectral(spec)
+        self.names = [f"mask_{i}" for i in range(6)]
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = max(1,min(threads,os.cpu_count() or 1))
+        options.inter_op_num_threads = 1
+        options.enable_mem_pattern = False
+        options.enable_cpu_mem_arena = False
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        options.add_session_config_entry("session.disable_prepacking","1")
+        options.add_session_config_entry("session.intra_op.allow_spinning","0")
+        self.session = ort.InferenceSession(str(graph),sess_options=options,providers=["CPUExecutionProvider"])
+        require(self.session.get_providers()==["CPUExecutionProvider"],"Unexpected provider")
+        ins,outs = self.session.get_inputs(),self.session.get_outputs()
+        require(len(ins)==1 and ins[0].name=="spectral" and tuple(ins[0].shape)==spec.shape and ins[0].type=="tensor(float)","Invalid graph input")
+        require({x.name for x in outs}==set(self.names) and all(tuple(x.shape)==spec.shape and x.type=="tensor(float)" for x in outs),"Invalid graph outputs")
+
+    def masks(self, spectral):
+        # Session is reused across every window of a job.
+        out=self.session.run(self.names,{"spectral":spectral})
+        require(all(x.shape==self.dsp.s.shape and np.isfinite(x).all() for x in out),"Invalid inference output")
+        return out
+
+def relative(actual,expected):
+    require(actual.shape==expected.shape and np.isfinite(actual).all() and np.isfinite(expected).all(),"Invalid reference")
+    a=actual.astype(np.float64)
+    b=expected.astype(np.float64)
+    return float(np.linalg.norm(a-b)/max(np.linalg.norm(b),1e-12))
+
+def parity(engine, fixtures):
+    def read(name,shape):
+        return np.fromfile(fixtures/(name+".f32"),dtype="<f4").reshape(shape)
+    s=engine.dsp.s
+    audio=read("input",(2,s.samples))
+    spectral=engine.dsp.encode(audio)
+    report={"spectral":relative(spectral,read("spectral",s.shape)),"stems":{}}
+    require(report["spectral"]<=.001,"STFT parity failed")
+    before=time.monotonic()
+    masks=engine.masks(spectral)
+    report["inference_seconds"]=time.monotonic()-before
+    for name,mask in zip(SW_STEMS,masks):
+        wave_out=engine.dsp.reconstruct(spectral,mask)
+        metrics={"mask_relative_l2":relative(mask,read(name+"-mask",s.shape)),
+                 "waveform_relative_l2":relative(wave_out,read(name+"-waveform",(2,s.samples)))}
+        report["stems"][name]=metrics
+        print(name,json.dumps(metrics),flush=True)
+        require(max(metrics.values())<=.001,name+" parity failed")
+    return report
+
+def separate(engine, source, output, cancelled=lambda:False, progress=lambda done,total,eta:None):
+    # Input is canonical PCM16 stereo 44.1kHz; native audio conversion is a later UI step.
+    s=engine.dsp.s
+    overlap=s.samples//4
+    stride=s.samples-overlap
+    with wave.open(str(source),"rb") as src:
+        require((src.getnchannels(),src.getsampwidth(),src.getframerate(),src.getcomptype())==(2,2,44100,"NONE"),"Input must be 44.1kHz stereo PCM16 WAV")
+        total=src.getnframes()
+        require(0<total<=(2**32-44)//4,"Invalid WAV frame count")
+        require(not output.exists() and output.parent.is_dir(),"Choose a new output directory")
+        require(shutil.disk_usage(output.parent).free>=6*(44+4*total)+16*1024*1024,"Insufficient disk space")
+        output.mkdir()
+        streams=[]
+        try:
+            for name in SW_STEMS:
+                dst=wave.open(str(output/(name+".wav")),"wb")
+                streams.append(dst)
+                dst.setparams((2,2,44100,total,"NONE","not compressed"))
+            tail=np.zeros((6,2,overlap),dtype=np.float32)
+            ramp=(np.arange(overlap,dtype=np.float32)+1)/(overlap+1)
+            start=0
+            before=time.monotonic()
+            while start<total:
+                if cancelled(): raise InterruptedError("Cancelled")
+                valid=min(s.samples,total-start)
+                last=start+valid==total
+                emit=valid if last else stride
+                src.setpos(start)
+                raw=src.readframes(valid)
+                require(len(raw)==valid*4,"Truncated input")
+                audio=np.zeros((2,s.samples),dtype=np.float32)
+                audio[:,:valid]=np.frombuffer(raw,dtype="<i2").reshape(valid,2).T/32768.0
+                spectral=engine.dsp.encode(audio)
+                masks=engine.masks(spectral)
+                for k,mask in enumerate(masks):
+                    if cancelled(): raise InterruptedError("Cancelled")
+                    wav=engine.dsp.reconstruct(spectral,mask)
+                    if start:
+                        n=min(overlap,emit)
+                        wav[:,:n]=tail[k,:,:n]*(1-ramp[:n])+wav[:,:n]*ramp[:n]
+                    pcm=np.floor(np.clip(wav[:,:emit],-1,1)*32767+.5).T.astype("<i2")
+                    streams[k].writeframesraw(pcm.tobytes())
+                    if not last: tail[k]=wav[:,stride:]
+                done=start+emit
+                progress(done,total,(time.monotonic()-before)*(total-done)/done)
+                if last: break
+                start+=stride
+            for dst in streams: dst.close()
+            for name in SW_STEMS:
+                with wave.open(str(output/(name+".wav")),"rb") as f:
+                    require(f.getnframes()==total and len(f.readframes(1))==4,"Output alignment failure")
+        except BaseException:
+            for dst in streams:
+                try: dst.close()
+                except Exception: pass
+            shutil.rmtree(output)
+            raise
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--model-dir",required=True,type=Path)
+    parser.add_argument("--threads",type=int,default=4)
+    sub=parser.add_subparsers(dest="cmd",required=True)
+    p=sub.add_parser("parity");p.add_argument("fixtures",type=Path);p.add_argument("report",type=Path)
+    p=sub.add_parser("separate");p.add_argument("source",type=Path);p.add_argument("output",type=Path);p.add_argument("--cancel-file",type=Path)
+    args=parser.parse_args()
+    engine=Engine(args.model_dir,args.threads)
+    if args.cmd=="parity":
+        report=parity(engine,args.fixtures)
+        args.report.write_text(json.dumps(report,indent=2))
+    else:
+        separate(engine,args.source,args.output,
+                 cancelled=lambda:args.cancel_file is not None and args.cancel_file.exists(),
+                 progress=lambda done,total,eta:print(json.dumps({"done":done,"total":total,"eta_seconds":eta}),flush=True))
+if __name__=="__main__":
+    main()
