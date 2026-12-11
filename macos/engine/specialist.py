@@ -86,11 +86,11 @@ def verify_specialist(root,catalog,target):
     return graph,spec
 
 class SpecialistEngine(Engine):
-    def __init__(self,root,catalog,target,threads=4):
+    def __init__(self,root,catalog,target,threads=4,profile=None):
         graph,spec=verify_specialist(root,catalog,target)
         self.target=target
         self.stems=(output_name(target),)
-        self._open(graph,spec,["mask"],threads)
+        self._open(graph,spec,["mask"],threads,profile)
 
     def refine(self,parent,output,**kwargs):
         require(parent.name==parent_for(self.target)+".wav","Wrong six-stem parent")

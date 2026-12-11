@@ -10,6 +10,7 @@ from roformer import Engine, SW_STEMS, require, sha, separate
 from specialist import SpecialistEngine, read_catalog_from_verified_zip, validate_targets
 from drumsep import DrumEngine
 from refinement import refine
+from runtime_profile import profile
 
 APK_SHA="4434a4de433ca86117aa16ef1645b2d4d800c4a0a1beed4eecf39cb7083735e3"
 
@@ -43,11 +44,15 @@ def run(config,job):
     check()
     report("Loading verified models",0,0,0)
     mode=config["mode"]
+    # Only the explicitly selected CPU profile is permitted for ordinary jobs.
+    choice=config.get("runtime_profile","baseline")
+    require(choice in ("baseline","tuned"),"Experimental GPU probe is not a production mode")
+    runtime=profile(choice)
     if mode=="sw":
-        engine=Engine(assets/"models/sw")
+        engine=Engine(assets/"models/sw",profile=runtime)
         check()
         output=job/"stems"
-        separate(engine,job/"input.wav",output,cancelled,lambda d,t,e:report("BS-RoFormer SW",d,t,e))
+        separate(engine,job/"input.wav",output,cancelled,lambda d,t,e:report("BS-RoFormer SW ("+runtime.name+")",d,t,e))
         base={n:rel(output/(n+".wav")) for n in SW_STEMS}
         active=dict(base)
     elif mode=="refine":
@@ -66,7 +71,7 @@ def run(config,job):
         def open_specialist(target):
             check()
             report("Loading "+target,0,0,0)
-            return SpecialistEngine(assets/"specialists"/target,catalog,target)
+            return SpecialistEngine(assets/"specialists"/target,catalog,target,profile=runtime)
         def open_drum():
             check()
             report("Loading DrumSep",0,0,0)

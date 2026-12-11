@@ -4,6 +4,11 @@ on:
     branches: [macos-m4-native]
     paths: ['macos/engine/**', '.github/workflows/macos-roformer-parity.yml']
   workflow_dispatch:
+    inputs:
+      coreml_probe:
+        description: 'Experimental Core ML CPU/GPU probe (may be slow)'
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -52,6 +57,13 @@ jobs:
         run: python macos/engine/drumsep.py "$RUNNER_TEMP/mac-sw/drumsep/drumsep_v2.onnx" macos/engine/reports/drumsep-smoke.json
       - name: Verify real SW desktop worker protocol
         run: python macos/engine/desktop_smoke.py "$RUNNER_TEMP/mac-sw" macos/engine/reports/desktop-smoke.json
+      - name: Compare baseline and tuned CPU profiles against pinned reference
+        run: python macos/engine/benchmark_profiles.py "$RUNNER_TEMP/mac-sw/sw" "$RUNNER_TEMP/mac-sw/fixtures" macos/engine/reports/runtime-profiles.json
+      - name: Optional Core ML parity and speed probe
+        if: ${{ inputs.coreml_probe == true }}
+        timeout-minutes: 15
+        continue-on-error: true
+        run: python macos/engine/benchmark_profiles.py "$RUNNER_TEMP/mac-sw/sw" "$RUNNER_TEMP/mac-sw/fixtures" macos/engine/reports/coreml-probe.json --coreml
       - name: Upload parity metrics only
         uses: actions/upload-artifact@v4
         with:

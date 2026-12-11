@@ -10,6 +10,7 @@ import time
 import wave
 from dataclasses import dataclass
 import numpy as np
+from runtime_profile import Profile,configure,providers
 
 SW_STEMS = ("bass", "drums", "other", "vocals", "guitar", "piano")
 SW_MANIFEST_SHA = "6b3c86d38ea02d571b5ee60f5d28d2cb026858b4242e70be200dc70bb01b2561"
@@ -100,25 +101,19 @@ def verify_sw(root):
     return root/"sw-production.onnx",spec
 
 class Engine:
-    def __init__(self, root, threads=4):
+    def __init__(self, root, threads=4, profile=None):
         graph,spec = verify_sw(root)
         self.stems = SW_STEMS
-        self._open(graph,spec,[f"mask_{i}" for i in range(6)],threads)
+        self._open(graph,spec,[f"mask_{i}" for i in range(6)],threads,profile)
 
-    def _open(self, graph, spec, names, threads):
+    def _open(self, graph, spec, names, threads, profile=None):
         import onnxruntime as ort
         self.dsp = Spectral(spec)
         self.names = names
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = max(1,min(threads,os.cpu_count() or 1))
-        options.inter_op_num_threads = 1
-        options.enable_mem_pattern = False
-        options.enable_cpu_mem_arena = False
-        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
-        options.add_session_config_entry("session.disable_prepacking","1")
-        options.add_session_config_entry("session.intra_op.allow_spinning","0")
-        self.session = ort.InferenceSession(str(graph),sess_options=options,providers=["CPUExecutionProvider"])
-        require(self.session.get_providers()==["CPUExecutionProvider"],"Unexpected provider")
+        p = profile or Profile("baseline",max(1,min(threads,os.cpu_count() or 1)))
+        self.profile = p
+        self.session = ort.InferenceSession(str(graph),sess_options=configure(ort,p),providers=providers(ort,p))
+        require(p.provider in self.session.get_providers(),"Requested provider did not initialize")
         ins,outs = self.session.get_inputs(),self.session.get_outputs()
         require(len(ins)==1 and ins[0].name=="spectral" and tuple(ins[0].shape)==spec.shape and ins[0].type=="tensor(float)","Invalid graph input")
         require({x.name for x in outs}==set(self.names) and all(tuple(x.shape)==spec.shape and x.type=="tensor(float)" for x in outs),"Invalid graph outputs")
@@ -186,6 +181,7 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
                 dst.setparams((2,2,44100,total,"NONE","not compressed"))
             tail=np.zeros((len(stems),2,overlap),dtype=np.float32)
             ramp=(np.arange(overlap,dtype=np.float32)+1)/(overlap+1)
+            audio=np.zeros((2,samples),dtype=np.float32)
             start=0
             before=time.monotonic()
             while start<total:
@@ -196,7 +192,7 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
                 src.setpos(start)
                 raw=src.readframes(valid)
                 require(len(raw)==valid*4,"Truncated input")
-                audio=np.zeros((2,samples),dtype=np.float32)
+                audio.fill(0)
                 audio[:,:valid]=np.frombuffer(raw,dtype="<i2").reshape(valid,2).T/32768.0
                 count=0
                 for k,wav in enumerate(engine.waveforms(audio)):
