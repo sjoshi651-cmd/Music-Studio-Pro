@@ -29,9 +29,9 @@ jobs:
         run: python -m unittest -v test_soundfont test_desktop_replacement test_best_instrument
       - name: Verify original SF2 and render actual MIDI audio
         env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
         run: |
           mkdir -p macos/engine/reports
           python macos/engine/synthesis_smoke.py macos/native/bin/studio-synth macos/engine/reports/synthesis-smoke.json

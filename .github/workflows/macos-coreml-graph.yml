@@ -27,9 +27,9 @@ jobs:
         run: python -m unittest -v test_coreml_graph_opt test_coreml_evaluation test_runtime_profile
       - name: Restore pinned SW and independent reference
         env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
         run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/coreml-graph-input"
       - name: Compare original and derived graph, then cold and warm cache
         run: python macos/engine/coreml_graph_evaluation.py "$RUNNER_TEMP/coreml-graph-input/sw" "$RUNNER_TEMP/coreml-graph-input/fixtures" macos/engine/reports/graph-cache.json --metal-report macos/engine/reports/metal.json

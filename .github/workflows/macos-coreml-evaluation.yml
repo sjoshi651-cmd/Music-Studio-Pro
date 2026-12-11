@@ -37,9 +37,9 @@ jobs:
           run-id: "47995503438"
       - name: Restore exact private graph and independent reference
         env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
         run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/coreml-input" mobile-wind/mobile-wind-archive.json
       - name: Stage-resolved CPU and dual-format Core ML evaluation
         run: python macos/engine/coreml_evaluation.py "$RUNNER_TEMP/coreml-input/sw" "$RUNNER_TEMP/coreml-input/fixtures" macos/engine/reports/coreml-evaluation.json --metal-report macos/engine/reports/metal.json

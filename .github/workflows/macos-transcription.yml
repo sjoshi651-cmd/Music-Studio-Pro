@@ -26,9 +26,9 @@ jobs:
         run: python -m unittest -v test_transcription test_desktop_transcription
       - name: Verify pinned models and run actual Basic Pitch, PANNs and YAMNet
         env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
         run: |
           mkdir -p macos/engine/reports
           python macos/engine/transcription_smoke.py macos/engine/reports/transcription-smoke.json
