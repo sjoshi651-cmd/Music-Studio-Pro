@@ -1,3 +1,4 @@
+# Run Phase 6E alone; the candidate is CPU-only and development-signed.
 name: Music Studio Pro macOS Phase 6E release candidate regression
 on:
   push:
