@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+swift build -c release
+BIN="$(swift build -c release --show-bin-path)/MusicStudioPro"
+test "$(lipo -archs "$BIN")" = arm64
+OUT="$PWD/dist"
+APP="$OUT/Music Studio Pro.app"
+mkdir -p "$APP/Contents/MacOS"
+cp "$BIN" "$APP/Contents/MacOS/MusicStudioPro"
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>MusicStudioPro</string>
+<key>CFBundleIdentifier</key><string>com.musicstudiopro.mac</string>
+<key>CFBundleName</key><string>Music Studio Pro</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.1.7</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+plutil -lint "$APP/Contents/Info.plist"
+codesign --force --sign - "$APP"
+codesign --verify --strict --verbose=2 "$APP"
+DMG="$OUT/Music-Studio-Pro-1.1.7-Mac-ARM64-development.dmg"
+hdiutil create -volname "Music Studio Pro Development" -srcfolder "$APP" -format UDZO -ov "$DMG"
+hdiutil verify "$DMG"
+shasum -a 256 "$DMG" > "$OUT/SHA256.txt"

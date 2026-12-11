@@ -1,0 +1,32 @@
+name: Music Studio Pro macOS ARM64 foundation
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['macos/**', '.github/workflows/macos-m4-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-foundation:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm native architecture
+        run: |
+          test "$(uname -m)" = arm64
+          swift --version
+          sw_vers
+      - name: Test native project and SoundFont storage
+        working-directory: macos
+        run: swift test
+      - name: Build and verify ad-hoc signed development DMG
+        run: bash macos/scripts/package-app.sh
+      - name: Upload development DMG and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: Music-Studio-Pro-Mac-ARM64-development
+          path: |
+            macos/dist/*.dmg
+            macos/dist/SHA256.txt
+          if-no-files-found: error

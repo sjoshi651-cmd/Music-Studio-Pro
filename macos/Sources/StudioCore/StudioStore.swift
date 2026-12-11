@@ -1,0 +1,181 @@
+import Foundation
+import CryptoKit
+import AVFoundation
+
+public enum StudioError: LocalizedError {
+    case invalid(String)
+    public var errorDescription: String? { if case .invalid(let message) = self { return message }; return nil }
+}
+
+public struct SongProject: Codable, Identifiable, Equatable {
+    public let id: UUID
+    public var name: String
+    public let sourceName: String
+    public let audioFile: String
+    public var modified: Date
+    public var lastPreset: PresetSelection?
+    public var replacementHistory: [String: [PresetSelection]]
+}
+
+public struct PresetSelection: Codable, Equatable, Hashable {
+    public let soundFont: String
+    public let bank: Int
+    public let program: Int
+    public init(soundFont: String, bank: Int, program: Int) {
+        self.soundFont = soundFont; self.bank = bank; self.program = program
+    }
+}
+
+public struct AudioInfo {
+    public let sampleRate: Double
+    public let channels: UInt32
+    public let seconds: Double
+    public init(url: URL) throws {
+        let file = try AVAudioFile(forReading: url)
+        sampleRate = file.processingFormat.sampleRate
+        channels = file.processingFormat.channelCount
+        guard sampleRate > 0, file.length > 0 else { throw StudioError.invalid("Empty audio") }
+        seconds = Double(file.length) / sampleRate
+    }
+}
+
+public final class ProjectStore {
+    private let root: URL
+    private let fm = FileManager.default
+    public init(root: URL) throws {
+        self.root = root
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+    private func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
+    public func importAudio(_ source: URL, name: String) throws -> SongProject {
+        _ = try AudioInfo(url: source)
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.count <= 100 else { throw StudioError.invalid("Enter a project name of 1–100 characters") }
+        let ext = source.pathExtension.lowercased()
+        guard ext.count <= 12, ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { throw StudioError.invalid("Invalid audio extension") }
+        let p = SongProject(id: UUID(), name: title, sourceName: source.lastPathComponent,
+            audioFile: ext.isEmpty ? "source.audio" : "source." + ext, modified: Date(),
+            lastPreset: nil, replacementHistory: [:])
+        let dir = folder(p.id)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        do {
+            try fm.copyItem(at: source, to: dir.appendingPathComponent(p.audioFile))
+            try save(p)
+            return p
+        } catch { try? fm.removeItem(at: dir); throw error }
+    }
+    public func audioURL(_ p: SongProject) throws -> URL {
+        guard p.audioFile.hasPrefix("source."), !p.audioFile.contains("/"), !p.audioFile.contains("\\") else {
+            throw StudioError.invalid("Invalid project audio path")
+        }
+        let dir = folder(p.id).resolvingSymlinksInPath()
+        let file = dir.appendingPathComponent(p.audioFile)
+        guard file.resolvingSymlinksInPath().deletingLastPathComponent().path == dir.path,
+              (try file.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+            throw StudioError.invalid("Project audio missing or invalid")
+        }
+        return file
+    }
+    public func save(_ project: SongProject) throws {
+        _ = try audioURL(project)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(project).write(to: folder(project.id).appendingPathComponent("project.json"), options: .atomic)
+    }
+    public func load(_ id: UUID) throws -> SongProject {
+        let p = try JSONDecoder().decode(SongProject.self, from: Data(contentsOf: folder(id).appendingPathComponent("project.json")))
+        guard p.id == id else { throw StudioError.invalid("Project identity mismatch") }
+        _ = try audioURL(p)
+        return p
+    }
+    public func list() throws -> [SongProject] {
+        try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .compactMap { UUID(uuidString: $0.lastPathComponent) }
+            .compactMap { try? load($0) }
+            .sorted { $0.modified > $1.modified }
+    }
+}
+
+public struct InstalledSoundFont: Identifiable, Hashable {
+    public var id: String { url.path }
+    public let url: URL
+    public let bytes: UInt64
+    public var name: String { url.lastPathComponent }
+}
+
+public final class SoundFontStore {
+    public static let maxBytes: UInt64 = 1_500_000_000
+    public static let reservedSHA = "50297f0182d4b67f27069ef477986b4fbc9c35a44ed4a358216512ff7e96d42d"
+    private let root: URL
+    private let fm = FileManager.default
+    public init(root: URL) throws {
+        self.root = root
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+    public static func validateSize(_ size: UInt64) throws {
+        guard size >= 12, size <= maxBytes else { throw StudioError.invalid("SoundFont must be between 12 bytes and 1.5 GB") }
+    }
+    public func list() throws -> [InstalledSoundFont] {
+        try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            .compactMap { url in
+                guard url.pathExtension.lowercased() == "sf2",
+                    let v = try? url.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+                    v.isRegularFile == true, v.isSymbolicLink != true, let size = v.fileSize, size >= 12 else { return nil }
+                return InstalledSoundFont(url: url, bytes: UInt64(size))
+            }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    public func install(_ source: URL, cancelled: () -> Bool = { false }) throws -> InstalledSoundFont {
+        guard source.pathExtension.lowercased() == "sf2" else { throw StudioError.invalid("Choose an SF2 SoundFont") }
+        let size = UInt64(max(0, try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0))
+        try Self.validateSize(size)
+        let part = root.appendingPathComponent(UUID().uuidString + ".part")
+        guard fm.createFile(atPath: part.path, contents: nil) else { throw StudioError.invalid("Cannot create SoundFont copy") }
+        defer { try? fm.removeItem(at: part) }
+        let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: part); defer { try? output.close() }
+        let header = try input.read(upToCount: 12) ?? Data()
+        guard header.count == 12, String(data: header.prefix(4), encoding: .ascii) == "RIFF",
+              String(data: header.suffix(4), encoding: .ascii) == "sfbk" else { throw StudioError.invalid("Invalid SF2 header") }
+        let riffSize = (0..<4).reduce(UInt64(0)) { $0 | UInt64(header[4+$1]) << (8*$1) }
+        guard riffSize+8 == size else { throw StudioError.invalid("SF2 declared size mismatch") }
+        var hash = SHA256(); hash.update(data: header)
+        try output.write(contentsOf: header)
+        var total: UInt64 = 12
+        while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+            if cancelled() { throw CancellationError() }
+            total += UInt64(chunk.count)
+            try Self.validateSize(total)
+            guard total <= size else { throw StudioError.invalid("SoundFont changed during import") }
+            hash.update(data: chunk); try output.write(contentsOf: chunk)
+        }
+        guard total == size, !cancelled() else { throw StudioError.invalid("Incomplete SoundFont import") }
+        try output.synchronize()
+        let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        let original = source.deletingPathExtension().lastPathComponent
+        let normalized = original.lowercased().filter { $0.isLetter || $0.isNumber }
+        let reserved = digest == Self.reservedSHA || normalized.contains("sscanindia")
+        let prefix = reserved && !normalized.contains("sscanindia") ? "sscanindia-" : ""
+        let name = prefix + String(original.prefix(100)) + "-" + String(UUID().uuidString.prefix(8)) + ".sf2"
+        let target = root.appendingPathComponent(String(name))
+        try fm.moveItem(at: part, to: target)
+        return InstalledSoundFont(url: target, bytes: total)
+    }
+    public func uninstallSelected(_ ids: Set<String>) -> (removed: Int, failed: [String]) {
+        var removed = 0; var failures: [String] = []
+        do {
+            for font in try list() where ids.contains(font.id) {
+                do { try fm.removeItem(at: font.url); removed += 1 }
+                catch { failures.append(font.name + ": " + error.localizedDescription) }
+            }
+        } catch { failures.append(error.localizedDescription) }
+        if removed + failures.count < ids.count { failures.append("One or more selections are no longer installed") }
+        return (removed, failures)
+    }
+}
+
+public enum StudioPaths {
+    public static func root() throws -> URL {
+        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return base.appendingPathComponent("Music Studio Pro Mac", isDirectory: true)
+    }
+}
