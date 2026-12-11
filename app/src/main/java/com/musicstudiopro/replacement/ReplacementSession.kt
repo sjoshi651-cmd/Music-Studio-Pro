@@ -18,9 +18,9 @@ class ReplacementSession(trackIds: List<String>, originalsConfirmed: Boolean = f
     private fun track(id: String): Track = tracks.first { it.id == id }
     private fun replace(value: Track) { tracks = tracks.map { if (it.id == value.id) value else it } }
     private fun remember() { undo.add(snapshot()); redo.clear() }
-    fun select(id: String, instrument: Instrument?) {
+    fun select(id: String, instrument: Instrument?, force: Boolean = false) {
         val old = track(id)
-        if (old.instrument == instrument) return
+        if (!force && old.instrument == instrument) return
         remember()
         replace(old.copy(instrument = instrument, revision = ++revision, previewed = false, confirmed = false))
     }

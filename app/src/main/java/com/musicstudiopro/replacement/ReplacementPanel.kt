@@ -28,13 +28,17 @@ class ReplacementPanel(
     private val saveChoices: (List<ReplacementSession.Track>) -> Unit = {},
     private val invalidateApprovedExport: () -> Unit = {},
     initialLastPreset: ReplacementSession.Instrument? = null,
-    private val presetSelected: (ReplacementSession.Instrument) -> Unit = {}
+    private val presetSelected: (ReplacementSession.Instrument) -> Unit = {},
+    initialBestHistory: Map<String,BestInstrumentHistory> = emptyMap(),
+    private val bestHistoryChanged: (Map<String,BestInstrumentHistory>) -> Unit = {}
 ) {
     private val originals = originals.toSortedMap()
     private val midi = midi.toMutableMap()
     private val included = this.originals.keys.toMutableSet()
     private var selectionVisible = false
     private var lastPreset = initialLastPreset
+    private val bestHistory=initialBestHistory.filterKeys { it in midi }.toMutableMap()
+    fun bestHistorySnapshot()=bestHistory.toMap()
     fun tracksSnapshot() = session.snapshot()
     fun includedSnapshot() = included.toSet()
     fun selectionWasVisible() = selectionVisible
@@ -150,20 +154,24 @@ class ReplacementPanel(
                     if (track.confirmed) " — confirmed" else " — not confirmed"
             })
             if (id !in midi) continue
+            button(rows, "Replace with Best Instrument — $id") { best(id) }
             button(rows, "Choose SoundFont for $id") { choose(id) }
             if (instrument != null) {
                 button(rows, "Preview $id") { previewTrack(id) }
                 button(rows, "Confirm $id", track.previewed && !track.confirmed) {
                     session.confirm(id)
-                    invalidatePreview()
-                    refresh()
-                }
-                button(rows, "Keep original $id") {
-                    session.keepOriginal(id)
                     persistChoices()
                     invalidatePreview()
                     refresh()
                 }
+            }
+            button(rows, "Keep original $id") {
+                if(runCatching { invalidateApprovedExport() }.isFailure) { status("Cannot invalidate previous approved export.");return@button }
+                session.keepOriginal(id)
+                persistChoices()
+                invalidatePreview()
+                refresh()
+                status("Original $id confirmed.")
             }
         }
         button(rows, "Undo selection") {
@@ -224,6 +232,48 @@ class ReplacementPanel(
                 busyChanged(false)
             }
         }
+    }
+
+    private fun best(id:String,restart:Boolean=false) {
+        val prior=if(restart)null else bestHistory[id]
+        if(prior!=null && prior.remaining(prior.ranked.toSet()).isEmpty()) {
+            offerRestart(id);return
+        }
+        val source=originals.getValue(id);val transcription=midi.getValue(id)
+        worker("Finding next best instrument for $id...",{ cancelled ->
+            BestInstrumentEngine(activity.applicationContext).next(id,source,transcription,frames,prior,cancelled)
+        }) { result ->
+            val candidate=result.candidate;val file=result.preview
+            if(candidate==null || file==null) {
+                bestHistory[id]=result.history
+                bestHistoryChanged(bestHistorySnapshot());persistChoices()
+                status("No more playable matching presets. Previous selection retained.")
+                offerRestart(id)
+                return@worker
+            }
+            if(!AlignedWav.valid(file,44100,frames)) { status("AI replacement render invalid. Previous choice retained.");return@worker }
+            if(runCatching { invalidateApprovedExport() }.isFailure) {
+                status("Cannot invalidate previous approved export.");return@worker
+            }
+            session.select(id,candidate.instrument,force=true)
+            choices[candidate.instrument]=candidate.choice
+            check(session.previewRendered(session.previewTicket(id)))
+            bestHistory[id]=result.history
+            bestHistoryChanged(bestHistorySnapshot())
+            lastPreset=candidate.instrument;presetSelected(candidate.instrument)
+            persistChoices();invalidatePreview();refresh()
+            val rank=result.history.ranked.indexOf(candidate.instrument)+1
+            status("AI match $rank/"+result.history.ranked.size+": "+candidate.choice.preset.name+" — preview or confirm; press again for next best.")
+            play(file,source,preview)
+        }
+    }
+    private fun offerRestart(id:String) {
+        if(disposed)return
+        AlertDialog.Builder(activity).setTitle("Matching presets exhausted")
+            .setMessage("Keep the current selection, choose a SoundFont manually, or rank the available presets again from the beginning.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Start again") { _,_ -> if(usable()) best(id,true) }
+            .show()
     }
 
     private fun choose(id: String) {

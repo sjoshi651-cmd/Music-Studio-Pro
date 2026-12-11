@@ -1,4 +1,4 @@
-name: v1.1.7 SoundFont bulk management and project preset memory signed candidate
+name: v1.1.7 AI best instrument and next-best replacement signed candidate
 on:
   push:
     branches: [v116-native-acceleration]
@@ -265,6 +265,8 @@ jobs:
           assert "com.musicstudiopro.soundpacks.SoundFontManagerRegressionTest#renameUninstallAndReservedIdentity" in observed
           assert "com.musicstudiopro.soundpacks.SoundFontManagerRegressionTest#bulkUninstallOnlySelectedCopiesAndLimit" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#lastPresetProjectRoundTripAndPreselection" in observed
+          assert "com.musicstudiopro.replacement.BestInstrumentRuntimeTest#historyRoundTripAndConfirmation" in observed
+          assert "com.musicstudiopro.replacement.BestInstrumentRuntimeTest#sameMidiAudioRanking" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#namedProjectRoundTripAndOriginalCopy" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#incrementalMidiNeverOverwritesExisting" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#excludedOriginalTrackDoesNotReachRenderedMix" in observed
