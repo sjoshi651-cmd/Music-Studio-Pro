@@ -1,0 +1,40 @@
+name: Music Studio Pro macOS native MIDI and instrument identification
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['macos/engine/transcription.py', 'macos/engine/test_transcription.py', 'macos/engine/transcription_smoke.py', 'macos/engine/transcribe_cli.py', '.github/workflows/macos-transcription.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  transcription:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Install native pinned CPU runtime
+        run: |
+          test "$(uname -m)" = arm64
+          python -c 'import platform; assert platform.machine()=="arm64"'
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+      - name: Test rational-clock resampling, polyphony, bends and MIDI metadata
+        working-directory: macos/engine
+        run: python -m unittest -v test_transcription
+      - name: Verify pinned models and run actual Basic Pitch, PANNs and YAMNet
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          mkdir -p macos/engine/reports
+          python macos/engine/transcription_smoke.py macos/engine/reports/transcription-smoke.json
+      - name: Upload test report only
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-transcription-smoke
+          path: macos/engine/reports/transcription-smoke.json
+          if-no-files-found: error

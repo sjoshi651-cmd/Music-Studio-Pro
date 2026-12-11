@@ -64,3 +64,16 @@ python3.11 -m venv "$HOME/.musicstudio-venv"
 ```
 
 Select that exact venv/bin/python path and the verified asset directory in AI Engines. Restore the verified assets with scripts/restore_verified_assets.py; place downloaded and verified specialist model-manifest.json and <target>-production.onnx in specialists/<target>/ under that directory. Specialists also require selection of the exact original-release.apk to authenticate the catalog against its pinned APK digest. Do not substitute the current development DMG or another APK. The app never executes the APK. No cloud processing is used. Existing stem results are stored via an atomic project pointer; failed/cancelled new jobs preserve the previous result. The desktop worker uses stage-specific ETA and cooperative cancellation; conversion and model loading are indeterminate, and cancellation cannot interrupt an active ONNX call. Old successful job directories are preserved; disk cleanup and crash recovery are future work. CI exercises conversion and the process protocol using a synthetic fixture and a real SW subprocess, not GUI interaction. Python, ONNX libraries and model binaries are not bundled. Native app launch on physical M4, signing/notarization, all remaining specialist parity tests and production runtime packaging are pending.
+
+## Phase 3A: transcription and instrument identification development CLI
+
+Port of the Android Basic Pitch probability decoder, rational-clock windowed sinc resampling, SMF type 0 / 960 PPQ writer with pitch bends, optional tempo and key metadata, PANNs CNN14 (527 labels) and YAMNet (521 labels). Uses the exact original APK digest and per-asset manifest checks before loading any model. Mono/stereo PCM16 WAV input; CPU sessions are reused within each model stage. Cancellation is cooperative between windows, ETA is stage-specific. No automatic tempo/key detection or resume checkpoint journal yet. Instrument probabilities are independent model estimates, not calibrated identification certainty.
+
+From the configured native ARM64 Python 3.11 environment:
+
+```sh
+python transcribe_cli.py --models /path/to/VerifiedAssets/models --original-apk /path/to/original-release.apk midi stem.wav new.mid --bpm 120
+python transcribe_cli.py --models /path/to/VerifiedAssets/models --original-apk /path/to/original-release.apk identify stem.wav new-identification.json
+```
+
+The Phase 3A workflow checks resampling, polyphony, MIDI metadata and the real three model smoke tests on synthetic tones, not independent waveform/logit parity or real-song transcription/classification accuracy. Desktop per-stem MIDI and identification controls and packaging remain pending. Android source is unchanged.
