@@ -19,7 +19,7 @@ public struct ReplacementRecord:Codable,Equatable {
         self.source=source;self.midi=midi;self.audio=audio;self.font=font;self.preset=preset
     }
 }
-private struct RenderResult:Codable {let preset:InstrumentPreset;let font:String;let frames:Int64}
+struct RenderResult:Codable {let preset:InstrumentPreset;let font:String;let frames:Int64}
 
 public enum ReplacementStore {
     private static func index(_ project:URL)->URL {project.appendingPathComponent("replacements.json")}
@@ -67,7 +67,7 @@ public enum ReplacementStore {
         try JSONEncoder().encode(records).write(to:index(project),options:.atomic)
         return records
     }
-    private static func execute(config:[String:Any],job:URL,python:URL,script:URL,token:JobCancellation) throws -> Data {
+    static func execute(config:[String:Any],job:URL,python:URL,script:URL,token:JobCancellation) throws -> Data {
         guard FileManager.default.isExecutableFile(atPath:python.path),FileManager.default.fileExists(atPath:script.path) else{throw StudioError.invalid("Configure Python and worker")}
         let file=job.appendingPathComponent("job.json")
         try JSONSerialization.data(withJSONObject:config).write(to:file,options:.atomic)

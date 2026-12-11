@@ -87,5 +87,29 @@ def main(helper,report):
         with wave.open(str(job/"preview.wav"),"rb") as f:
             require(f.getnframes()==frames and f.getframerate()==44100,"Invalid desktop preview audio")
         data["desktop_replacement_protocol"]="passed"
+        from best_instrument import rank
+        from dataclasses import asdict
+        candidates=[{"font":str(sf),"sha256":sha(sf),"preset":asdict(p)} for p in presets if (p.bank,p.program) in {(0,0),(0,40)}]
+        ordered=rank(source,midi,"piano",candidates,[],helper,registry,job/"rank-cancel",lambda *a:None)
+        require(len(ordered)==2 and ordered[0]["preset"]["program"]==0,"Piano reference must rank piano ahead of violin")
+        config.update(mode="best",stem="piano",history={"ranked":ordered,"tried":[]})
+        bestjob=project/"ReplacementJobs/best";bestjob.mkdir()
+        cfg=bestjob/"job.json";cfg.write_text(json.dumps(config))
+        subprocess.run([sys.executable,"-E","-s","-u",str(Path(__file__).with_name("desktop_replacement.py")),str(cfg)],check=True)
+        first=json.loads((bestjob/"result.json").read_text())
+        require(first["render"]["preset"]["program"]==0 and len(first["history"]["tried"])==1,"Invalid first match")
+        config["history"]=first["history"]
+        nextjob=project/"ReplacementJobs/next";nextjob.mkdir()
+        cfg=nextjob/"job.json";cfg.write_text(json.dumps(config))
+        subprocess.run([sys.executable,"-E","-s","-u",str(Path(__file__).with_name("desktop_replacement.py")),str(cfg)],check=True)
+        second=json.loads((nextjob/"result.json").read_text())
+        require(second["render"]["preset"]["program"]==40 and len(second["history"]["tried"])==2,"Next match repeated or lost history")
+        config["history"]=second["history"]
+        donejob=project/"ReplacementJobs/exhausted";donejob.mkdir()
+        cfg=donejob/"job.json";cfg.write_text(json.dumps(config))
+        subprocess.run([sys.executable,"-E","-s","-u",str(Path(__file__).with_name("desktop_replacement.py")),str(cfg)],check=True)
+        done=json.loads((donejob/"result.json").read_text())
+        require(done["render"] is None and done["history"]==second["history"] and not (donejob/"preview.wav").exists(),"Invalid exhaustion")
+        data["best_instrument_protocol"]={"ranked":[c["preset"]["program"] for c in ordered],"first":0,"next":40,"exhausted":True,"scope":"two real presets, synthetic piano reference"}
         report.write_text(json.dumps(data,indent=2));print(json.dumps(data),flush=True)
 if __name__=="__main__":main(Path(sys.argv[1]),Path(sys.argv[2]))

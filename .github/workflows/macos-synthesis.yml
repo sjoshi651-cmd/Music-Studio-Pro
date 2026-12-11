@@ -2,7 +2,7 @@ name: Music Studio Pro macOS native FluidSynth
 on:
   push:
     branches: [macos-m4-native]
-    paths: ['macos/native/**', 'macos/engine/soundfont.py', 'macos/engine/desktop_replacement.py', 'macos/engine/test_desktop_replacement.py', 'macos/engine/test_soundfont.py', 'macos/engine/synthesis_smoke.py', '.github/workflows/macos-synthesis.yml']
+    paths: ['macos/native/**', 'macos/engine/soundfont.py', 'macos/engine/best_instrument.py', 'macos/engine/test_best_instrument.py', 'macos/engine/desktop_replacement.py', 'macos/engine/test_desktop_replacement.py', 'macos/engine/test_soundfont.py', 'macos/engine/synthesis_smoke.py', '.github/workflows/macos-synthesis.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
         run: bash macos/native/build-synth.sh
       - name: Test bounded SF2 parsing and reserved identities
         working-directory: macos/engine
-        run: python -m unittest -v test_soundfont test_desktop_replacement
+        run: python -m unittest -v test_soundfont test_desktop_replacement test_best_instrument
       - name: Verify original SF2 and render actual MIDI audio
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
