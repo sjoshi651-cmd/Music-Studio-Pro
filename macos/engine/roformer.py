@@ -143,17 +143,20 @@ def relative(actual,expected):
     b=expected.astype(np.float64)
     return float(np.linalg.norm(a-b)/max(np.linalg.norm(b),1e-12))
 
-def parity(engine, fixtures):
+def parity(engine, fixtures, stage=lambda name:None):
     def read(name,shape):
         return np.fromfile(fixtures/(name+".f32"),dtype="<f4").reshape(shape)
+    stage("reference_input_and_stft")
     s=engine.dsp.s
     audio=read("input",(2,s.samples))
     spectral=engine.dsp.encode(audio)
     report={"spectral":relative(spectral,read("spectral",s.shape)),"stems":{}}
     require(report["spectral"]<=.001,"STFT parity failed")
+    stage("first_inference")
     before=time.monotonic()
     masks=engine.masks(spectral)
     report["inference_seconds"]=time.monotonic()-before
+    stage("reference_waveform_parity")
     for name,mask in zip(SW_STEMS,masks):
         wave_out=engine.dsp.reconstruct(spectral,mask)
         metrics={"mask_relative_l2":relative(mask,read(name+"-mask",s.shape)),

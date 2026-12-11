@@ -10,7 +10,7 @@ permissions:
 jobs:
   coreml-evaluation:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,7 +21,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           mkdir -p macos/engine/reports
-          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth onnx==1.19.1
           python -c 'import onnxruntime as o; assert o.__version__=="1.32.0"; print(o.get_available_providers())'
           swift macos/native/metal_probe.swift > macos/engine/reports/metal.json
           cat macos/engine/reports/metal.json
@@ -41,7 +41,7 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
         run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/coreml-input" mobile-wind/mobile-wind-archive.json
-      - name: Isolated CPU and Core ML parity, execution evidence and speed
+      - name: Stage-resolved CPU and dual-format Core ML evaluation
         run: python macos/engine/coreml_evaluation.py "$RUNNER_TEMP/coreml-input/sw" "$RUNNER_TEMP/coreml-input/fixtures" macos/engine/reports/coreml-evaluation.json --metal-report macos/engine/reports/metal.json
       - name: Upload aggregate evaluation reports
         if: always()

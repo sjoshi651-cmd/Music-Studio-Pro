@@ -10,6 +10,9 @@ class Profile:
     extended:bool=False
     provider:str="CPUExecutionProvider"
     trace_prefix:str|None=None
+    model_format:str="MLProgram"
+    compute_units:str="CPUAndGPU"
+    cache_dir:str|None=None
 
 def memory_bytes():
     try:return int(subprocess.check_output(["/usr/sbin/sysctl","-n","hw.memsize"],text=True,timeout=2).strip())
@@ -22,7 +25,8 @@ def profile(name="baseline",cores=None,memory=None):
         memory=memory_bytes() if memory is None else memory
         # Keep memory-safe settings; do not assume available unified memory.
         return Profile(name,min(6 if memory>=16*1024**3 else 4,cores),memory>=16*1024**3)
-    if name=="coreml-probe":return Profile(name,min(4,cores),False,"CoreMLExecutionProvider")
+    if name in ("coreml-probe","coreml-neuralnetwork"):
+        return Profile(name,min(4,cores),False,"CoreMLExecutionProvider",model_format="NeuralNetwork" if name=="coreml-neuralnetwork" else "MLProgram")
     raise ValueError("Unknown runtime profile")
 
 def configure(ort,p):
@@ -43,4 +47,6 @@ def providers(ort,p):
     if p.provider=="CPUExecutionProvider":return ["CPUExecutionProvider"]
     if p.provider not in ort.get_available_providers():raise RuntimeError("Core ML provider unavailable")
     # FP32-oriented probe only. Core ML may partition graph and fall back to CPU.
-    return [("CoreMLExecutionProvider",{"MLComputeUnits":"CPUAndGPU","ModelFormat":"MLProgram","RequireStaticInputShapes":"1"}),"CPUExecutionProvider"]
+    options={"MLComputeUnits":p.compute_units,"ModelFormat":p.model_format,"RequireStaticInputShapes":"1","EnableOnSubgraphs":"0"}
+    if p.cache_dir is not None:options["ModelCacheDirectory"]=p.cache_dir
+    return [("CoreMLExecutionProvider",options),"CPUExecutionProvider"]
