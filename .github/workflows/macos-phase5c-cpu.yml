@@ -1,0 +1,91 @@
+name: macOS ARM64 Phase 5C memory and CPU verification
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-phase5c-cpu.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-phase5c-cpu
+  cancel-in-progress: false
+jobs:
+  cpu-memory:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Check native ARM64 before checkout or credentials
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          sysctl -n hw.memsize hw.logicalcpu
+          echo "ARM64_RUNNER_STARTED"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Install pinned native CPU runtime
+        run: |
+          mkdir -p macos/engine/reports
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -c 'import platform,sys,numpy as n,onnxruntime as o; assert platform.machine()=="arm64" and sys.platform=="darwin" and sys.version_info[:2]==(3,11) and n.__version__=="2.2.6" and o.__version__=="1.32.0" and "CPUExecutionProvider" in o.get_available_providers()'
+      - name: FFT equivalence, streaming, cancellation and CPU thread regression
+        working-directory: macos/engine
+        run: python -m unittest -v test_runtime_profile test_roformer test_drum_refinement test_specialist test_specialist_install
+      - name: Restore verified SW graph and independent reference
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/phase5c-input"
+      - name: Measure baseline and tuned CPU in isolated native processes
+        working-directory: macos/engine
+        timeout-minutes: 25
+        run: |
+          for profile in baseline tuned; do
+            python -E -s -u - "$profile" <<'PY'
+          import json,math,os,platform,resource,sys
+          from pathlib import Path
+          from benchmark_profiles import run
+          from runtime_profile import memory_bytes
+          from roformer import require
+          root=Path(os.environ["RUNNER_TEMP"])/"phase5c-input"
+          name=sys.argv[1]
+          result=run(root/"sw",root/"fixtures",name,2)
+          result.update(peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                        architecture=platform.machine(),physical_memory_bytes=memory_bytes(),
+                        logical_cpu_count=os.cpu_count(),status="passed")
+          require(result["provider_requested"]=="CPUExecutionProvider","Unexpected CPU provider")
+          require(math.isfinite(result["max_reference_relative_l2"]) and 0<=result["max_reference_relative_l2"]<=.001,"Reference parity failed")
+          require(math.isfinite(result["median_seconds"]) and result["median_seconds"]>0 and result["peak_rss_bytes"]>0,"Invalid measurements")
+          Path("reports/"+name+".json").write_text(json.dumps(result,indent=2,allow_nan=False))
+          print(json.dumps(result,allow_nan=False),flush=True)
+          PY
+          done
+      - name: Compare peak RSS and steady-state processing time
+        working-directory: macos/engine
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path("reports")
+          b=json.loads((root/"baseline.json").read_text())
+          t=json.loads((root/"tuned.json").read_text())
+          assert b["architecture"]==t["architecture"]=="arm64"
+          assert b["status"]==t["status"]=="passed"
+          result={"baseline":b,"tuned":t,
+                  "speedup":b["median_seconds"]/t["median_seconds"],
+                  "peak_rss_reduction_percent":100*(1-t["peak_rss_bytes"]/b["peak_rss_bytes"]),
+                  "production_default":"baseline",
+                  "scope":"Native hosted macOS ARM64 CPU, one isolated process per profile; two steady-state windows after independent six-stem reference parity. Peak RSS includes model loading and parity. Not a physical M4 benchmark or all-specialist verification."}
+          (root/"phase5c-comparison.json").write_text(json.dumps(result,indent=2,allow_nan=False))
+          print(json.dumps(result,indent=2,allow_nan=False))
+          PY
+      - name: Upload aggregate verification results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-phase5c-cpu-memory-evidence
+          path: macos/engine/reports/*.json
+          if-no-files-found: warn
