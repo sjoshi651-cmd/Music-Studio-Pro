@@ -1,0 +1,128 @@
+name: Music Studio Pro macOS Phase 6E release candidate regression
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-final-regression.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: macos-final-regression
+  cancel-in-progress: false
+jobs:
+  final-regression:
+    runs-on: macos-15
+    timeout-minutes: 350
+    env:
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Verify native architecture and install diagnostic dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          mkdir -p macos/engine/reports
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth onnx==1.19.1
+          python -c 'import numpy as n, onnxruntime as o; assert n.__version__=="2.2.6" and o.__version__=="1.32.0" and "CPUExecutionProvider" in o.get_available_providers()'
+      - name: Source and full Python regression
+        run: |
+          python -m compileall -q macos/engine macos/scripts
+          bash -n macos/scripts/package-app.sh
+          python macos/scripts/test_offline_runtime.py -v
+          (cd macos/engine && python -m unittest discover -v)
+          python macos/engine/specialist_audit.py --report macos/engine/reports/specialist-source-audit.json
+      - name: Swift storage, audio, recovery, replacement and mix regression
+        working-directory: macos
+        run: STUDIO_TEST_PYTHON="$(command -v python)" swift test
+      - name: Prepare wheelhouse and verify actual offline dependency installation
+        run: |
+          python macos/scripts/offline_runtime.py prepare "$RUNNER_TEMP/final-wheelhouse"
+          python macos/scripts/offline_runtime.py verify "$RUNNER_TEMP/final-wheelhouse"
+          python macos/scripts/offline_runtime.py install "$RUNNER_TEMP/final-wheelhouse" "$RUNNER_TEMP/final-venv"
+      - name: Compile ARM64 FluidSynth and run self-test
+        run: |
+          brew install fluidsynth pkg-config
+          bash macos/native/build-synth.sh
+          macos/native/bin/studio-synth --self-test > macos/engine/reports/fluidsynth-self-test.json
+      - name: Download independent wind reference metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: mobile-evidence-wind
+          path: mobile-wind
+          github-token: ${{ github.token }}
+          run-id: "47995503438"
+      - name: Restore exact pinned APK assets and check offline readiness
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          PYTHONPATH="$PWD/macos/engine" python -c 'import os; from pathlib import Path; from restore_parity_inputs import download; from specialist_runtime_suite import drive, APK_ID, APK_SHA; download(drive(), APK_ID, Path(os.environ["RUNNER_TEMP"])/"final-original.apk", APK_SHA)'
+          python macos/scripts/restore_verified_assets.py "$RUNNER_TEMP/final-original.apk" "$RUNNER_TEMP/final-assets"
+          "$RUNNER_TEMP/final-venv/bin/python" macos/engine/offline_readiness.py --apk "$RUNNER_TEMP/final-original.apk" --assets "$RUNNER_TEMP/final-assets" --helper macos/native/bin/studio-synth > macos/engine/reports/offline-readiness.json
+          rm -f "$RUNNER_TEMP/final-original.apk"
+          rm -rf "$RUNNER_TEMP/final-assets" "$RUNNER_TEMP/final-wheelhouse" "$RUNNER_TEMP/final-venv"
+      - name: Restore SW and wind independent references
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/final-sw" mobile-wind/mobile-wind-archive.json
+      - name: Real SW, wind, DrumSep and desktop separation regression
+        timeout-minutes: 25
+        run: |
+          ROOT="$RUNNER_TEMP/final-sw"
+          R=macos/engine/reports
+          python macos/engine/roformer.py --model-dir "$ROOT/sw" parity "$ROOT/fixtures" "$R/sw-parity.json"
+          python macos/engine/specialist.py "$ROOT/catalog.json" "$ROOT/wind" "$R/wind-parity.json"
+          python macos/engine/drumsep.py "$ROOT/drumsep/drumsep_v2.onnx" "$R/drumsep-smoke.json"
+          python macos/engine/desktop_smoke.py "$ROOT" "$R/desktop-smoke.json"
+          python macos/engine/benchmark_profiles.py "$ROOT/sw" "$ROOT/fixtures" "$R/runtime-profiles.json"
+          python -c 'import json; from pathlib import Path; r=json.loads(Path("macos/engine/reports/runtime-profiles.json").read_text()); assert r["tuned"]["max_reference_relative_l2"]<=.001'
+      - name: Real Basic Pitch, PANNs, YAMNet and MIDI desktop worker
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/transcription_smoke.py macos/engine/reports/transcription-smoke.json
+      - name: Real SF2 synthesis, replacement and best instrument matching
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/synthesis_smoke.py macos/native/bin/studio-synth macos/engine/reports/synthesis-smoke.json
+      - name: Verify all 53 specialist binaries and serial real-model inference
+        timeout-minutes: 240
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/specialist_runtime_suite.py --report macos/engine/reports/specialist-runtime.json
+      - name: Verify required regression evidence before packaging
+        run: python macos/scripts/release_gate.py macos/engine/reports
+      - name: Build development-signed ARM64 DMG and verify mounted image
+        run: bash macos/scripts/package-app.sh
+      - name: Record candidate checksum and exact tested revision
+        run: |
+          (cd macos/dist && shasum -a 256 -c SHA256.txt)
+          python macos/scripts/release_gate.py macos/engine/reports --dist macos/dist --revision "$(git rev-parse HEAD)"
+      - name: Upload CPU development release candidate only after required gates
+        uses: actions/upload-artifact@v4
+        with:
+          name: Music-Studio-Pro-Mac-ARM64-regression-candidate
+          path: |
+            macos/dist/*.dmg
+            macos/dist/SHA256.txt
+            macos/engine/reports/release-candidate.json
+          if-no-files-found: error
+      - name: Upload aggregate regression reports even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-phase6e-regression-evidence
+          path: macos/engine/reports/*.json
+          if-no-files-found: warn
