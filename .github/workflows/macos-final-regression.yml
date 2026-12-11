@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   final-regression:
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 360
     env:
       PYTHONUNBUFFERED: '1'
@@ -22,6 +22,7 @@ jobs:
         run: |
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
           sw_vers
           xcodebuild -version
           sysctl -n hw.memsize hw.logicalcpu
