@@ -25,7 +25,7 @@ jobs:
           swift macos/native/metal_probe.swift > macos/engine/reports/metal.json
       - name: Verify safe graph rewrite and evaluation policy
         working-directory: macos/engine
-        run: python -m unittest -v test_coreml_graph_opt test_coreml_evaluation test_runtime_profile
+        run: python -m unittest -v test_coreml_graph_opt test_coreml_evaluation test_runtime_profile test_roformer
       - name: Restore pinned SW and independent reference
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
