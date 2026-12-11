@@ -30,6 +30,9 @@ import StudioCore
     @State private var jobToken:JobCancellation?
     @State private var jobProgress:AIProgress?
     @State private var cancelling=false
+    @State private var analyses:[String:StemAnalysis]=[:]
+    @State private var bpm=120.0
+    @State private var midiKey=""
 
     private func projectStore() throws -> ProjectStore {
         try ProjectStore(root: StudioPaths.root().appendingPathComponent("Projects"))
@@ -53,8 +56,8 @@ import StudioCore
             let a = try AudioInfo(url: url)
             player?.stop(); player = try AVAudioPlayer(contentsOf: url)
             current = p
-            stems=nil;chosenTargets=[];drumsep=false
-            do {stems=try AIJob.load(project:url.deletingLastPathComponent())}
+            stems=nil;analyses=[:];chosenTargets=[];drumsep=false
+            do {stems=try AIJob.load(project:url.deletingLastPathComponent());analyses=try AnalysisStore.load(project:url.deletingLastPathComponent(),stems:stems)}
             catch {status="Saved AI stems unavailable: "+error.localizedDescription;return}
             info = String(format: "%.1f s · %.0f Hz · %d channels", a.seconds,a.sampleRate,a.channels)
             status = "Project opened: " + p.name
@@ -141,11 +144,85 @@ import StudioCore
                     let result=try await Task.detached(priority:.userInitiated) {
                         try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token)
                     }.value
-                    stems=result;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
+                    stems=result;analyses=analyses.filter{result.active.values.contains($0.key)};status="Completed: "+String(result.active.count)+" active stems. Saved to project."
                 } catch is CancellationError {status="Cancelled. Previous project stems preserved."}
                 catch {status=error.localizedDescription}
             }
         } catch {status=error.localizedDescription}
+    }
+    private var analysisConfigured:Bool {engineConfigured && !originalAPK.isEmpty}
+    private func analyze(_ source:String,mode:AnalysisMode) {
+        guard !busy,let p=current,analysisConfigured else{return}
+        do {
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/desktop_transcription.py"),
+                  FileManager.default.fileExists(atPath:script.path) else{throw StudioError.invalid("Missing analysis worker")}
+            let job=try AnalysisStore.makeDirectory(project:root)
+            let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
+            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK,tempo=bpm,key=midiKey.trimmingCharacters(in:.whitespacesAndNewlines)
+            jobToken=token;jobProgress=nil;cancelling=false;busy=true;player?.stop()
+            status="Preparing "+mode.rawValue+"…"
+            Task {
+                let poll=Task { @MainActor in
+                    while !Task.isCancelled {
+                        if let data=try? Data(contentsOf:job.appendingPathComponent("progress.json")),
+                           let update=try? JSONDecoder().decode(AIProgress.self,from:data) {jobProgress=update}
+                        try? await Task.sleep(nanoseconds:250_000_000)
+                    }
+                }
+                defer {poll.cancel();busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                do {
+                    analyses=try await Task.detached(priority:.userInitiated) {
+                        try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:tempo,key:key,token:token)
+                    }.value
+                    status="Analysis complete. Result saved to project."
+                } catch is CancellationError {status="Cancelled. Previous results preserved."}
+                catch {status=error.localizedDescription}
+            }
+        } catch {status=error.localizedDescription}
+    }
+    private func exportMIDI(_ path:String,name:String) {
+        do {
+            guard let p=current else{return}
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let file=try AnalysisStore.midiURL(path,project:root)
+            let panel=NSSavePanel();panel.nameFieldStringValue=name+".mid"
+            guard panel.runModal() == .OK,let destination=panel.url else{return}
+            if destination.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path+"/") {
+                throw StudioError.invalid("Choose a location outside the private project")
+            }
+            try Data(contentsOf:file).write(to:destination,options:.atomic)
+            status="MIDI exported."
+        } catch {status=error.localizedDescription}
+    }
+    @ViewBuilder private func analysisRow(name:String,path:String)->some View {
+        VStack(alignment:.leading,spacing:6) {
+            HStack {
+                Text(name).font(.headline)
+                Spacer()
+                Button("Play"){playStem(path)}
+                Button("Convert to MIDI"){analyze(path,mode:.midi)}.disabled(!analysisConfigured)
+                Button("Identify Instruments"){analyze(path,mode:.identify)}.disabled(!analysisConfigured)
+            }
+            if let record=analyses[path] {
+                if let midi=record.midi,let file=record.midiPath {
+                    HStack {
+                        Text(String(midi.noteCount)+" notes · "+String(format:"%.0f BPM",midi.bpm)+(midi.key.isEmpty ? "" : " · "+midi.key))
+                        Button("Export MIDI…"){exportMIDI(file,name:name)}
+                    }.font(.caption)
+                }
+                if let identified=record.identification {
+                    DisclosureGroup("Instrument estimates ("+String(identified.hits.count)+")") {
+                        if identified.hits.isEmpty {Text("No instrument scores reached the reporting threshold.")}
+                        ForEach(Array(identified.hits.enumerated()),id:\.offset) {entry in
+                            Text(entry.element.label+" · "+entry.element.model+" · "+String(format:"%.1f%%",entry.element.score*100))
+                        }
+                        Text("Model scores are estimates, not calibrated probabilities of correct identification.").font(.caption)
+                    }
+                }
+            }
+            Divider()
+        }
     }
     @ViewBuilder private var separationControls:some View {
         if !engineConfigured {
@@ -154,12 +231,15 @@ import StudioCore
         Button("Separate Six Main Stems") {startAI(refinement:false)}.disabled(current==nil || !engineConfigured)
         if let result=stems {
             Text("Active stems").font(.headline)
-            ForEach(result.active.keys.sorted(),id:\.self) { name in
-                HStack {
-                    Text(name)
-                    Spacer()
-                    Button("Play") {if let path=result.active[name] {playStem(path)}}
-                }
+            HStack {
+                Text("MIDI tempo")
+                Stepper(String(format:"%.0f BPM",bpm),value:$bpm,in:20...300,step:1)
+                TextField("Optional key (C major)",text:$midiKey)
+            }
+            Text("Tempo and key are user-entered metadata, not detected automatically.").font(.caption)
+            if !analysisConfigured {Text("Choose the original release APK in AI Engines to enable MIDI and identification.").foregroundStyle(.secondary)}
+            ForEach(result.active.keys.sorted(),id:\.self) {name in
+                if let path=result.active[name] {analysisRow(name:name,path:path)}
             }
             DisclosureGroup("Preserved original six stems") {
                 ForEach(result.base.keys.sorted(),id:\.self) {name in
@@ -181,7 +261,7 @@ import StudioCore
                 .disabled(!engineConfigured || (chosenTargets.isEmpty && !drumsep))
             Text("Refinement replaces the active list only on success; original stems remain. Wind is parity-tested; other specialist models still need runtime testing.").font(.caption).foregroundStyle(.secondary)
         }
-        Text("MIDI, instrument replacement and final mix remain under development.").foregroundStyle(.secondary)
+        Text("Instrument replacement and final mix remain under development.").foregroundStyle(.secondary)
     }
     @ViewBuilder private var engineSetup:some View {
         Text("Offline development runtime").font(.title2)
@@ -190,7 +270,7 @@ import StudioCore
         TextField("Full path to venv/bin/python",text:$pythonPath).textFieldStyle(.roundedBorder)
         Button("Choose verified assets folder",action:pickFolder)
         Text(assetsPath.isEmpty ? "Not configured":assetsPath).textSelection(.enabled).font(.caption)
-        Button("Choose pinned original release APK (specialists only)") {if let u=pick("Choose exact original-release.apk").first {originalAPK=u.path}}
+        Button("Choose pinned original release APK (specialists, MIDI, identification)") {if let u=pick("Choose exact original-release.apk").first {originalAPK=u.path}}
         Text(originalAPK.isEmpty ? "Not configured":originalAPK).textSelection(.enabled).font(.caption)
         Text("Expected folders: models/sw, models/drumsep_v2.onnx, specialists/<target>/model-manifest.json and <target>-production.onnx. The worker checks pinned checksums before inference.")
         Text("CPU-only baseline. Core ML acceleration and physical M4 benchmarks are pending.").foregroundStyle(.secondary)

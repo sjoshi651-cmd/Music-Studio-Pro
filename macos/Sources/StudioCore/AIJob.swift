@@ -74,6 +74,28 @@ public enum AIJob {
         try FileManager.default.createDirectory(at:job,withIntermediateDirectories:true)
         return job
     }
+    public static func executeWorker(python:URL,script:URL,config:URL,job:URL,token:JobCancellation) throws {
+        let fm=FileManager.default
+        if token.isCancelled {throw CancellationError()}
+        let logURL=job.appendingPathComponent("worker.log")
+        guard fm.createFile(atPath:logURL.path,contents:nil) else {throw StudioError.invalid("Cannot create worker log")}
+        let log=try FileHandle(forWritingTo:logURL)
+        defer {try? log.close()}
+        let process=Process()
+        process.executableURL=python
+        process.arguments=["-E","-s","-u",script.path,config.path]
+        process.currentDirectoryURL=job
+        process.standardOutput=log;process.standardError=log
+        try process.run()
+        process.waitUntilExit()
+        if token.isCancelled {throw CancellationError()}
+        guard process.terminationStatus==0 else {
+            let reader=try FileHandle(forReadingFrom:logURL);defer{try? reader.close()}
+            let size=try reader.seekToEnd();try reader.seek(toOffset:size>4096 ? size-4096:0)
+            let message=String(decoding:try reader.readToEnd() ?? Data(),as:UTF8.self)
+            throw StudioError.invalid("AI worker failed: "+message)
+        }
+    }
     public static func run(source:URL,project:URL,job:URL,python:URL,script:URL,assets:URL,
                            previous:StemResult?,targets:[String],drumsep:Bool,originalAPK:String,
                            token:JobCancellation) throws -> StemResult {
@@ -92,24 +114,7 @@ public enum AIJob {
         if token.isCancelled {throw CancellationError()}
         let configURL=job.appendingPathComponent("job.json")
         try JSONSerialization.data(withJSONObject:config).write(to:configURL,options:.atomic)
-        let logURL=job.appendingPathComponent("worker.log")
-        guard fm.createFile(atPath:logURL.path,contents:nil) else {throw StudioError.invalid("Cannot create worker log")}
-        let log=try FileHandle(forWritingTo:logURL)
-        defer {try? log.close()}
-        let process=Process()
-        process.executableURL=python
-        process.arguments=["-E","-s","-u",script.path,configURL.path]
-        process.currentDirectoryURL=job
-        process.standardOutput=log;process.standardError=log
-        try process.run()
-        process.waitUntilExit()
-        if token.isCancelled {throw CancellationError()}
-        guard process.terminationStatus==0 else {
-            let reader=try FileHandle(forReadingFrom:logURL);defer{try? reader.close()}
-            let size=try reader.seekToEnd();try reader.seek(toOffset:size>4096 ? size-4096:0)
-            let message=String(decoding:try reader.readToEnd() ?? Data(),as:UTF8.self)
-            throw StudioError.invalid("AI worker failed: "+message)
-        }
+        try executeWorker(python:python,script:script,config:configURL,job:job,token:token)
         let result=try JSONDecoder().decode(StemResult.self,from:Data(contentsOf:job.appendingPathComponent("result.json")))
         try validate(result,project:project)
         if token.isCancelled {throw CancellationError()}

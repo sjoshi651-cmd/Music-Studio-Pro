@@ -2,7 +2,7 @@ name: Music Studio Pro macOS native MIDI and instrument identification
 on:
   push:
     branches: [macos-m4-native]
-    paths: ['macos/engine/transcription.py', 'macos/engine/test_transcription.py', 'macos/engine/transcription_smoke.py', 'macos/engine/transcribe_cli.py', '.github/workflows/macos-transcription.yml']
+    paths: ['macos/engine/transcription.py', 'macos/engine/test_transcription.py', 'macos/engine/transcription_smoke.py', 'macos/engine/transcribe_cli.py', 'macos/engine/desktop_transcription.py', 'macos/engine/test_desktop_transcription.py', '.github/workflows/macos-transcription.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,7 +23,7 @@ jobs:
           python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
       - name: Test rational-clock resampling, polyphony, bends and MIDI metadata
         working-directory: macos/engine
-        run: python -m unittest -v test_transcription
+        run: python -m unittest -v test_transcription test_desktop_transcription
       - name: Verify pinned models and run actual Basic Pitch, PANNs and YAMNet
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}

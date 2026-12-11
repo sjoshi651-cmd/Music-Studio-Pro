@@ -77,3 +77,6 @@ python transcribe_cli.py --models /path/to/VerifiedAssets/models --original-apk 
 ```
 
 The Phase 3A workflow checks resampling, polyphony, MIDI metadata and the real three model smoke tests on synthetic tones, not independent waveform/logit parity or real-song transcription/classification accuracy. Desktop per-stem MIDI and identification controls and packaging remain pending. Android source is unchanged.
+
+## Phase 3B — desktop analysis
+Every active stem has Convert to MIDI and Identify Instruments controls. Optional user-entered tempo/key metadata, note count, MIDI export and independent classifier estimates are persisted in stem-analysis.json by exact active source path. New separation paths do not reuse stale results. A failed or cancelled analysis leaves the previous index intact. The packaged app still needs the external verified Python environment, model files and pinned original APK. No MIDI audio synthesis, automatic tempo/key detection, checkpoint resume, physical-M4 GUI automation or final runtime bundling yet.

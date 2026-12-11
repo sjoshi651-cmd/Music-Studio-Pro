@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
+import shutil
 import tempfile
 import time
 import wave
@@ -24,7 +26,6 @@ def main(report):
         download(drive,"1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi",apk,APK_SHA)
         with zipfile.ZipFile(apk) as z:extract(z,"assets/models/",MODELS,root/"models")
         assets=verify_assets(root/"models",apk)
-        apk.unlink()
         def tone(path,rate,samples):
             with wave.open(str(path),"wb") as f:
                 f.setparams((1,2,rate,len(samples),"NONE","not compressed"))
@@ -47,6 +48,24 @@ def main(report):
         hits,summary=identify(classifier,assets)
         classifier_seconds=time.monotonic()-before
         result={"basic_pitch":{"notes":len(notes),"A4_detected":True,"midi_bytes":midi.stat().st_size,"seconds":midi_seconds},"classifiers":summary,"classifier_seconds":classifier_seconds,"instrument_hits":hits,"scope":"real models on synthetic tones; no independent reference logits or real-song accuracy benchmark"}
+        project=root/"project"
+        stem=project/"AIJobs/test/stems/piano.wav"
+        stem.parent.mkdir(parents=True)
+        shutil.copyfile(pitch,stem)
+        for mode in ("midi","identify"):
+            job=project/"AnalysisJobs"/mode
+            job.mkdir(parents=True)
+            config={"project":str(project),"source":str(stem.relative_to(project)),"assets":str(root),"original_apk":str(apk),"mode":mode,"bpm":90,"key":"C major"}
+            path=job/"job.json"
+            path.write_text(json.dumps(config))
+            subprocess.run([sys.executable,"-E","-s","-u",str(Path(__file__).with_name("desktop_transcription.py")),str(path)],check=True)
+            payload=json.loads((job/"result.json").read_text())
+            require(json.loads((job/"progress.json").read_text())["stage"]=="Complete","Incomplete desktop analysis")
+            if mode=="midi":
+                require(payload["noteCount"]>=1 and payload["bpm"]==90 and payload["key"]=="C major" and (job/"stem.mid").read_bytes().startswith(b"MThd"),"Invalid desktop MIDI")
+            else:
+                require(set(payload["models"])==set(summary),"Invalid desktop classification")
+        result["desktop_worker_protocol"]="passed for both modes"
         report.write_text(json.dumps(result,indent=2))
         print(json.dumps(result,indent=2),flush=True)
 
