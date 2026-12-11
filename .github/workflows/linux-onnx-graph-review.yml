@@ -1,0 +1,56 @@
+name: Linux ONNX graph review and independent CPU parity
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/linux-onnx-graph-review.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-onnx-graph-review
+  cancel-in-progress: false
+jobs:
+  graph-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Require Linux x86_64
+        run: test "$(uname -sm)" = "Linux x86_64"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install exact CPU runtime
+        run: |
+          mkdir -p "$RUNNER_TEMP/graph-review/reports"
+          echo "GRAPH_ROOT=$RUNNER_TEMP/graph-review" >> "$GITHUB_ENV"
+          python -m pip install -r macos/engine/requirements.txt onnx==1.19.1 google-api-python-client google-auth
+          python -c 'import numpy as n,onnxruntime as o,onnx; assert n.__version__=="2.2.6" and o.__version__=="1.32.0" and onnx.__version__=="1.19.1"'
+      - name: Safe rewrite and regression unit tests
+        working-directory: macos/engine
+        run: |
+          python -m unittest -v test_coreml_graph_opt test_roformer test_runtime_profile
+      - name: Restore exact SW graph and independent reference bytes
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/restore_parity_inputs.py "$GRAPH_ROOT/input"
+      - name: Original CPU parity and isolated memory speed baseline
+        timeout-minutes: 10
+        run: PYTHONPATH=macos/engine python macos/scripts/linux_graph_review.py original "$GRAPH_ROOT/input/sw" "$GRAPH_ROOT/input/fixtures" "$GRAPH_ROOT/reports" "$GRAPH_ROOT/candidate"
+      - name: Review static graph and create isolated safe CPU candidate
+        timeout-minutes: 12
+        run: PYTHONPATH=macos/engine python macos/scripts/linux_graph_review.py build "$GRAPH_ROOT/input/sw" "$GRAPH_ROOT/input/fixtures" "$GRAPH_ROOT/reports" "$GRAPH_ROOT/candidate"
+      - name: Derived CPU graph independent six-stem reference parity
+        timeout-minutes: 10
+        run: PYTHONPATH=macos/engine python macos/scripts/linux_graph_review.py candidate "$GRAPH_ROOT/input/sw" "$GRAPH_ROOT/input/fixtures" "$GRAPH_ROOT/reports" "$GRAPH_ROOT/candidate"
+      - name: Compare actual masks waveforms and verify original graph integrity
+        run: PYTHONPATH=macos/engine python macos/scripts/linux_graph_review.py compare "$GRAPH_ROOT/input/sw" "$GRAPH_ROOT/input/fixtures" "$GRAPH_ROOT/reports" "$GRAPH_ROOT/candidate"
+      - name: Upload aggregate JSON evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-onnx-graph-review-evidence
+          path: ${{ runner.temp }}/graph-review/reports/*.json
+          if-no-files-found: warn
