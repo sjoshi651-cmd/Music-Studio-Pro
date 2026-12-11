@@ -1,3 +1,4 @@
+# Standalone Linux CPU diagnostics; no Mac release artifact.
 name: Linux comprehensive Mac project diagnostic (CPU only)
 on:
   push:
