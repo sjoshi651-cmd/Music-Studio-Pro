@@ -36,6 +36,17 @@ class Tests(unittest.TestCase):
                 np.testing.assert_allclose(z[0,0,4*13+2*c:4*13+2*c+2],[v.real,v.imag],atol=1e-5)
             m=np.zeros_like(z);m[...,::2]=1
             self.assertLess(relative(dsp.reconstruct(z,m),audio),1e-6)
+    def test_batched_fft_matches_baseline(self):
+        rng=np.random.default_rng(12)
+        for samples in (4096,176400,441000):
+            for normalized,zero_dc in ((False,True),(True,False)):
+                spec=Spec(samples,512,2048,normalized,zero_dc)
+                baseline=Spectral(spec);bounded=Spectral(spec,64)
+                audio=rng.normal(0,.1,(2,samples)).astype(np.float32)
+                a=baseline.encode(audio);b=bounded.encode(audio)
+                np.testing.assert_array_equal(a,b)
+                mask=rng.normal(0,.3,a.shape).astype(np.float32)
+                np.testing.assert_array_equal(baseline.reconstruct(a,mask),bounded.reconstruct(b,mask))
     def test_overlap_lengths_and_cancellation(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);src=root/"input.wav"

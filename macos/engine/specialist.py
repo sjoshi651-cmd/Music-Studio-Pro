@@ -44,14 +44,27 @@ def validate_targets(targets,drumsep=False):
     for t in targets:
         require(not (GROUPS.get(t,set())&set(targets)),"Overlapping group and individual target")
 
-def validate_catalog(catalog):
-    require(catalog["source_run"]==EVIDENCE_RUN and catalog["android_verified"] is True,"Unapproved catalog")
+def validate_metadata(catalog):
+    """Structural audit only; raw repository metadata does NOT approve a model."""
     models=catalog["models"]
     require(len(models)==53 and {m["target"] for m in models}==TARGETS,"Wrong specialist catalog targets")
+    ids=[]
     for m in models:
+        require(all(isinstance(m[k],str) and re.fullmatch("[a-f0-9]{64}",m[k]) for k in ("onnx_sha256","manifest_sha256")),"Invalid digest")
+        require(type(m["onnx_bytes"]) is int and 0<m["onnx_bytes"]<=800*1024*1024,"Invalid model size")
+        for key in ("model_file_id","manifest_file_id"):
+            require(isinstance(m[key],str) and re.fullmatch("[A-Za-z0-9_-]+",m[key]),"Invalid model file ID")
+            ids.append(m[key])
+    require(len(set(ids))==106,"Repeated model or manifest file ID")
+    return catalog
+
+def validate_catalog(catalog):
+    require(catalog["source_run"]==EVIDENCE_RUN and catalog["android_verified"] is True,"Unapproved catalog")
+    validate_metadata(catalog)
+    require(catalog["runtime_profile"]=="mobile-fp32-q32-4s-v1","Unapproved catalog profile")
+    for m in catalog["models"]:
         require(m["android_verified"] is True and m["android_evidence_run"]==EVIDENCE_RUN,"Unapproved model record")
-        require(all(re.fullmatch("[a-f0-9]{64}",m[k]) for k in ("onnx_sha256","manifest_sha256")),"Invalid digest")
-        require(0<m["onnx_bytes"]<=800*1024*1024,"Invalid model size")
+        require(m["runtime_profile"]==catalog["runtime_profile"] and re.fullmatch("[a-f0-9]{64}",m["checkpoint_sha256"]),"Invalid catalog checkpoint/profile")
     return catalog
 
 def read_catalog_from_verified_zip(z):
@@ -74,11 +87,8 @@ def verify_specialist(root,catalog,target):
     require(m["sample_rate"]==44100 and m["channels"]==2,"Invalid audio spec")
     st=m["stft"]
     require(st["n_fft"]==2048 and st["hop_length"]==512 and st["win_length"]==2048 and st["normalized"] is False and m["zero_dc"] is True,"Invalid specialist STFT")
-    profile=m.get("runtime_profile","")
-    if profile=="mobile-fp32-q32-4s-v1":
-        require(m["audio_samples"]==176400 and re.fullmatch("[a-f0-9]{64}",m["checkpoint_sha256"]) and 0<=m["attention_relative_l2"]<=.0002,"Invalid mobile export")
-    else:
-        require(profile=="" and m["audio_samples"]==441000,"Invalid specialist profile")
+    require(m.get("runtime_profile")==record["runtime_profile"] and m["checkpoint_sha256"]==record["checkpoint_sha256"],"Catalog/manifest checkpoint or profile mismatch")
+    require(m["audio_samples"]==176400 and 0<=m["attention_relative_l2"]<=.0002,"Invalid mobile export")
     require(m["onnx_sha256"]==record["onnx_sha256"] and m["onnx_bytes"]==record["onnx_bytes"],"Inconsistent graph record")
     require(0<=m["mask_error"]<=.001 and 0<=m["waveform_error"]<=.001,"Original parity evidence failed")
     spec=Spec(m["audio_samples"],512,2048,False,True)

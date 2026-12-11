@@ -44,8 +44,10 @@ class Spec:
         return (1, self.frames, (self.n//2+1)*4)
 
 class Spectral:
-    def __init__(self, spec):
+    def __init__(self, spec, batch_frames=0):
+        require(isinstance(batch_frames,int) and batch_frames>=0,"Invalid FFT batch size")
         self.s = spec
+        self.batch_frames = batch_frames
         self.window = 0.5 - 0.5*np.cos(2*np.pi*np.arange(spec.n)/spec.n)
         self.norm = np.zeros(spec.samples+spec.n, dtype=np.float64)
         for t in range(spec.frames):
@@ -58,6 +60,15 @@ class Spectral:
         require(audio.shape == (2,s.samples) and np.isfinite(audio).all(), "Bad PCM window")
         padded = np.pad(audio, ((0,0),(s.n//2,s.n//2)), mode="reflect")
         frames = np.lib.stride_tricks.sliding_window_view(padded,s.n,axis=1)[:,::s.hop,:]
+        if self.batch_frames:
+            out=np.empty(s.shape,dtype=np.float32)
+            layout=out.reshape(s.frames,s.n//2+1,2,2)
+            for start in range(0,s.frames,self.batch_frames):
+                end=min(start+self.batch_frames,s.frames)
+                z=np.fft.rfft(frames[:,start:end,:]*self.window,axis=-1,norm="ortho" if s.normalized else "backward").transpose(1,2,0)
+                layout[start:end,...,0]=z.real
+                layout[start:end,...,1]=z.imag
+            return out
         fft = np.fft.rfft(frames*self.window, axis=-1, norm="ortho" if s.normalized else "backward")
         # frame, frequency, channel, real/imag: same as Android and PyTorch export.
         z = fft.transpose(1,2,0)
@@ -67,6 +78,23 @@ class Spectral:
     def reconstruct(self, spectral, mask):
         s = self.s
         require(spectral.shape == mask.shape == s.shape and np.isfinite(mask).all(), "Invalid mask")
+        if self.batch_frames:
+            # Bound intermediate FFT allocations; preserve double precision and overlap order.
+            a=spectral.reshape(s.frames,s.n//2+1,2,2)
+            b=mask.reshape(a.shape)
+            result=np.zeros((2,s.samples+s.n),dtype=np.float64)
+            for start in range(0,s.frames,self.batch_frames):
+                end=min(start+self.batch_frames,s.frames)
+                aa=a[start:end].astype(np.float64)
+                bb=b[start:end].astype(np.float64)
+                z=(aa[...,0]+1j*aa[...,1])*(bb[...,0]+1j*bb[...,1])
+                if s.zero_dc:z[:,0,:]=0
+                frames=np.fft.irfft(z.transpose(2,0,1),n=s.n,axis=-1,norm="ortho" if s.normalized else "backward")
+                for i,t in enumerate(range(start,end)):
+                    result[:,t*s.hop:t*s.hop+s.n]+=frames[:,i,:]*self.window
+            out=(result[:,s.n//2:s.n//2+s.samples]/self.norm).astype(np.float32)
+            require(np.isfinite(out).all(),"Nonfinite waveform")
+            return out
         a = spectral.reshape(s.frames,s.n//2+1,2,2).astype(np.float64)
         b = mask.reshape(a.shape).astype(np.float64)
         z = (a[...,0]+1j*a[...,1])*(b[...,0]+1j*b[...,1])
@@ -108,9 +136,9 @@ class Engine:
 
     def _open(self, graph, spec, names, threads, profile=None):
         import onnxruntime as ort
-        self.dsp = Spectral(spec)
         self.names = names
         p = profile or Profile("baseline",max(1,min(threads,os.cpu_count() or 1)))
+        self.dsp = Spectral(spec,p.fft_batch_frames)
         self.profile = p
         self.session = ort.InferenceSession(str(graph),sess_options=configure(ort,p),providers=providers(ort,p))
         require(p.provider in self.session.get_providers(),"Requested provider did not initialize")
@@ -188,6 +216,7 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
                 dst.setparams((2,2,44100,total,"NONE","not compressed"))
             tail=np.zeros((len(stems),2,overlap),dtype=np.float32)
             ramp=(np.arange(overlap,dtype=np.float32)+1)/(overlap+1)
+            inverse_ramp=1-ramp
             audio=np.zeros((2,samples),dtype=np.float32)
             start=0
             before=time.monotonic()
@@ -200,7 +229,7 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
                 raw=src.readframes(valid)
                 require(len(raw)==valid*4,"Truncated input")
                 audio.fill(0)
-                audio[:,:valid]=np.frombuffer(raw,dtype="<i2").reshape(valid,2).T/32768.0
+                np.divide(np.frombuffer(raw,dtype="<i2").reshape(valid,2).T,32768.0,out=audio[:,:valid])
                 count=0
                 for k,wav in enumerate(engine.waveforms(audio)):
                     if cancelled(): raise InterruptedError("Cancelled")
@@ -208,7 +237,7 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
                     count+=1
                     if start:
                         n=min(overlap,emit)
-                        wav[:,:n]=tail[k,:,:n]*(1-ramp[:n])+wav[:,:n]*ramp[:n]
+                        wav[:,:n]=tail[k,:,:n]*inverse_ramp[:n]+wav[:,:n]*ramp[:n]
                     pcm=np.floor(np.clip(wav[:,:emit],-1,1)*32767+.5).T.astype("<i2")
                     streams[k].writeframesraw(pcm.tobytes())
                     if not last: tail[k]=wav[:,stride:]

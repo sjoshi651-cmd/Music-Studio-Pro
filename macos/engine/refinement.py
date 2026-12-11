@@ -31,10 +31,13 @@ def residual(parent,children,output,cancelled=lambda:False):
             while remaining:
                 if cancelled():raise InterruptedError("Cancelled")
                 n=min(8192,remaining)
-                blocks=[r.readframes(n) for r in readers]
-                require(all(len(b)==n*4 for b in blocks),"Truncated PCM")
-                value=np.frombuffer(blocks[0],dtype="<i2").astype(np.int64)
-                for b in blocks[1:]:value-=np.frombuffer(b,dtype="<i2").astype(np.int64)
+                raw=readers[0].readframes(n)
+                require(len(raw)==n*4,"Truncated PCM")
+                value=np.frombuffer(raw,dtype="<i2").astype(np.int64)
+                for reader in readers[1:]:
+                    raw=reader.readframes(n)
+                    require(len(raw)==n*4,"Truncated PCM")
+                    value-=np.frombuffer(raw,dtype="<i2")
                 require(np.all((value>=-32768)&(value<=32767)),"Residual exceeds PCM16 range; preserve parent instead")
                 dst.writeframesraw(value.astype("<i2").tobytes())
                 remaining-=n
@@ -59,6 +62,9 @@ def refine(base,targets,open_specialist,output,open_drum=None,cancelled=lambda:F
     grouped={}
     for target in targets:grouped.setdefault(parent_for(target),[]).append(target)
     if open_drum is not None:grouped["drums"]=[]
+    # Reserve a lower bound for every child and parent residual before opening models.
+    outputs=len(targets)+(4 if open_drum is not None else 0)+len(grouped)
+    require(shutil.disk_usage(output.parent).free>=outputs*(44+4*lengths[0])+16*1024*1024,"Insufficient disk space for refinement")
     output.mkdir()
     active=dict(base)
     try:

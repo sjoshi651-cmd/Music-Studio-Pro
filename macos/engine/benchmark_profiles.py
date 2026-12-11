@@ -24,7 +24,7 @@ def run(root,fixtures,name,repeats):
         samples.append(time.monotonic()-start)
         del outputs
     del engine;gc.collect()
-    return {"profile":name,"threads":p.threads,"extended":p.extended,"provider_requested":p.provider,"load_seconds":load,"window_seconds":samples,"median_seconds":statistics.median(samples),"max_reference_relative_l2":max(max(v.values()) for v in metrics["stems"].values())}
+    return {"profile":name,"threads":p.threads,"extended":p.extended,"fft_batch_frames":p.fft_batch_frames,"provider_requested":p.provider,"load_seconds":load,"window_seconds":samples,"median_seconds":statistics.median(samples),"max_reference_relative_l2":max(max(v.values()) for v in metrics["stems"].values())}
 
 def main():
     a=argparse.ArgumentParser()

@@ -98,13 +98,14 @@ public enum AIJob {
     }
     public static func run(source:URL,project:URL,job:URL,python:URL,script:URL,assets:URL,
                            previous:StemResult?,targets:[String],drumsep:Bool,originalAPK:String,
-                           token:JobCancellation) throws -> StemResult {
+                           token:JobCancellation,runtimeProfile:String="baseline") throws -> StemResult {
         let fm=FileManager.default
         var success=false
         defer {if !success {try? fm.removeItem(at:job)}}
         guard fm.isExecutableFile(atPath:python.path),fm.fileExists(atPath:script.path) else {throw StudioError.invalid("Choose the configured ARM64 Python executable")}
         if token.isCancelled {throw CancellationError()}
-        var config:[String:Any]=["mode":previous==nil ? "sw":"refine","project":project.path,"assets":assets.path,"targets":targets,"drumsep":drumsep,"original_apk":originalAPK]
+        guard ["baseline","tuned"].contains(runtimeProfile) else {throw StudioError.invalid("Unknown CPU profile")}
+        var config:[String:Any]=["runtime_profile":runtimeProfile,"mode":previous==nil ? "sw":"refine","project":project.path,"assets":assets.path,"targets":targets,"drumsep":drumsep,"original_apk":originalAPK]
         if let previous=previous {
             try validate(previous,project:project)
             config["base"]=previous.base

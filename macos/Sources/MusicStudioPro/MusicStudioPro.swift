@@ -22,6 +22,7 @@ import StudioCore
     @State private var confirmRemoval = false
     @State private var tab: String? = "Studio"
     @AppStorage("aiPythonPath") private var pythonPath=""
+    @AppStorage("aiCPUProfile") private var cpuProfile="baseline"
     @AppStorage("aiAssetsPath") private var assetsPath=""
     @AppStorage("aiOriginalAPK") private var originalAPK=""
     @State private var stems:StemResult?
@@ -142,6 +143,7 @@ import StudioCore
             let job=try AIJob.makeDirectory(project:root)
             let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
             let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK
+            let selectedProfile=cpuProfile=="tuned" ? "tuned":"baseline"
             jobToken=token;jobProgress=nil;cancelling=false;busy=true
             player?.stop()
             status=refinement ? "Preparing refinement…" : "Converting audio to stereo 44.1 kHz…"
@@ -158,7 +160,7 @@ import StudioCore
                 defer {poll.cancel();busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
                 do {
                     let result=try await Task.detached(priority:.userInitiated) {
-                        try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token)
+                        try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token,runtimeProfile:selectedProfile)
                     }.value
                     stems=result;mixExcluded.formIntersection(Set(result.active.values));finalMix=nil;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};bestHistories=bestHistories.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
                 } catch is CancellationError {status="Cancelled. Previous project stems preserved."}
@@ -578,7 +580,11 @@ import StudioCore
         Button("Choose native FluidSynth helper"){if let u=pick("Choose compiled studio-synth executable").first{helperPath=u.path}}
         TextField("Full path to studio-synth",text:$helperPath).textFieldStyle(.roundedBorder)
         Text("The development helper needs native Homebrew FluidSynth installed. See bundled Engine README.").font(.caption)
-        Text("CPU-only baseline. Core ML acceleration and physical M4 benchmarks are pending.").foregroundStyle(.secondary)
+        Picker("Separation CPU profile",selection:$cpuProfile) {
+            Text("Verified baseline").tag("baseline")
+            Text("Memory-bounded tuning (experimental)").tag("tuned")
+        }.disabled(busy)
+        Text("Tuned profile uses bounded FFT batches and RAM-based thread limits for SW and specialist separation. Real-model parity and physical M4 speed are pending. DrumSep and Core ML defaults are unchanged.").font(.caption).foregroundStyle(.secondary)
     }
 
     var body: some View {

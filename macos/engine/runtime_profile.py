@@ -13,6 +13,7 @@ class Profile:
     model_format:str="MLProgram"
     compute_units:str="CPUAndGPU"
     cache_dir:str|None=None
+    fft_batch_frames:int=0
 
 def memory_bytes():
     try:return int(subprocess.check_output(["/usr/sbin/sysctl","-n","hw.memsize"],text=True,timeout=2).strip())
@@ -24,7 +25,7 @@ def profile(name="baseline",cores=None,memory=None):
     if name=="tuned":
         memory=memory_bytes() if memory is None else memory
         # Keep memory-safe settings; do not assume available unified memory.
-        return Profile(name,min(6 if memory>=16*1024**3 else 4,cores),memory>=16*1024**3)
+        return Profile(name,min(6 if memory>=16*1024**3 else 3 if memory>=8*1024**3 else 2,cores),memory>=16*1024**3,fft_batch_frames=64)
     if name in ("coreml-probe","coreml-neuralnetwork"):
         return Profile(name,min(4,cores),False,"CoreMLExecutionProvider",model_format="NeuralNetwork" if name=="coreml-neuralnetwork" else "MLProgram")
     raise ValueError("Unknown runtime profile")
