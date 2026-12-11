@@ -31,16 +31,29 @@ def rewrite(model,shapes):
     before=len(g.node)
     zero_before={n for n,(_,s) in shapes.items() if 0 in s}
     removed_inputs=0;rewritten=0
+    review=Counter()
     for n in g.node:
-        if n.op_type!="Concat" or len(n.output)!=1 or n.output[0] not in shapes or not n.input or any(x not in shapes for x in n.input):continue
+        if n.op_type!="Concat":continue
+        review["concat_total"]+=1
+        if len(n.output)!=1 or not n.input:
+            review["invalid_arity"]+=1;continue
+        if n.output[0] not in shapes or any(x not in shapes for x in n.input):
+            review["missing_static_shape"]+=1;continue
         axis=next((a.i for a in n.attribute if a.name=="axis"),None)
         dtype,out=shapes[n.output[0]]
-        if axis is None or not out or not -len(out)<=axis<len(out):continue
+        if axis is None or not out or not -len(out)<=axis<len(out):
+            review["invalid_axis"]+=1;continue
         axis%=len(out)
-        if not all(t==dtype and len(s)==len(out) and all(s[i]==out[i] for i in range(len(out)) if i!=axis) for t,s in (shapes[x] for x in n.input)):continue
-        if sum(shapes[x][1][axis] for x in n.input)!=out[axis]:continue
+        if not all(t==dtype and len(s)==len(out) and all(s[i]==out[i] for i in range(len(out)) if i!=axis) for t,s in (shapes[x] for x in n.input)):
+            review["incompatible_static_shapes"]+=1;continue
+        if sum(shapes[x][1][axis] for x in n.input)!=out[axis]:
+            review["axis_extent_mismatch"]+=1;continue
         keep=[x for x in n.input if shapes[x][1][axis]!=0]
-        if not keep or len(keep)==len(n.input):continue
+        if not keep:
+            review["all_inputs_empty"]+=1;continue
+        if len(keep)==len(n.input):
+            review["no_empty_axis_input"]+=1;continue
+        review["safe_rewrite"]+=1
         removed_inputs+=len(n.input)-len(keep);rewritten+=1
         if len(keep)==1:
             n.CopyFrom(helper.make_node("Identity",keep,list(n.output),name=n.name))
@@ -59,7 +72,7 @@ def rewrite(model,shapes):
     del g.value_info[:];g.value_info.extend(info)
     return {"nodes_before":before,"nodes_after":len(g.node),"concat_nodes_rewritten":rewritten,"empty_concat_inputs_removed":removed_inputs,
             "known_zero_shape_values_before":len(zero_before),"known_zero_shape_values_still_live":len(zero_before&retained),
-            "op_counts_after":dict(Counter(n.op_type for n in g.node))}
+            "op_counts_after":dict(Counter(n.op_type for n in g.node)), "concat_review":dict(review)}
 
 def build(root,output):
     import onnx
@@ -71,9 +84,29 @@ def build(root,output):
     metadata=onnx.load(str(original),load_external_data=False)
     inferred=onnx.shape_inference.infer_shapes(metadata,strict_mode=False,data_prop=False)
     shapes=tensor_shapes(inferred)
-    del inferred,metadata
+    del inferred
+    inference_report={"static_shapes":len(shapes),"data_propagation":"not_run"}
+    # ONNX's own constant data propagation may resolve previously unknown Slice/Concat
+    # shapes. Do not override a conflicting statically inferred shape.
+    try:
+        propagated=onnx.shape_inference.infer_shapes(metadata,strict_mode=False,data_prop=True)
+        extra=tensor_shapes(propagated)
+        del propagated
+        conflicts={name for name in shapes.keys() & extra.keys() if shapes[name]!=extra[name]}
+        inference_report.update(data_propagation="completed",propagated_shapes=len(extra),conflicting_shapes=len(conflicts))
+        if not conflicts:
+            inference_report["additional_static_shapes"]=len(extra.keys()-shapes.keys())
+            shapes.update(extra)
+        else:
+            inference_report["data_propagation"]="rejected_conflicting_shapes"
+    except Exception as exc:
+        inference_report.update(data_propagation="unavailable",error_type=type(exc).__name__)
+    del metadata
     model=onnx.load(str(original),load_external_data=True)
     report=rewrite(model,shapes)
+    report["shape_inference"]=inference_report
+    # Preserve aggregate reasons even when no derived graph can safely be emitted.
+    print("GRAPH_REVIEW "+json.dumps({k:v for k,v in report.items() if k!="op_counts_after"}),flush=True)
     require(report["empty_concat_inputs_removed"]>0,"No provably safe empty Concat input found")
     candidate=output/"candidate.onnx"
     # Preserve tensor bytes. Store large tensors externally in a private directory.

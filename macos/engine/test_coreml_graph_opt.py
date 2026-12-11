@@ -19,6 +19,7 @@ class GraphTests(unittest.TestCase):
         r=rewrite(m,tensor_shapes(m))
         self.assertEqual(r["empty_concat_inputs_removed"],1)
         self.assertEqual(r["nodes_after"],1)
+        self.assertEqual(r["concat_review"]["safe_rewrite"],1)
         self.assertEqual(m.graph.node[0].op_type,"Identity")
         onnx.checker.check_model(m)
         import onnxruntime as ort
@@ -32,4 +33,7 @@ class GraphTests(unittest.TestCase):
             [helper.make_tensor_value_info("x",TensorProto.FLOAT,[2,3]),helper.make_tensor_value_info("z",TensorProto.FLOAT,[2,None])],
             [helper.make_tensor_value_info("y",TensorProto.FLOAT,[2,None])])
         m=helper.make_model(g)
-        self.assertEqual(rewrite(m,tensor_shapes(m))["concat_nodes_rewritten"],0)
+        r=rewrite(m,tensor_shapes(m))
+        self.assertEqual(r["concat_nodes_rewritten"],0)
+        self.assertEqual(r["concat_review"]["missing_static_shape"],1)
+        self.assertEqual(m.graph.node[0].op_type,"Concat")
