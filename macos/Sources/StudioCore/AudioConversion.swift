@@ -32,17 +32,26 @@ public enum CanonicalAudio {
                 if eof || readFailure != nil || cancelled() {
                     status.pointee = .endOfStream; return nil
                 }
-                let capacity=max(1,min(requested,32768))
+                // AVAudioFile may throw a nil NSError when asked to read beyond EOF.
+                // Never request more frames than remain in the decoded file.
+                let remaining = input.length - input.framePosition
+                if remaining <= 0 {
+                    eof=true;status.pointee = .endOfStream;return nil
+                }
+                let capacity=AVAudioFrameCount(min(remaining,Int64(max(1,min(requested,32768)))))
                 guard let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:capacity) else {
                     readFailure=StudioError.invalid("Cannot allocate decode buffer")
                     status.pointee = .endOfStream; return nil
                 }
                 do {
                     try input.read(into:buffer,frameCount:capacity)
-                    if buffer.frameLength==0 { eof=true;status.pointee = .endOfStream;return nil }
+                    if buffer.frameLength==0 {
+                        if input.framePosition < input.length {readFailure=StudioError.invalid("Audio decoder stopped before end of file")}
+                        eof=true;status.pointee = .endOfStream;return nil
+                    }
                     status.pointee = .haveData;return buffer
                 } catch {
-                    readFailure=error;status.pointee = .endOfStream;return nil
+                    readFailure=StudioError.invalid("Audio read failed at frame \(input.framePosition) of \(input.length): \(error.localizedDescription)");status.pointee = .endOfStream;return nil
                 }
             }
             if let error=readFailure { throw error }

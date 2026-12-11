@@ -4,13 +4,13 @@ import AVFoundation
 @testable import StudioCore
 
 final class AIJobTests:XCTestCase {
-    private func fixture(_ root:URL,rate:Double=22050,channels:UInt32=1) throws -> URL {
+    private func fixture(_ root:URL,rate:Double=22050,channels:UInt32=1,count:AVAudioFrameCount=4410) throws -> URL {
         let source=root.appendingPathComponent("test.wav")
         let format=try XCTUnwrap(AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:rate,channels:channels,interleaved:false))
-        let buffer=try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:4410))
-        buffer.frameLength=4410
+        let buffer=try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:count))
+        buffer.frameLength=count
         for c in 0..<Int(channels) {
-            for n in 0..<4410 {buffer.floatChannelData![c][n]=Float(sin(Double(n)*0.1))*0.2}
+            for n in 0..<Int(count) {buffer.floatChannelData![c][n]=Float(sin(Double(n)*0.1))*0.2}
         }
         let f=try AVAudioFile(forWriting:source,settings:format.settings)
         try f.write(from:buffer)
@@ -41,6 +41,17 @@ final class AIJobTests:XCTestCase {
         let cancelled=root.appendingPathComponent("cancelled.wav")
         XCTAssertThrowsError(try CanonicalAudio.convert(source,to:cancelled,cancelled:{true}))
         XCTAssertFalse(FileManager.default.fileExists(atPath:cancelled.path))
+    }
+    func testMultiBufferExactEOFStereo() throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer {try? FileManager.default.removeItem(at:root)}
+        let count:AVAudioFrameCount=32769
+        let source=try fixture(root,rate:44100,channels:2,count:count)
+        let output=root.appendingPathComponent("canonical.wav")
+        XCTAssertEqual(try CanonicalAudio.convert(source,to:output),Int64(count))
+        XCTAssertEqual(try Data(contentsOf:output).count,44+Int(count)*4)
+        XCTAssertEqual(try AVAudioFile(forReading:output).length,Int64(count))
     }
     func testWorkerProcessTransaction() throws {
         guard let python=ProcessInfo.processInfo.environment["STUDIO_TEST_PYTHON"] else {
