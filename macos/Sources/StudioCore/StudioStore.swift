@@ -97,7 +97,7 @@ public final class ProjectStore {
 }
 
 public struct InstalledSoundFont: Identifiable, Hashable {
-    public var id: String { url.path }
+    public var id: String { url.resolvingSymlinksInPath().standardizedFileURL.path }
     public let url: URL
     public let bytes: UInt64
     public var name: String { url.lastPathComponent }
@@ -109,8 +109,10 @@ public final class SoundFontStore {
     private let root: URL
     private let fm = FileManager.default
     public init(root: URL) throws {
-        self.root = root
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // Foundation may enumerate /var as /private/var on macOS.
+        // Resolve directory aliases before issuing installed-copy identifiers.
+        self.root = root.resolvingSymlinksInPath().standardizedFileURL
     }
     public static func validateSize(_ size: UInt64) throws {
         guard size >= 12, size <= maxBytes else { throw StudioError.invalid("SoundFont must be between 12 bytes and 1.5 GB") }
