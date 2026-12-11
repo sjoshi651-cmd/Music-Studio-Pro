@@ -1,5 +1,5 @@
-# Standalone Phase 5B.2 validation using the dedicated Mac Drive credentials.
-name: Music Studio Pro macOS Core ML graph and cache
+# Standalone native ARM64 review of static shape propagation and experimental CoreML graph/cache.
+name: Music Studio Pro ARM64 ONNX graph review and CoreML cache
 on:
   push:
     branches: [macos-m4-native]
@@ -10,8 +10,13 @@ permissions:
 jobs:
   graph-cache:
     runs-on: macos-15
-    timeout-minutes: 65
+    timeout-minutes: 75
     steps:
+      - name: Confirm native macOS ARM64 runner allocation
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          sw_vers
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -22,6 +27,7 @@ jobs:
           test "$(uname -m)" = arm64
           mkdir -p macos/engine/reports
           python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth onnx==1.19.1
+          python -c 'import sys,platform,numpy as n,onnxruntime as o; assert sys.platform=="darwin" and platform.machine()=="arm64" and sys.version_info[:2]==(3,11) and n.__version__=="2.2.6" and o.__version__=="1.32.0"'
           swift macos/native/metal_probe.swift > macos/engine/reports/metal.json
       - name: Verify safe graph rewrite and evaluation policy
         working-directory: macos/engine
@@ -34,6 +40,25 @@ jobs:
         run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/coreml-graph-input"
       - name: Compare original and derived graph, then cold and warm cache
         run: python macos/engine/coreml_graph_evaluation.py "$RUNNER_TEMP/coreml-graph-input/sw" "$RUNNER_TEMP/coreml-graph-input/fixtures" macos/engine/reports/graph-cache.json --metal-report macos/engine/reports/metal.json
+      - name: Require explicit successful derived graph and CoreML evidence
+        run: |
+          python - <<'PY'
+          import json,math
+          from pathlib import Path
+          p=Path("macos/engine/reports")
+          r=json.loads((p/"graph-cache.json").read_text())
+          rewrite=r["rewrite"]
+          def parity_ok(v):
+              e=v.get("max_reference_relative_l2")
+              return isinstance(e,(int,float)) and math.isfinite(e) and 0<=e<=.001
+          graph=(rewrite.get("empty_concat_inputs_removed",0)>0 and r.get("graph_used_for_coreml")=="derived" and parity_ok(r.get("derived_cpu",{})))
+          cold=r["cold_cache"];warm=r["warm_cache"]
+          cache=(cold.get("status")=="candidate_for_physical_device_validation" and parity_ok(cold) and parity_ok(warm) and warm.get("execution",{}).get("kernel_events",{}).get("CoreMLExecutionProvider",0)>0 and r.get("cache_after_cold",{}).get("files",0)>0 and r.get("cache_after_warm",{}).get("files",0)>0)
+          disposition={"derived_graph_verified":graph,"hosted_coreml_cache_verified":cache,"production_backend":"CPU","physical_m4_verified":False}
+          (p/"graph-review-disposition.json").write_text(json.dumps(disposition,indent=2))
+          print(json.dumps(disposition,indent=2))
+          if not (graph and cache):raise SystemExit("Experimental graph or CoreML cache not verified; keep original CPU graph")
+          PY
       - name: Upload aggregate metrics only
         if: always()
         uses: actions/upload-artifact@v4
