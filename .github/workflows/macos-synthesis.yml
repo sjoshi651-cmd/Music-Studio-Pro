@@ -1,0 +1,43 @@
+name: Music Studio Pro macOS native FluidSynth
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['macos/native/**', 'macos/engine/soundfont.py', 'macos/engine/test_soundfont.py', 'macos/engine/synthesis_smoke.py', '.github/workflows/macos-synthesis.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-synthesis:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Install ARM64 FluidSynth development dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          brew install fluidsynth pkg-config
+          pkg-config --modversion fluidsynth
+          python -m pip install numpy==2.2.6 google-api-python-client google-auth
+      - name: Compile and inspect native synthesis helper
+        run: bash macos/native/build-synth.sh
+      - name: Test bounded SF2 parsing and reserved identities
+        working-directory: macos/engine
+        run: python -m unittest -v test_soundfont
+      - name: Verify original SF2 and render actual MIDI audio
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          mkdir -p macos/engine/reports
+          python macos/engine/synthesis_smoke.py macos/native/bin/studio-synth macos/engine/reports/synthesis-smoke.json
+      - name: Upload metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-synthesis-smoke
+          path: macos/engine/reports/synthesis-smoke.json
+          if-no-files-found: error
