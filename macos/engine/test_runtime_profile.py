@@ -9,3 +9,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(profile("tuned",2,0).threads,2)
         self.assertEqual(profile("coreml-probe",8).provider,"CoreMLExecutionProvider")
         with self.assertRaises(ValueError):profile("unknown")
+
+    def test_coreml_provider_options(self):
+        from runtime_profile import providers
+        class Runtime:
+            @staticmethod
+            def get_available_providers():return ["CPUExecutionProvider","CoreMLExecutionProvider"]
+        p=providers(Runtime,profile("coreml-probe"))
+        self.assertEqual(p[0][0],"CoreMLExecutionProvider")
+        self.assertEqual(p[0][1]["MLComputeUnits"],"CPUAndGPU")
+        self.assertEqual(p[-1],"CPUExecutionProvider")
+        class CPUOnly:
+            @staticmethod
+            def get_available_providers():return ["CPUExecutionProvider"]
+        with self.assertRaises(RuntimeError):providers(CPUOnly,profile("coreml-probe"))

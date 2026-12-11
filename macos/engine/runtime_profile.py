@@ -9,6 +9,7 @@ class Profile:
     threads:int
     extended:bool=False
     provider:str="CPUExecutionProvider"
+    trace_prefix:str|None=None
 
 def memory_bytes():
     try:return int(subprocess.check_output(["/usr/sbin/sysctl","-n","hw.memsize"],text=True,timeout=2).strip())
@@ -33,6 +34,9 @@ def configure(ort,p):
     options.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED if p.extended else ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
     options.add_session_config_entry("session.disable_prepacking","1")
     options.add_session_config_entry("session.intra_op.allow_spinning","0")
+    if p.trace_prefix is not None:
+        options.enable_profiling=True
+        options.profile_file_prefix=p.trace_prefix
     return options
 
 def providers(ort,p):

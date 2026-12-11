@@ -114,6 +114,10 @@ class Engine:
         self.profile = p
         self.session = ort.InferenceSession(str(graph),sess_options=configure(ort,p),providers=providers(ort,p))
         require(p.provider in self.session.get_providers(),"Requested provider did not initialize")
+        if p.provider!="CPUExecutionProvider":
+            # A failed accelerator inference must be reported, not silently retried by Python ORT.
+            # CPU partitions inside a successful Core ML graph remain permitted.
+            self.session.disable_fallback()
         ins,outs = self.session.get_inputs(),self.session.get_outputs()
         require(len(ins)==1 and ins[0].name=="spectral" and tuple(ins[0].shape)==spec.shape and ins[0].type=="tensor(float)","Invalid graph input")
         require({x.name for x in outs}==set(self.names) and all(tuple(x.shape)==spec.shape and x.type=="tensor(float)" for x in outs),"Invalid graph outputs")

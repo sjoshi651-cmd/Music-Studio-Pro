@@ -9,7 +9,7 @@ APP="$OUT/Music Studio Pro.app"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/MusicStudioPro"
 mkdir -p "$APP/Contents/Resources/Engine"
-for f in roformer.py specialist.py drumsep.py refinement.py desktop_job.py transcription.py desktop_transcription.py transcribe_cli.py soundfont.py desktop_replacement.py best_instrument.py runtime_profile.py benchmark_profiles.py requirements.txt; do
+for f in roformer.py specialist.py drumsep.py refinement.py desktop_job.py transcription.py desktop_transcription.py transcribe_cli.py soundfont.py desktop_replacement.py best_instrument.py runtime_profile.py benchmark_profiles.py coreml_evaluation.py requirements.txt; do
   cp "engine/$f" "$APP/Contents/Resources/Engine/$f"
 done
 cp scripts/restore_verified_assets.py "$APP/Contents/Resources/Engine/"
@@ -23,7 +23,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Music Studio Pro</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.1.7</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

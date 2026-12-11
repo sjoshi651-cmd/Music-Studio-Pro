@@ -1,0 +1,52 @@
+name: Music Studio Pro macOS Core ML GPU evaluation
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['macos/engine/coreml_evaluation.py', 'macos/engine/test_coreml_evaluation.py', 'macos/native/metal_probe.swift', '.github/workflows/macos-coreml-evaluation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  coreml-evaluation:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Native runtime and Metal capability
+        run: |
+          test "$(uname -m)" = arm64
+          mkdir -p macos/engine/reports
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -c 'import onnxruntime as o; assert o.__version__=="1.32.0"; print(o.get_available_providers())'
+          swift macos/native/metal_probe.swift > macos/engine/reports/metal.json
+          cat macos/engine/reports/metal.json
+      - name: Validate profiling evidence and rejection policy
+        working-directory: macos/engine
+        run: python -m unittest -v test_runtime_profile test_coreml_evaluation
+      - name: Download verified reference metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: mobile-evidence-wind
+          path: mobile-wind
+          github-token: ${{ github.token }}
+          run-id: "47995503438"
+      - name: Restore exact private graph and independent reference
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/coreml-input" mobile-wind/mobile-wind-archive.json
+      - name: Isolated CPU and Core ML parity, execution evidence and speed
+        run: python macos/engine/coreml_evaluation.py "$RUNNER_TEMP/coreml-input/sw" "$RUNNER_TEMP/coreml-input/fixtures" macos/engine/reports/coreml-evaluation.json --metal-report macos/engine/reports/metal.json
+      - name: Upload aggregate evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-coreml-evaluation
+          path: macos/engine/reports/*.json
+          if-no-files-found: error
