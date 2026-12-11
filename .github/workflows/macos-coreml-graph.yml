@@ -1,3 +1,4 @@
+# Standalone Phase 5B.2 validation using the dedicated Mac Drive credentials.
 name: Music Studio Pro macOS Core ML graph and cache
 on:
   push:
