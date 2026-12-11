@@ -31,8 +31,9 @@ jobs:
           echo "COPY=$RUNNER_TEMP/msp-linux" >> "$GITHUB_ENV"
           echo "INPUT=$RUNNER_TEMP/msp-input" >> "$GITHUB_ENV"
           python macos/scripts/linux_diagnostic_copy.py macos "$RUNNER_TEMP/msp-linux" > macos/engine/reports/linux-scope.json
-      - name: Check Mac OAuth refresh and pinned file metadata without downloading
+      - name: Check Mac OAuth, pinned APK metadata and actual SW reference SHA-256
         id: oauth
+        timeout-minutes: 20
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
@@ -40,11 +41,11 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
         run: |
           python - <<'PY'
-          import json, os, urllib.request, urllib.parse, urllib.error
+          import hashlib, json, os, re, urllib.request, urllib.parse, urllib.error
           from pathlib import Path
           p=Path("macos/engine/reports")
           p.mkdir(parents=True,exist_ok=True)
-          report={"scope":"Read-only credential and metadata check; no file downloads or binary verification", "oauth":"not_tested", "files":{}}
+          report={"scope":"Read-only OAuth and APK metadata check; independent SW reference streamed and hashed without saving or publishing its bytes", "oauth":"not_tested", "files":{}}
           def finish():
               (p/"mac-oauth-preflight.json").write_text(json.dumps(report,indent=2))
               print(json.dumps(report),flush=True)
@@ -84,13 +85,57 @@ jobs:
                   checksum=data.get("sha256Checksum")
                   match="matched" if checksum==expected else "unavailable" if not checksum else "mismatch"
                   allowed=data.get("capabilities",{}).get("canDownload") is True and not data.get("trashed",False) and int(data.get("size",0))>0
-                  report["files"][name]={"status":"passed" if allowed and match!="mismatch" else "failed","metadata_sha256":match,"can_download":allowed}
+                  row={"status":"passed" if allowed and match!="mismatch" else "failed","metadata_sha256":match,"can_download":allowed}
+                  row["expected_sha256"]=expected
+                  row["observed_metadata_sha256"]=checksum if isinstance(checksum,str) and re.fullmatch(r"[a-fA-F0-9]{64}",checksum) else None
+                  report["files"][name]=row
+                  if name=="independent_sw_reference":
+                      # Metadata alone cannot settle the previous contradictory observations.
+                      # Require the exact original archive bytes, not a replacement checksum.
+                      row["status"]="failed"
+                      row["binary_sha256"]="not_checked"
+                      if allowed:
+                          digest=hashlib.sha256()
+                          count=0
+                          try:
+                              media="https://www.googleapis.com/drive/v3/files/"+fid+"?alt=media&supportsAllDrives=true"
+                              req=urllib.request.Request(media,headers={"Authorization":"Bearer "+token,"Accept-Encoding":"identity"})
+                              with urllib.request.urlopen(req,timeout=60) as response:
+                                  while True:
+                                      block=response.read(8*1024*1024)
+                                      if not block:break
+                                      count+=len(block)
+                                      if count>752952939:raise ValueError("Unexpected archive size")
+                                      digest.update(block)
+                              actual=digest.hexdigest()
+                              row.update(downloaded_bytes=count,actual_sha256=actual,
+                                         binary_sha256="matched" if actual==expected else "mismatch",
+                                         original_size_matched=count==752952939)
+                              row["status"]="passed" if actual==expected and count==752952939 else "failed"
+                          except urllib.error.HTTPError as error:
+                              row.update(binary_sha256="download_failed",http_status=error.code,downloaded_bytes=count)
+                          except Exception:
+                              row.update(binary_sha256="download_failed",downloaded_bytes=count)
+                      finish()
               except urllib.error.HTTPError as error:
                   report["files"][name]={"status":"failed","http_status":error.code}
               except Exception:
                   report["files"][name]={"status":"failed","reason":"metadata_request_failed"}
           finish()
-          if any(r["status"]!="passed" for r in report["files"].values()):raise SystemExit(1)
+          if report["files"].get("pinned_apk",{}).get("status")!="passed":raise SystemExit(1)
+          PY
+      - name: Require original SW reference bytes before SW parity
+        id: reference
+        if: ${{ !cancelled() && steps.oauth.outcome == 'success' }}
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          r=json.loads((Path(os.environ["REPORTS"])/"mac-oauth-preflight.json").read_text())
+          row=r["files"].get("independent_sw_reference",{})
+          if row.get("status")!="passed" or row.get("binary_sha256")!="matched" or row.get("original_size_matched") is not True:
+              raise SystemExit("SW reference bytes are not verified; SW parity remains blocked")
+          print("Pinned SW reference SHA-256 and exact size verified")
           PY
       - name: Install pinned Linux CPU runtime and dependencies
         id: deps
@@ -150,7 +195,7 @@ jobs:
           run-id: "47995503438"
       - name: Restore pinned SW and independent reference inputs
         id: restore
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' && steps.reference.outcome == 'success' }}
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
