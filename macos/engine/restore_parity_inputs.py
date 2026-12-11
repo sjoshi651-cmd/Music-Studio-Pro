@@ -13,6 +13,8 @@ from googleapiclient.http import MediaIoBaseDownload
 from roformer import verify_sw, SW_STEMS
 
 def download(drive, file_id, path, expected):
+    if len(expected)!=64 or any(c not in "0123456789abcdef" for c in expected):
+        raise ValueError("Invalid pinned SHA-256 for "+path.name)
     with path.open("wb") as f:
         d=MediaIoBaseDownload(f,drive.files().get_media(fileId=file_id),chunksize=8*1024*1024)
         done=False
@@ -20,7 +22,7 @@ def download(drive, file_id, path, expected):
             _,done=d.next_chunk(num_retries=5)
     with path.open("rb") as f:
         if hashlib.file_digest(f,"sha256").hexdigest()!=expected:
-            raise ValueError("Pinned archive checksum mismatch")
+            raise ValueError("Pinned archive checksum mismatch: "+path.name)
 
 def extract(z, prefix, names, target):
     target.mkdir(parents=True,exist_ok=False)
@@ -46,15 +48,28 @@ def main(root):
         if hashlib.sha256(raw).hexdigest()!=SW_MANIFEST_SHA: raise ValueError("Wrong SW manifest")
         m=json.loads(raw)
         extract(z,prefix,["manifest.json",*m["files"]],root/"sw")
+        from specialist import read_catalog_from_verified_zip
+        catalog=read_catalog_from_verified_zip(z)
+        (root/"catalog.json").write_text(json.dumps(catalog))
     apk.unlink()
     verify_sw(root/"sw")
     archive=root/"reference.zip"
-    download(drive,"160wGGXJDteJTxXVUitE9kjOlVggIRAFQ",archive,"36e0e8919e49481d202fa3a0e99abfb5496793ec4335e58342cbf56441741")
+    download(drive,"160wGGXJDteJTxXVUitE9kjOlVggIRAFQ",archive,"36e0e8919e49481d202fa3a0e99abfb5496793ec9634335e58342cbf56441741")
     with zipfile.ZipFile(archive) as z:
         names=["input.f32","spectral.f32"]+[f"{s}-{kind}.f32" for s in SW_STEMS for kind in ("mask","waveform")]
         extract(z,"sw-reference/",names,root/"fixtures")
     archive.unlink()
     print("Pinned SW assets and independent reference fixtures restored.")
+    if len(sys.argv)>2:
+        ref=json.loads(Path(sys.argv[2]).read_text())
+        if ref["run"]!=47995503438: raise ValueError("Wrong wind evidence run")
+        wind=root/"wind.zip"
+        download(drive,ref["id"],wind,ref["sha256"])
+        with zipfile.ZipFile(wind) as z:
+            names=["wind-production.onnx","model-manifest.json","input.f32","spectral.f32","mask.f32","waveform.f32"]
+            if set(z.namelist())!=set(names): raise ValueError("Unexpected wind reference members")
+            extract(z,"",names,root/"wind")
+        wind.unlink()
 
 if __name__=="__main__":
     main(Path(sys.argv[1]))

@@ -101,10 +101,14 @@ def verify_sw(root):
 
 class Engine:
     def __init__(self, root, threads=4):
-        import onnxruntime as ort
         graph,spec = verify_sw(root)
+        self.stems = SW_STEMS
+        self._open(graph,spec,[f"mask_{i}" for i in range(6)],threads)
+
+    def _open(self, graph, spec, names, threads):
+        import onnxruntime as ort
         self.dsp = Spectral(spec)
-        self.names = [f"mask_{i}" for i in range(6)]
+        self.names = names
         options = ort.SessionOptions()
         options.intra_op_num_threads = max(1,min(threads,os.cpu_count() or 1))
         options.inter_op_num_threads = 1
@@ -154,6 +158,8 @@ def parity(engine, fixtures):
 def separate(engine, source, output, cancelled=lambda:False, progress=lambda done,total,eta:None):
     # Input is canonical PCM16 stereo 44.1kHz; native audio conversion is a later UI step.
     s=engine.dsp.s
+    stems=getattr(engine,"stems",SW_STEMS)
+    require(bool(stems) and len(set(stems))==len(stems) and all(re.fullmatch(r"[a-z0-9_-]+",x) for x in stems),"Invalid stem names")
     overlap=s.samples//4
     stride=s.samples-overlap
     with wave.open(str(source),"rb") as src:
@@ -161,15 +167,15 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
         total=src.getnframes()
         require(0<total<=(2**32-44)//4,"Invalid WAV frame count")
         require(not output.exists() and output.parent.is_dir(),"Choose a new output directory")
-        require(shutil.disk_usage(output.parent).free>=6*(44+4*total)+16*1024*1024,"Insufficient disk space")
+        require(shutil.disk_usage(output.parent).free>=len(stems)*(44+4*total)+16*1024*1024,"Insufficient disk space")
         output.mkdir()
         streams=[]
         try:
-            for name in SW_STEMS:
+            for name in stems:
                 dst=wave.open(str(output/(name+".wav")),"wb")
                 streams.append(dst)
                 dst.setparams((2,2,44100,total,"NONE","not compressed"))
-            tail=np.zeros((6,2,overlap),dtype=np.float32)
+            tail=np.zeros((len(stems),2,overlap),dtype=np.float32)
             ramp=(np.arange(overlap,dtype=np.float32)+1)/(overlap+1)
             start=0
             before=time.monotonic()
@@ -185,6 +191,7 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
                 audio[:,:valid]=np.frombuffer(raw,dtype="<i2").reshape(valid,2).T/32768.0
                 spectral=engine.dsp.encode(audio)
                 masks=engine.masks(spectral)
+                require(len(masks)==len(stems),"Invalid stem count")
                 for k,mask in enumerate(masks):
                     if cancelled(): raise InterruptedError("Cancelled")
                     wav=engine.dsp.reconstruct(spectral,mask)
@@ -199,7 +206,7 @@ def separate(engine, source, output, cancelled=lambda:False, progress=lambda don
                 if last: break
                 start+=stride
             for dst in streams: dst.close()
-            for name in SW_STEMS:
+            for name in stems:
                 with wave.open(str(output/(name+".wav")),"rb") as f:
                     require(f.getnframes()==total and len(f.readframes(1))==4,"Output alignment failure")
         except BaseException:

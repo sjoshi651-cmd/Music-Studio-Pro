@@ -1,25 +1,35 @@
-# Phase 2A — native CPU SW reference worker
+# Phase 2 — ARM64 RoFormer development workers
 
-Phase 1 foundation CI passed (run 48710996649). This phase implements a standalone
-local worker using ARM64 CPython, NumPy FFT and native ONNX Runtime 1.32.0, matching
-the existing Android ONNX version. It is not yet packaged in the desktop DMG.
-The Python worker is a development bridge; a distributable embedded runtime or
-Swift/C++ binding and AVFoundation conversion/UI integration are still required.
+Phase 1 foundation CI passed (run 48710996649). Phase 2A adds standalone local
+CPU inference using ARM64 CPython, NumPy FFT and native ONNX Runtime 1.32.0.
+The first Phase 2A CI run passed all three synthetic tests and installed the native
+runtime, but reference restoration failed due to an incorrectly transcribed
+SHA-256. The corrected pin is taken from the existing successful Android workflow;
+checksum verification is not relaxed.
 
-The worker validates the exact approved SW manifest and graph/external tensor
+Phase 2B implements the shared CPU worker and verified specialist catalog
+validation and single-target routing for all 53 specialists. It rejects
+overlapping target/group selections and validates individual model bytes, manifest,
+shapes and previous Android evidence. The real wind specialist parity harness
+uses the original independent fixture archive and pinned model/catalog.
+One wind test is not a validation of all 53 model binaries. Catalogs passed to the
+development harness must be restored from the exact pinned APK by CI; the
+standalone harness is not a public untrusted model installer.
+
+The SW worker validates the exact approved SW manifest and graph/external tensor
 SHA-256 and size, uses one CPU session for all six masks per four-second window,
 centered reflect periodic Hann STFT, complex mask multiplication, inverse STFT,
-and aligned PCM16 outputs with 25% crossfade. It exposes progress/ETA and
-cooperative cancellation between inference windows; an active ONNX run cannot
-yet be interrupted. It does not use network access during inference.
+and aligned PCM16 outputs with 25% crossfade. The specialist worker reuses the
+same DSP/streaming code with a single mask and the matching base parent.
+Progress/ETA and cooperative cancellation operate between windows; an active ONNX
+run cannot yet be interrupted. No network access is used during inference.
 
-Native ARM64 CI installs the pinned dependencies, tests synthetic identity
-masks, overlap alignment, cancellation and manifest rejection, privately restores
-the pinned original APK SW graph and independently pinned PyTorch reference
-archive, and checks spectral, six mask and six waveform relative L2 errors
-against 0.001. Only metrics are uploaded. No claim of Mac parity until CI passes.
+Native ARM64 CI tests synthetic DSP/streaming and specialist routing, restores
+private pinned inputs, checks six SW masks and waveforms and one wind mask and
+waveform against independent reference fixtures (relative L2 <= 0.001).
+Only parity metrics are uploaded. Actual runtime parity remains pending.
 
-Local developer use (Python 3.11, Apple Silicon):
+Local developer SW use (Python 3.11, Apple Silicon):
 ```sh
 cd macos/engine
 python3 -m venv .venv
@@ -28,8 +38,8 @@ pip install -r requirements.txt
 python -m unittest -v
 python roformer.py --model-dir /path/to/VerifiedAssets/models/sw separate input-44100-stereo-pcm16.wav new-output-dir
 ```
-Input must already be canonical stereo PCM16 WAV at 44.1 kHz. No model downloads
-are performed in the worker. Use the existing private asset restoration tool.
-The specialist 53-model engine, DrumSep, GUI integration, physical M4 benchmarks,
-Core ML, and the production DMG integration remain pending. The Android branch
-is not modified.
+Input must be canonical stereo PCM16 WAV at 44.1 kHz. No model downloads occur
+in inference. The Python bridge is not bundled in the desktop DMG. Specialist
+bulk installation, residual/active-track transaction handling, DrumSep, GUI and
+native conversion, physical M4 benchmarks, Core ML, and production runtime/DMG
+packaging remain pending. Android branch unchanged.

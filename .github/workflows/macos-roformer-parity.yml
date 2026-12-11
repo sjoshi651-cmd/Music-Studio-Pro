@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   sw-parity:
     runs-on: macos-15
@@ -25,20 +26,31 @@ jobs:
       - name: STFT and streaming regression
         working-directory: macos/engine
         run: python -m unittest -v
+      - name: Download verified wind reference metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: mobile-evidence-wind
+          path: mobile-wind
+          github-token: ${{ github.token }}
+          run-id: "47995503438"
       - name: Restore exact private graph and independent references
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/mac-sw"
+        run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/mac-sw" mobile-wind/mobile-wind-archive.json
       - name: Run six-stem native CPU numerical parity
         run: |
           mkdir -p macos/engine/reports
           python macos/engine/roformer.py --model-dir "$RUNNER_TEMP/mac-sw/sw" parity "$RUNNER_TEMP/mac-sw/fixtures" macos/engine/reports/sw-parity.json
           cat macos/engine/reports/sw-parity.json
+      - name: Run native wind specialist numerical parity
+        run: |
+          python macos/engine/specialist.py "$RUNNER_TEMP/mac-sw/catalog.json" "$RUNNER_TEMP/mac-sw/wind" macos/engine/reports/wind-parity.json
+          cat macos/engine/reports/wind-parity.json
       - name: Upload parity metrics only
         uses: actions/upload-artifact@v4
         with:
           name: macos-arm64-sw-parity
-          path: macos/engine/reports/sw-parity.json
+          path: macos/engine/reports/*-parity.json
           if-no-files-found: error
