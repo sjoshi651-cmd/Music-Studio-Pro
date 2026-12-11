@@ -3,7 +3,7 @@ import AVFoundation
 
 /// Streaming AVFoundation decode/resample to the exact RIFF PCM16 format used by the worker.
 public enum CanonicalAudio {
-    public static func convert(_ source: URL, to output: URL, cancelled: () -> Bool = {false}) throws -> Int64 {
+    public static func convert(_ source: URL, to output: URL, cancelled: @escaping () -> Bool = {false}) throws -> Int64 {
         let input = try AVAudioFile(forReading: source)
         let format = input.processingFormat
         guard format.channelCount == 1 || format.channelCount == 2,
