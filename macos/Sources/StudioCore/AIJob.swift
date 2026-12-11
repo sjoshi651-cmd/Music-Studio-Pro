@@ -64,9 +64,11 @@ public enum AIJob {
     public static func load(project:URL) throws -> StemResult? {
         let url=project.appendingPathComponent("ai-result.json")
         guard FileManager.default.fileExists(atPath:url.path) else{return nil}
-        let result=try JSONDecoder().decode(StemResult.self,from:Data(contentsOf:url))
-        try validate(result,project:project)
-        return result
+        return try RecoverableIndex.read(url) {data in
+            let result=try JSONDecoder().decode(StemResult.self,from:data)
+            try validate(result,project:project)
+            return result
+        }
     }
 
     public static func makeDirectory(project:URL) throws -> URL {
@@ -86,14 +88,25 @@ public enum AIJob {
         process.arguments=["-E","-s","-u",script.path,config.path]
         process.currentDirectoryURL=job
         process.standardOutput=log;process.standardError=log
-        try process.run()
+        do {try process.run()}
+        catch {throw StudioError.invalid("Could not start the configured Python worker. Check the executable and its permissions. "+error.localizedDescription)}
         process.waitUntilExit()
         if token.isCancelled {throw CancellationError()}
         guard process.terminationStatus==0 else {
             let reader=try FileHandle(forReadingFrom:logURL);defer{try? reader.close()}
             let size=try reader.seekToEnd();try reader.seek(toOffset:size>4096 ? size-4096:0)
             let message=String(decoding:try reader.readToEnd() ?? Data(),as:UTF8.self)
-            throw StudioError.invalid("AI worker failed: "+message)
+            let hint:String
+            if process.terminationReason == .uncaughtSignal {
+                hint="Worker terminated by a signal. Check free memory; try the baseline or memory-bounded CPU profile."
+            } else if message.contains("checksum mismatch") || message.contains("pinned APK") {
+                hint="Model integrity verification failed. Restore the exact verified assets; do not bypass checks."
+            } else if message.contains("ModuleNotFoundError") || message.contains("ImportError") {
+                hint="Python dependency unavailable. Check the configured ARM64 environment."
+            } else if message.contains("Insufficient disk space") || message.contains("No space left") {
+                hint="Free disk space before retrying."
+            } else {hint="Check runtime configuration and retry the failed stage."}
+            throw StudioError.invalid(hint+" (exit "+String(process.terminationStatus)+")\n"+message)
         }
     }
     public static func run(source:URL,project:URL,job:URL,python:URL,script:URL,assets:URL,
@@ -119,7 +132,7 @@ public enum AIJob {
         let result=try JSONDecoder().decode(StemResult.self,from:Data(contentsOf:job.appendingPathComponent("result.json")))
         try validate(result,project:project)
         if token.isCancelled {throw CancellationError()}
-        try JSONEncoder().encode(result).write(to:project.appendingPathComponent("ai-result.json"),options:.atomic)
+        try RecoverableIndex.write(JSONEncoder().encode(result),to:project.appendingPathComponent("ai-result.json"))
         try? fm.removeItem(at:job.appendingPathComponent("input.wav"))
         success=true
         return result

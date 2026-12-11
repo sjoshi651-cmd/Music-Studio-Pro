@@ -50,6 +50,11 @@ import StudioCore
     @State private var bestMode=false
     @State private var bestExhausted=false
     @State private var confirmBestReset=false
+    @AppStorage("lastOpenedProject") private var lastProjectID=""
+    @State private var projectSearch=""
+    @State private var targetSearch=""
+    @State private var recoveryWarnings:[String]=[]
+    @State private var confirmReseparation=false
 
     private func projectStore() throws -> ProjectStore {
         try ProjectStore(root: StudioPaths.root().appendingPathComponent("Projects"))
@@ -73,11 +78,28 @@ import StudioCore
             let a = try AudioInfo(url: url)
             player?.stop(); player = try AVAudioPlayer(contentsOf: url)
             current = p
+            lastProjectID=p.id.uuidString
+            recoveryWarnings=[];targetSearch=""
             stems=nil;analyses=[:];replacements=[:];bestHistories=[:];mixExcluded=[];finalMix=nil;pendingPreview=nil;replacementSource=nil;bestStem=nil;bestMode=false;bestExhausted=false;chosenTargets=[];drumsep=false
-            do {stems=try AIJob.load(project:url.deletingLastPathComponent());analyses=try AnalysisStore.load(project:url.deletingLastPathComponent(),stems:stems);replacements=try ReplacementStore.load(project:url.deletingLastPathComponent(),stems:stems,analyses:analyses);bestHistories=try BestInstrumentStore.load(project:url.deletingLastPathComponent(),stems:stems,analyses:analyses);mixExcluded=try FinalMixStore.excluded(project:url.deletingLastPathComponent(),stems:stems);finalMix=try FinalMixStore.load(project:url.deletingLastPathComponent())}
-            catch {status="Saved AI stems unavailable: "+error.localizedDescription;return}
+            let root=url.deletingLastPathComponent()
+            do {stems=try AIJob.load(project:root)}
+            catch {recoveryWarnings.append("Separation: "+error.localizedDescription)}
+            do {analyses=try AnalysisStore.load(project:root,stems:stems)}
+            catch {recoveryWarnings.append("MIDI / identification: "+error.localizedDescription)}
+            do {replacements=try ReplacementStore.load(project:root,stems:stems,analyses:analyses)}
+            catch {recoveryWarnings.append("Replacement: "+error.localizedDescription)}
+            do {bestHistories=try BestInstrumentStore.load(project:root,stems:stems,analyses:analyses)}
+            catch {recoveryWarnings.append("Best-instrument history: "+error.localizedDescription)}
+            do {mixExcluded=try FinalMixStore.excluded(project:root,stems:stems)}
+            catch {recoveryWarnings.append("Mix selection: "+error.localizedDescription)}
+            do {finalMix=try FinalMixStore.load(project:root)}
+            catch {recoveryWarnings.append("Final mix: "+error.localizedDescription)}
+            if let files=try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil),
+               files.contains(where:{$0.lastPathComponent.contains(".damaged-")}) {
+                recoveryWarnings.append("A damaged metadata index was preserved; a previous valid snapshot may have been restored. Check saved results before continuing.")
+            }
             info = String(format: "%.1f s · %.0f Hz · %d channels", a.seconds,a.sampleRate,a.channels)
-            status = "Project opened: " + p.name
+            status = recoveryWarnings.isEmpty ? "Project opened: "+p.name : "Project opened with recovery notices: "+p.name
         } catch { status = error.localizedDescription }
     }
     private func importSong() {
@@ -115,7 +137,15 @@ import StudioCore
         }
     }
 
-    private var engineConfigured:Bool { !pythonPath.isEmpty && !assetsPath.isEmpty }
+    private var engineConfigured:Bool {
+        var directory:ObjCBool=false
+        return !pythonPath.isEmpty && FileManager.default.isExecutableFile(atPath:pythonPath) &&
+               !assetsPath.isEmpty && FileManager.default.fileExists(atPath:assetsPath,isDirectory:&directory) && directory.boolValue
+    }
+    private var specialistProblem:String? {StudioWorkflow.refinementProblem(chosenTargets,drumsep:drumsep)}
+    private var originalAPKAvailable:Bool {
+        !originalAPK.isEmpty && FileManager.default.isReadableFile(atPath:originalAPK)
+    }
     private func pickFolder() {
         let p=NSOpenPanel();p.message="Choose verified AI assets directory";p.canChooseDirectories=true;p.canChooseFiles=false
         if p.runModal() == .OK,let url=p.url {assetsPath=url.path}
@@ -135,7 +165,8 @@ import StudioCore
         let targets=refinement ? chosenTargets.sorted():[]
         let drums=refinement && drumsep
         if refinement && (previous==nil || (targets.isEmpty && !drums)) {return}
-        if !targets.isEmpty && originalAPK.isEmpty {status="Choose the pinned original release APK under AI Engines.";return}
+        if refinement,let problem=specialistProblem {status=problem;return}
+        if !targets.isEmpty && !originalAPKAvailable {status="Choose the readable pinned original release APK under AI Engines.";return}
         do {
             let source=try projectStore().audioURL(p)
             let root=source.deletingLastPathComponent()
@@ -168,7 +199,7 @@ import StudioCore
             }
         } catch {status=error.localizedDescription}
     }
-    private var analysisConfigured:Bool {engineConfigured && !originalAPK.isEmpty}
+    private var analysisConfigured:Bool {engineConfigured && originalAPKAvailable}
     private func analyze(_ source:String,mode:AnalysisMode) {
         guard !busy,let p=current,analysisConfigured else{return}
         do {
@@ -215,7 +246,7 @@ import StudioCore
             status="MIDI exported."
         } catch {status=error.localizedDescription}
     }
-    private var replacementConfigured:Bool {!pythonPath.isEmpty && !helperPath.isEmpty}
+    private var replacementConfigured:Bool {engineConfigured && !helperPath.isEmpty && FileManager.default.isExecutableFile(atPath:helperPath)}
     private func startReplacement(_ source:String) {
         bestMode=false;bestStem=nil;bestExhausted=false
         replacementSource=source;pendingPreview=nil;presets=[];selectedPreset=nil;presetSearch=""
@@ -532,7 +563,9 @@ import StudioCore
         if !engineConfigured {
             Text("Set up the native ARM64 Python environment and verified assets under AI Engines.").foregroundStyle(.secondary)
         }
-        Button("Separate Six Main Stems") {startAI(refinement:false)}.disabled(current==nil || !engineConfigured)
+        Button(stems==nil ? "Separate Six Main Stems" : "Separate Again…") {
+            if stems==nil {startAI(refinement:false)} else {confirmReseparation=true}
+        }.disabled(current==nil || !engineConfigured)
         if let result=stems {
             Text("Active stems").font(.headline)
             HStack {
@@ -553,22 +586,26 @@ import StudioCore
             Text("Refine from the original six stems").font(.headline)
             Toggle("DrumSep (kick, snare, cymbals, toms)",isOn:$drumsep)
             DisclosureGroup("Choose specialist models ("+String(chosenTargets.count)+")") {
+                TextField("Search instruments or groups",text:$targetSearch)
+                Button("Clear selection"){chosenTargets=[];drumsep=false}
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:170))],alignment:.leading) {
-                    ForEach(AIJob.targets,id:\.self) {target in
+                    ForEach(AIJob.targets.filter{targetSearch.isEmpty || $0.localizedCaseInsensitiveContains(targetSearch)},id:\.self) {target in
                         Toggle(target,isOn:Binding(get:{chosenTargets.contains(target)},set:{on in
                             if on {chosenTargets.insert(target)} else {chosenTargets.remove(target)}
                         }))
                     }
                 }
             }
+            if let problem=specialistProblem {Text(problem).font(.caption).foregroundStyle(.orange)}
             Button("Refine Selected Stems") {startAI(refinement:true)}
-                .disabled(!engineConfigured || (chosenTargets.isEmpty && !drumsep))
+                .disabled(!engineConfigured || (chosenTargets.isEmpty && !drumsep) || specialistProblem != nil || (!chosenTargets.isEmpty && !originalAPKAvailable))
             Text("Refinement replaces the active list only on success; original stems remain. Wind is parity-tested; other specialist models still need runtime testing.").font(.caption).foregroundStyle(.secondary)
         }
         finalMixControls
     }
     @ViewBuilder private var engineSetup:some View {
         Text("Offline development runtime").font(.title2)
+        Label(engineConfigured ? "Runtime paths available (model integrity checked at execution)" : "Runtime paths missing or invalid",systemImage:engineConfigured ? "checkmark.circle":"exclamationmark.triangle").foregroundStyle(engineConfigured ? Color.green:Color.orange)
         Text("Install native ARM64 Python 3.11, NumPy 2.2.6 and ONNX Runtime 1.32.0 in a local virtual environment. The DMG includes worker scripts, not Python or model binaries.")
         Button("Choose Python executable") {if let u=pick("Choose your virtual environment bin/python").first {pythonPath=u.path}}
         TextField("Full path to venv/bin/python",text:$pythonPath).textFieldStyle(.roundedBorder)
@@ -616,7 +653,18 @@ import StudioCore
                             Text(info).foregroundStyle(.secondary)
                         }
                         Text("Load Project").font(.headline)
-                        ForEach(projects) { p in Button(p.name) { load(p) }.buttonStyle(.link) }
+                        TextField("Search saved projects",text:$projectSearch)
+                        ForEach(projects.filter{projectSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(projectSearch)}) { p in
+                            Button {load(p)} label:{Label(p.name,systemImage:current?.id==p.id ? "checkmark.circle.fill":"folder")}.buttonStyle(.link)
+                        }
+                        if !recoveryWarnings.isEmpty {
+                            DisclosureGroup("Recovery notices ("+String(recoveryWarnings.count)+")") {
+                                ForEach(Array(recoveryWarnings.enumerated()),id:\.offset){entry in Text(entry.element).font(.caption).textSelection(.enabled)}
+                                Button("Show project files") {
+                                    if let p=current,let url=try? projectStore().audioURL(p) {NSWorkspace.shared.activateFileViewerSelecting([url])}
+                                }
+                            }.foregroundStyle(.orange)
+                        }
                         Divider()
                         Text("AI processing stages").font(.headline)
                         separationControls
@@ -653,7 +701,14 @@ import StudioCore
                     Text(status).textSelection(.enabled)
                 }.padding(.top,8)
             }.padding(26)
-        }.task { refresh() }
+        }.task {
+            refresh()
+            if current==nil,let id=UUID(uuidString:lastProjectID),let p=projects.first(where:{$0.id==id}) {load(p)}
+        }
+        .confirmationDialog("Separate this project again?",isPresented:$confirmReseparation,titleVisibility:.visible) {
+            Button("Separate Again"){startAI(refinement:false)}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("Successful separation replaces the active stem list. Existing audio files remain; MIDI, replacements and mixes tied to older stems may no longer be active.")}
         .sheet(isPresented:$choosingReplacement){replacementSheet}
         .confirmationDialog("Remove selected installed SoundFonts?",isPresented:$confirmRemoval,titleVisibility:.visible) {
             Button("Uninstall",role:.destructive) {

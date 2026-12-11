@@ -80,13 +80,15 @@ public final class ProjectStore {
         _ = try audioURL(project)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(project).write(to: folder(project.id).appendingPathComponent("project.json"), options: .atomic)
+        try RecoverableIndex.write(encoder.encode(project),to:folder(project.id).appendingPathComponent("project.json"))
     }
     public func load(_ id: UUID) throws -> SongProject {
-        let p = try JSONDecoder().decode(SongProject.self, from: Data(contentsOf: folder(id).appendingPathComponent("project.json")))
-        guard p.id == id else { throw StudioError.invalid("Project identity mismatch") }
-        _ = try audioURL(p)
-        return p
+        return try RecoverableIndex.read(folder(id).appendingPathComponent("project.json")) {data in
+            let p=try JSONDecoder().decode(SongProject.self,from:data)
+            guard p.id==id else{throw StudioError.invalid("Project identity mismatch")}
+            _=try audioURL(p)
+            return p
+        }
     }
     public func list() throws -> [SongProject] {
         try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
