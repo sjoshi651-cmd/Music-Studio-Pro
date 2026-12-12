@@ -1,0 +1,128 @@
+# Isolated hosted CoreML verification. No production backend or DMG changes.
+name: Music Studio Pro CoreML full hosted verification
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-coreml-full-verification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-coreml-full-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 165
+    steps:
+      - name: Require native Apple Silicon
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          sysctl -n hw.memsize hw.logicalcpu
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Install pinned runtime and test rejection policy
+        run: |
+          mkdir -p macos/engine/reports
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth onnx==1.19.1
+          python -c 'import sys,platform,numpy as n,onnxruntime as o; assert sys.platform=="darwin" and platform.machine()=="arm64" and sys.version_info[:2]==(3,11) and n.__version__=="2.2.6" and o.__version__=="1.32.0"'
+          (cd macos/engine && python -m unittest -v test_runtime_profile test_coreml_evaluation test_coreml_graph_opt test_roformer)
+          swift macos/native/metal_probe.swift > macos/engine/reports/metal.json
+      - name: Restore pinned SW graph and independent reference fixtures
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/restore_parity_inputs.py "$RUNNER_TEMP/coreml-full-input"
+      - name: Full cold and warm inference for both CoreML formats
+        env:
+          PYTHONPATH: macos/engine
+        run: |
+          python - <<'PY'
+          import json, math, os, tempfile
+          from pathlib import Path
+          from coreml_evaluation import launch, compare
+          from coreml_graph_evaluation import cache_stats
+          from roformer import verify_sw
+          root = Path(os.environ["RUNNER_TEMP"]) / "coreml-full-input"
+          reports = Path("macos/engine/reports")
+          report = reports / "coreml-full-verification.json"
+          metal = json.loads((reports / "metal.json").read_text())
+          verify_sw(root / "sw")
+          result = {"status": "incomplete", "scope": "Hosted ARM64 SW six-stem experiment, not physical GPU or ANE proof", "production_backend": "CPU", "physical_m4_verified": False, "metal": metal, "graph": "original pinned SW graph", "modes": {}}
+          def save():
+              temp = report.with_suffix(".tmp")
+              temp.write_text(json.dumps(result, indent=2))
+              temp.replace(report)
+          def finite_positive(v):
+              return isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+          def parity_ok(v):
+              e = v.get("max_reference_relative_l2")
+              return isinstance(e, (int, float)) and math.isfinite(e) and 0 <= e <= .001
+          def full_ok(v):
+              w = v.get("profiled_window_seconds", [])
+              return v.get("status") != "rejected" and parity_ok(v) and len(w) == 2 and all(finite_positive(t) for t in w) and finite_positive(v.get("median_seconds"))
+          def execution_ok(v):
+              return full_ok(v) and v.get("execution", {}).get("kernel_events", {}).get("CoreMLExecutionProvider", 0) > 0
+          save()
+          with tempfile.TemporaryDirectory(prefix="msp-full-coreml-") as td:
+              folder = Path(td)
+              baseline = launch(root/"sw", root/"fixtures", "baseline", 600, folder, label="cpu")
+              result["baseline"] = baseline
+              save()
+              if not full_ok(baseline):
+                  result["status"] = "baseline_failed"
+                  save()
+                  raise SystemExit("CPU baseline failed")
+              for mode in ("coreml-probe", "coreml-neuralnetwork"):
+                  work = folder / mode
+                  work.mkdir()
+                  cache = work / "cache"
+                  cache.mkdir()
+                  row = result["modes"][mode] = {"status": "incomplete"}
+                  save()
+                  small = launch(root/"sw", root/"fixtures", mode, 120, work, small=True)
+                  row["small"] = small
+                  save()
+                  cold = launch(root/"sw", root/"fixtures", mode, 1800, work, cache=cache, label="cold")
+                  row["cold"] = cold
+                  row["cache_after_cold"] = cache_stats(cache)
+                  save()
+                  # A fresh process, same cache, TWO full profiled windows, not parity-only.
+                  warm = launch(root/"sw", root/"fixtures", mode, 1800, work, cache=cache, label="warm")
+                  row["warm"] = warm
+                  row["cache_after_warm"] = cache_stats(cache)
+                  functional = (small.get("status") == "passed" and execution_ok(cold) and execution_ok(warm))
+                  cache_observed = row["cache_after_cold"]["files"] > 0 and row["cache_after_warm"]["files"] > 0
+                  row["functional_full_inference_verified"] = functional
+                  row["cache_files_observed"] = cache_observed
+                  row["cold_comparison"] = compare(baseline, cold, metal) if full_ok(cold) else {"status": "rejected"}
+                  row["warm_comparison"] = compare(baseline, warm, metal) if full_ok(warm) else {"status": "rejected"}
+                  row["performance_gate_passed"] = all(row[k]["status"] == "candidate_for_physical_device_validation" for k in ("cold_comparison", "warm_comparison"))
+                  row["status"] = "hosted_candidate_verified" if functional and cache_observed and row["performance_gate_passed"] else "not_verified"
+                  if finite_positive(cold.get("session_initialization_seconds")) and finite_positive(warm.get("session_initialization_seconds")):
+                      row["initialization_speedup"] = cold["session_initialization_seconds"] / warm["session_initialization_seconds"]
+                  save()
+                  print(mode, row["status"], "functional", functional, "performance", row["performance_gate_passed"], flush=True)
+                  # Keep only one format's private cache on disk at a time.
+                  import shutil
+                  shutil.rmtree(work)
+              result["status"] = "hosted_candidate_verified" if any(r["status"] == "hosted_candidate_verified" for r in result["modes"].values()) else "not_verified"
+              result["functional_formats"] = [m for m,r in result["modes"].items() if r["functional_full_inference_verified"]]
+              save()
+              if result["status"] != "hosted_candidate_verified":
+                  raise SystemExit("No format passed all existing parity, provider, cache and speed gates; CPU remains default")
+          PY
+      - name: Upload aggregate evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-coreml-full-verification-evidence
+          path: macos/engine/reports/*.json
+          if-no-files-found: warn
