@@ -69,7 +69,7 @@ def unpack_runtime(archive, expected, dest):
     require(python.is_file(), "Standalone Python executable missing")
     return runtime, python
 
-def verify_fonts(assets, extra=None):
+def verify_fonts(assets, extra=None, allow_missing_reserved=False):
     from soundfont import inspect, RESERVED
     folder = assets / "soundfonts"
     folder.mkdir(exist_ok=True)
@@ -86,8 +86,11 @@ def verify_fonts(assets, extra=None):
     for f in fonts:
         require(f.is_file() and not f.is_symlink(), "Unsafe SF2 path")
         inspect(f)
-        records[f.name] = {"sha256": digest(f), "bytes": f.stat().st_size}
-    require(any(v["sha256"] == RESERVED for v in records.values()),
+        checksum = digest(f)
+        if f.name.casefold() == "sscanindia.sf2":
+            require(checksum == RESERVED, "SSCANINDIA SHA-256 mismatch")
+        records[f.name] = {"sha256": checksum, "bytes": f.stat().st_size}
+    require(allow_missing_reserved or any(v["sha256"] == RESERVED for v in records.values()),
             "Pinned SSCANINDIA.sf2 missing; provide --sscanindia")
     return records
 
@@ -106,7 +109,7 @@ def verify_payload(app):
     native_script = resource / "Engine/bundle-native-synth.py"
     run(python, "-E", "-s", "-B", native_script, "verify", bundle/"Native")
     expected = json.loads((bundle / "bundle-report.json").read_text())
-    require(verify_fonts(bundle / "VerifiedAssets") == expected["soundfonts"],
+    require(verify_fonts(bundle / "VerifiedAssets", allow_missing_reserved=expected.get("allow_missing_sscanindia", False)) == expected["soundfonts"],
             "SoundFont inventory changed")
 
 def build(a):
@@ -150,7 +153,9 @@ def build(a):
         restore(bundle / "original-release.apk", assets)
         for target in sorted(TARGETS):
             print(target, install(a.specialists/target, assets, catalog, target), flush=True)
-        fonts = verify_fonts(assets, a.sscanindia)
+        fonts = verify_fonts(assets, a.sscanindia, a.allow_missing_sscanindia)
+        from soundfont import RESERVED
+        reserved_present = any(v["sha256"] == RESERVED for v in fonts.values())
         runtime, python = unpack_runtime(a.runtime_archive, a.runtime_sha256, bundle/"Runtime")
         run(python, "-E", "-s", "-m", "pip", "--isolated", "--disable-pip-version-check",
             "install", "--no-index", "--no-deps", *wheels)
@@ -162,7 +167,8 @@ def build(a):
         shutil.copyfile(SCRIPTS/"bundle-native-synth.py", app/"Contents/Resources/Engine/bundle-native-synth.py")
         report = {"status":"private_bundle_staged", "base_revision":BASE_REVISION, "base_sha256":BASE_SHA,
                   "runtime_archive_sha256":a.runtime_sha256, "specialist_binaries":len(TARGETS),
-                  "soundfonts":fonts, "production_backend":"CPU", "notarized":False,
+                  "soundfonts":fonts, "allow_missing_sscanindia":a.allow_missing_sscanindia,
+                  "sscanindia_status":"verified_present" if reserved_present else "omitted_by_request", "production_backend":"CPU", "notarized":False,
                   "physical_m4_verified":False, "fluidsynth_helper_bundled":True}
         (bundle/"bundle-report.json").write_text(json.dumps(report, indent=2)+"\n")
         # Keep worker files and model checksum rules from the verified base app.
@@ -177,6 +183,7 @@ def build(a):
             "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/VerifiedAssets\n"
             "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/original-release.apk\n"
             "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/Native/studio-synth\n"
+            ("SSCANINDIA bundled and verified. " if reserved_present else "SSCANINDIA omitted by request; import separately if needed. ") +
             "SSCANINDIA remains excluded from standard replacement. CPU default; not notarized or M4-tested.\n"
             "Private use only; do not upload or redistribute these model and SoundFont binaries.\n")
         image = work / DMG_NAME
@@ -210,6 +217,7 @@ def main():
         p.add_argument("--"+name, type=lambda s: Path(s).expanduser().absolute(), required=True)
     p.add_argument("--runtime-sha256", required=True)
     p.add_argument("--sscanindia", type=lambda s: Path(s).expanduser().absolute())
+    p.add_argument("--allow-missing-sscanindia", action="store_true", help="Allow absence only; never accept an invalid reserved bank")
     p.add_argument("--confirm-private-use", action="store_true")
     build(p.parse_args())
 

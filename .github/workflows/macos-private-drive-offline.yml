@@ -68,15 +68,6 @@ jobs:
         run: |
           ROOT="$RUNNER_TEMP/msp-private"
           python macos/scripts/prepare-private-offline-inputs.py "$ROOT/inputs" --confirm-private-use
-          PYTHONPATH=macos/engine python - <<'PY'
-          import os
-          from pathlib import Path
-          from specialist_runtime_suite import drive
-          from restore_parity_inputs import download
-          from soundfont import RESERVED
-          root=Path(os.environ["RUNNER_TEMP"])/"msp-private"
-          download(drive(),"12WY8OWmgXAMdXU6KprBW66g54EaK5Thk",root/"SSCANINDIA.sf2",RESERVED)
-          PY
       - name: Prepare native wheels and FluidSynth libraries
         run: |
           brew install fluidsynth pkg-config
@@ -90,7 +81,7 @@ jobs:
             --specialists "$ROOT/inputs/specialists" \
             --runtime-archive "$ROOT/cpython-3.11.18+20261211-aarch64-apple-darwin-install_only.tar.gz" \
             --runtime-sha256 48080797d7a1e33414cf6f2304012a527b3f342f4ad386e09db4650deec9f5f2 \
-            --wheelhouse "$ROOT/wheels" --sscanindia "$ROOT/SSCANINDIA.sf2" \
+            --wheelhouse "$ROOT/wheels" --allow-missing-sscanindia \
             --output "$ROOT/output" --confirm-private-use
           (cd "$ROOT/output"; shasum -a 256 -c SHA256.txt)
       - name: Upload only to owner-only Google Drive and check remote SHA-256
