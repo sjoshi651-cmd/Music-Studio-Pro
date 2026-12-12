@@ -57,7 +57,7 @@ final class FinalMixTests:XCTestCase {
         var analysis:[String:Any]=[:]
         var midis:[String:String]=[:]
         for (index,source) in selected.enumerated() {
-            let midi="AnalysisJobs/test/group-\\(index).mid"
+            let midi="AnalysisJobs/test/group-\(index).mid"
             let m=root.appendingPathComponent(midi)
             try fm.createDirectory(at:m.deletingLastPathComponent(),withIntermediateDirectories:true)
             try Data([77,84,104,100,0,0,0,6,0,0,0,1,3,192,77,84,114,107,0,0,0,4,0,255,47,0]).write(to:m)

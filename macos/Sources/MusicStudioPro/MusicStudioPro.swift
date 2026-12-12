@@ -584,7 +584,7 @@ import StudioCore
         VStack(alignment:.leading,spacing:8) {
             Text("MIDI Group Playback").font(.headline)
             Text("Select Group on any converted MIDI row. Original, confirmed and unconfirmed rendered replacements can play together. Final mix choices are unchanged.").font(.caption)
-            Button("Play Group (\\(groupSelected.count))"){playGroup()}.disabled(groupSelected.isEmpty || busy)
+            Button("Play Group (\(groupSelected.count))"){playGroup()}.disabled(groupSelected.isEmpty || busy)
             if let active=groupPlayer {
                 HStack {
                     Button(groupPlaying ? "Pause Group":"Resume Group") {
