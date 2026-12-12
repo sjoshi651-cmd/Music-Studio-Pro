@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import Combine
 import StudioCore
 
 @main struct MusicStudioProApp: App {
@@ -16,6 +17,14 @@ import StudioCore
     @State private var fonts: [InstalledSoundFont] = []
     @State private var selectedFonts: Set<String> = []
     @State private var player: AVAudioPlayer?
+    @State private var groupPlayer: AVAudioPlayer?
+    @State private var groupSelected:Set<String>=[]
+    @State private var groupPending:[String:ReplacementRecord]=[:]
+    @State private var groupFolder:URL?
+    @State private var groupPosition:Double=0
+    @State private var groupDuration:Double=0
+    @State private var groupPlaying=false
+    @State private var groupDragging=false
     @State private var info = ""
     @State private var status = "Import audio to begin."
     @State private var busy = false
@@ -76,8 +85,9 @@ import StudioCore
         do {
             let url = try projectStore().audioURL(p)
             let a = try AudioInfo(url: url)
-            player?.stop(); player = try AVAudioPlayer(contentsOf: url)
+            invalidateGroup();player?.stop(); player = try AVAudioPlayer(contentsOf: url)
             current = p
+            groupSelected=[];groupPending=[:]
             lastProjectID=p.id.uuidString
             recoveryWarnings=[];targetSearch=""
             stems=nil;analyses=[:];replacements=[:];bestHistories=[:];mixExcluded=[];finalMix=nil;pendingPreview=nil;replacementSource=nil;bestStem=nil;bestMode=false;bestExhausted=false;chosenTargets=[];drumsep=false
@@ -156,7 +166,7 @@ import StudioCore
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             let url=try AIJob.safeFile(path,in:root)
             let next=try AVAudioPlayer(contentsOf:url)
-            player?.stop();player=next;next.play()
+            invalidateGroup();player?.stop();player=next;next.play()
         } catch {status=error.localizedDescription}
     }
     private func startAI(refinement:Bool) {
@@ -176,7 +186,7 @@ import StudioCore
             let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK
             let selectedProfile=cpuProfile=="tuned" ? "tuned":"baseline"
             jobToken=token;jobProgress=nil;cancelling=false;busy=true
-            player?.stop()
+            invalidateGroup();player?.stop()
             status=refinement ? "Preparing refinement…" : "Converting audio to stereo 44.1 kHz…"
             Task {
                 let poll=Task { @MainActor in
@@ -193,6 +203,7 @@ import StudioCore
                     let result=try await Task.detached(priority:.userInitiated) {
                         try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token,runtimeProfile:selectedProfile)
                     }.value
+                    groupSelected.formIntersection(Set(result.active.values));groupPending=groupPending.filter{result.active.values.contains($0.key)}
                     stems=result;mixExcluded.formIntersection(Set(result.active.values));finalMix=nil;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};bestHistories=bestHistories.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
                 } catch is CancellationError {status="Cancelled. Previous project stems preserved."}
                 catch {status=error.localizedDescription}
@@ -209,7 +220,7 @@ import StudioCore
             let job=try AnalysisStore.makeDirectory(project:root)
             let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
             let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK,tempo=bpm,key=midiKey.trimmingCharacters(in:.whitespacesAndNewlines)
-            jobToken=token;jobProgress=nil;cancelling=false;busy=true;player?.stop()
+            jobToken=token;jobProgress=nil;cancelling=false;busy=true;invalidateGroup();player?.stop()
             status="Preparing "+mode.rawValue+"…"
             Task {
                 let poll=Task { @MainActor in
@@ -225,6 +236,8 @@ import StudioCore
                         try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:tempo,key:key,token:token)
                     }.value
                     if mode == .midi {finalMix=nil}
+                    groupSelected=groupSelected.filter{analyses[$0]?.midiPath != nil}
+                    groupPending=groupPending.filter{analyses[$0.key]?.midiPath==$0.value.midi}
                     replacements=replacements.filter{analyses[$0.key]?.midiPath==$0.value.midi};bestHistories=bestHistories.filter{analyses[$0.key]?.midiPath==$0.value.midi};pendingPreview=nil
                     status="Analysis complete. Result saved to project."
                 } catch is CancellationError {status="Cancelled. Previous results preserved."}
@@ -272,7 +285,7 @@ import StudioCore
             let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
             let python=URL(fileURLWithPath:pythonPath),helper=URL(fileURLWithPath:helperPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK
             busy=true;jobToken=token;jobProgress=nil;cancelling=false
-            player?.stop();pendingPreview=nil
+            invalidateGroup();player?.stop();pendingPreview=nil
             status="Finding the best available instrument…"
             Task {
                 let poll=Task { @MainActor in
@@ -290,6 +303,7 @@ import StudioCore
                     bestHistories=result.histories;pendingPreview=result.preview
                     bestExhausted=result.preview==nil || (result.histories[source]?.history.exhausted ?? false)
                     if let preview=result.preview {
+                        groupPending[source]=preview
                         status="Matched: "+preview.preset.name+". Confirm to use it."
                         playReplacement(preview)
                     } else {status="No more available ranked presets. Start again to rebuild the shortlist."}
@@ -319,7 +333,7 @@ import StudioCore
             let preset=selectedPreset,midi=analyses[source]?.midiPath
             let last=p.lastPreset
             busy=true;jobToken=token;jobProgress=nil;cancelling=false
-            player?.stop();pendingPreview=nil
+            invalidateGroup();player?.stop();pendingPreview=nil
             if !render {presets=[];selectedPreset=nil}
             status=render ? "Rendering preview…":"Reading presets…"
             Task {
@@ -336,6 +350,7 @@ import StudioCore
                         let result=try await Task.detached(priority:.userInitiated) {
                             try ReplacementStore.preview(project:root,job:job,source:source,midi:midi,font:font,fontRoot:fontRoot,assets:assets,apk:apk,preset:preset,helper:helper,python:python,script:script,token:token)
                         }.value
+                        groupPending[source]=result
                         pendingPreview=result;status="Preview ready. Confirm to use it, or keep original."
                     } else if !render {
                         let result=try await Task.detached(priority:.userInitiated) {
@@ -355,7 +370,7 @@ import StudioCore
             guard let p=current else{return}
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             let next=try AVAudioPlayer(contentsOf:ReplacementStore.audioURL(record,project:root))
-            player?.stop();player=next;next.play()
+            invalidateGroup();player?.stop();player=next;next.play()
         } catch {status=error.localizedDescription}
     }
     private func confirmReplacement() {
@@ -363,6 +378,7 @@ import StudioCore
             guard !busy,var p=current,let record=pendingPreview else{return}
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             replacements=try ReplacementStore.confirm(record,project:root);finalMix=nil
+            invalidateGroup();groupPending.removeValue(forKey:record.source)
             pendingPreview=nil;choosingReplacement=false;status="Replacement confirmed."
             p.lastPreset=PresetSelection(soundFont:record.font,bank:record.preset.bank,program:record.preset.program);p.modified=Date()
             current=p;try projectStore().save(p);refresh()
@@ -373,7 +389,8 @@ import StudioCore
             guard !busy,let p=current else{return}
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             replacements=try ReplacementStore.keepOriginal(source,project:root);finalMix=nil
-            player?.stop();pendingPreview=nil;choosingReplacement=false;status="Original stem retained."
+            groupPending.removeValue(forKey:source)
+            invalidateGroup();player?.stop();pendingPreview=nil;choosingReplacement=false;status="Original stem retained."
         } catch {status=error.localizedDescription}
     }
     private var replacementSheet:some View {
@@ -393,7 +410,7 @@ import StudioCore
                 Text("Select a bank").tag("")
                 ForEach(availableFonts,id:\.path){font in Text(font.lastPathComponent).tag(font.path)}
             }.disabled(busy)
-            .onChange(of:chosenFontPath){_,_ in presets=[];selectedPreset=nil;pendingPreview=nil;player?.stop()}
+            .onChange(of:chosenFontPath){_,_ in presets=[];selectedPreset=nil;pendingPreview=nil;invalidateGroup();player?.stop()}
             Button("Load Instrument Presets"){replacementWork(render:false)}.disabled(busy || chosenFontPath.isEmpty)
             TextField("Search presets",text:$presetSearch).disabled(busy)
             List(selection:$selectedPreset) {
@@ -401,7 +418,7 @@ import StudioCore
                     Text(preset.name+"  ·  Bank "+String(preset.bank)+" / "+String(preset.program)).tag(preset)
                 }
             }.disabled(busy).frame(minHeight:220)
-            .onChange(of:selectedPreset){_,_ in pendingPreview=nil;player?.stop()}
+            .onChange(of:selectedPreset){_,_ in pendingPreview=nil;invalidateGroup();player?.stop()}
             }
             HStack {
                 if !bestMode {Button("Render Preview"){replacementWork(render:true)}.disabled(busy || selectedPreset==nil || !replacementConfigured)}
@@ -417,10 +434,11 @@ import StudioCore
                 Button(cancelling ? "Cancelling…" : "Cancel Processing"){token.cancel();cancelling=true}.disabled(cancelling)
             }
             Text(status).font(.caption).textSelection(.enabled)
+            Text("Rendered previews remain available for Group playback in this project session, even if you close without confirming.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Keep Original"){if let source=replacementSource{keepOriginal(source)}}.disabled(busy)
                 Spacer()
-                Button("Close"){player?.stop();pendingPreview=nil;choosingReplacement=false}.disabled(busy)
+                Button("Close"){invalidateGroup();player?.stop();pendingPreview=nil;choosingReplacement=false}.disabled(busy)
             }
         }.padding(24).frame(minWidth:660,minHeight:480).interactiveDismissDisabled(busy)
         .confirmationDialog("Restart best-instrument matching?",isPresented:$confirmBestReset,titleVisibility:.visible) {
@@ -434,7 +452,7 @@ import StudioCore
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             try FinalMixStore.saveExcluded(value,project:root)
             mixExcluded=value;finalMix=nil
-            player?.stop();status="Mix selection saved. Render final mix again."
+            invalidateGroup();player?.stop();status="Mix selection saved. Render final mix again."
         } catch {status=error.localizedDescription}
     }
     private func renderFinalMix() {
@@ -443,7 +461,7 @@ import StudioCore
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             let job=try FinalMixStore.makeDirectory(project:root)
             let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
-            busy=true;jobToken=token;jobProgress=nil;cancelling=false;player?.stop()
+            busy=true;jobToken=token;jobProgress=nil;cancelling=false;invalidateGroup();player?.stop()
             status="Rendering final audio mix…"
             Task {
                 let poll=Task { @MainActor in
@@ -480,7 +498,7 @@ import StudioCore
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             guard let record=try FinalMixStore.load(project:root) else{throw StudioError.invalid("Render the current mix first")}
             let next=try AVAudioPlayer(contentsOf:FinalMixStore.audioURL(record,project:root))
-            player?.stop();player=next;next.play()
+            invalidateGroup();player?.stop();player=next;next.play()
         } catch {status=error.localizedDescription}
     }
     private func exportFinalMix() {
@@ -521,6 +539,70 @@ import StudioCore
             } else {Text("Render after changing tracks or confirmed replacements.").font(.caption).foregroundStyle(.secondary)}
         }
     }
+    private func invalidateGroup() {
+        groupPlayer?.stop();groupPlayer=nil
+        groupPosition=0;groupDuration=0;groupPlaying=false;groupDragging=false
+        if let folder=groupFolder {try? FileManager.default.removeItem(at:folder)}
+        groupFolder=nil
+    }
+    private func playGroup() {
+        guard !busy,let project=current,!groupSelected.isEmpty else{return}
+        invalidateGroup();player?.stop()
+        do {
+            let root=try projectStore().audioURL(project).deletingLastPathComponent()
+            let inputs=try MIDIGroupPreview.inputs(project:root,selected:groupSelected,pending:groupPending)
+            let folder=FileManager.default.temporaryDirectory.appendingPathComponent("MusicStudioGroup-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            let output=folder.appendingPathComponent("group.wav")
+            let token=JobCancellation(flag:folder.appendingPathComponent("cancel"))
+            jobToken=token;jobProgress=nil;cancelling=false;busy=true;status="Preparing synchronized MIDI group…"
+            Task {
+                var success=false
+                defer {
+                    busy=false;jobToken=nil;jobProgress=nil;cancelling=false
+                    if !success {try? FileManager.default.removeItem(at:folder)}
+                }
+                do {
+                    _=try await Task.detached(priority:.userInitiated) {
+                        try PCMFinalMixer.render(inputs:inputs,output:output,cancelled:{token.isCancelled})
+                    }.value
+                    if token.isCancelled {throw CancellationError()}
+                    let next=try AVAudioPlayer(contentsOf:output)
+                    guard next.prepareToPlay(),next.play() else {throw StudioError.invalid("Group playback could not start")}
+                    groupPlayer=next;groupFolder=folder;groupDuration=next.duration;groupPosition=0;groupPlaying=true
+                    success=true;status="MIDI group ready. Seek, pause or stop all selected tracks together."
+                } catch is CancellationError {status="Group preview cancelled. Confirmed choices are unchanged."}
+                catch {status=error.localizedDescription}
+            }
+        } catch {status=error.localizedDescription}
+    }
+    private func groupClock(_ seconds:Double)->String {
+        let n=Int(max(0,seconds))
+        return String(format:"%02d:%02d",n/60,n%60)
+    }
+    private var midiGroupControls:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("MIDI Group Playback").font(.headline)
+            Text("Select Group on any converted MIDI row. Original, confirmed and unconfirmed rendered replacements can play together. Final mix choices are unchanged.").font(.caption)
+            Button("Play Group (\\(groupSelected.count))"){playGroup()}.disabled(groupSelected.isEmpty || busy)
+            if let active=groupPlayer {
+                HStack {
+                    Button(groupPlaying ? "Pause Group":"Resume Group") {
+                        if active.isPlaying {active.pause()} else {
+                            if active.currentTime >= active.duration {active.currentTime=0}
+                            _=active.play()
+                        }
+                        groupPlaying=active.isPlaying
+                    }
+                    Button("Stop Group") {active.stop();active.currentTime=0;groupPosition=0;groupPlaying=false}
+                }
+                Slider(value:Binding(get:{groupPosition},set:{value in
+                    groupPosition=value;active.currentTime=value
+                }),in:0...max(0.001,groupDuration),onEditingChanged:{groupDragging=$0})
+                Text(groupClock(groupPosition)+" / "+groupClock(groupDuration)).font(.caption.monospacedDigit())
+            }
+        }
+    }
     @ViewBuilder private func analysisRow(name:String,path:String)->some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
@@ -541,7 +623,13 @@ import StudioCore
                         Button("Export MIDI…"){exportMIDI(file,name:name)}
                         Button("Choose Instrument Preset"){startReplacement(path)}.disabled(!replacementConfigured || midi.noteCount==0)
                         Button(bestHistories[path]==nil ? "Replace with Best Instrument" : "Next Best Instrument"){startBest(path,name:name)}.disabled(!replacementConfigured || midi.noteCount==0)
+                        Spacer()
+                        Toggle("Group",isOn:Binding(get:{groupSelected.contains(path)},set:{selected in
+                            invalidateGroup()
+                            if selected {groupSelected.insert(path)} else {groupSelected.remove(path)}
+                        })).toggleStyle(.checkbox)
                     }.font(.caption)
+                    Text(groupPending[path] != nil ? "Replaced Not Confirmed" : (replacements[path] != nil ? "Replaced Confirmed" : "Original Confirmed")).font(.caption)
                 }
                 if let identified=record.identification {
                     DisclosureGroup("Instrument estimates ("+String(identified.hits.count)+")") {
@@ -578,6 +666,7 @@ import StudioCore
             ForEach(result.active.keys.sorted(),id:\.self) {name in
                 if let path=result.active[name] {analysisRow(name:name,path:path)}
             }
+            if result.active.values.contains(where:{analyses[$0]?.midiPath != nil}) {midiGroupControls}
             DisclosureGroup("Preserved original six stems") {
                 ForEach(result.base.keys.sorted(),id:\.self) {name in
                     Button("Play "+name) {if let path=result.base[name] {playStem(path)}}
@@ -645,7 +734,7 @@ import StudioCore
                                 do { p.modified=Date();try projectStore().save(p);current=p;refresh();status="Project saved." }
                                 catch {status=error.localizedDescription}
                             }.disabled(current == nil)
-                            Button("Play") { player?.play() }.disabled(player == nil)
+                            Button("Play") { invalidateGroup();player?.play() }.disabled(player == nil)
                             Button("Pause") { player?.pause() }.disabled(player == nil)
                         }
                         if let p=current {
@@ -705,6 +794,13 @@ import StudioCore
             refresh()
             if current==nil,let id=UUID(uuidString:lastProjectID),let p=projects.first(where:{$0.id==id}) {load(p)}
         }
+        .onReceive(Timer.publish(every:0.1,on:.main,in:.common).autoconnect()) { _ in
+            if let active=groupPlayer {
+                if !groupDragging {groupPosition=active.currentTime}
+                groupPlaying=active.isPlaying
+            }
+        }
+        .onDisappear {invalidateGroup()}
         .confirmationDialog("Separate this project again?",isPresented:$confirmReseparation,titleVisibility:.visible) {
             Button("Separate Again"){startAI(refinement:false)}
             Button("Cancel",role:.cancel){}

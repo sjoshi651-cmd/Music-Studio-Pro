@@ -177,3 +177,20 @@ public enum FinalMixStore {
         else{try fm.moveItem(at:temp,to:target)}
     }
 }
+
+/// Non-destructive MIDI audition, deliberately independent of export confirmation.
+public enum MIDIGroupPreview {
+    public static func inputs(project:URL,selected:Set<String>,pending:[String:ReplacementRecord])throws->[URL] {
+        guard !selected.isEmpty,let stems=try AIJob.load(project:project),selected.isSubset(of:Set(stems.active.values)) else {throw StudioError.invalid("Select active MIDI tracks")}
+        let analyses=try AnalysisStore.load(project:project,stems:stems)
+        let confirmed=try ReplacementStore.load(project:project,stems:stems,analyses:analyses)
+        return try selected.sorted().map {source in
+            guard let midi=analyses[source]?.midiPath else {throw StudioError.invalid("Convert selected tracks to MIDI first")}
+            if let record=pending[source] ?? confirmed[source] {
+                guard record.source==source,record.midi==midi else {throw StudioError.invalid("Replacement preview is stale; render again")}
+                return try ReplacementStore.audioURL(record,project:project)
+            }
+            return try AIJob.safeFile(source,in:project)
+        }
+    }
+}
