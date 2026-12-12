@@ -59,6 +59,11 @@ class ReplacementSession(trackIds: List<String>, originalsConfirmed: Boolean = f
         restore(redo.removeAt(redo.lastIndex))
         return true
     }
+    /** Read-only audition selection: confirmation is required only for final export. */
+    fun groupSelection(ids: Set<String>): Map<String, Instrument?> {
+        require(ids.isNotEmpty() && ids.all { id -> tracks.any { it.id == id } })
+        return tracks.filter { it.id in ids }.associate { it.id to it.instrument }
+    }
     fun readyForFinalMix(): Boolean = tracks.all { it.confirmed }
     fun finalSelection(): Map<String, Instrument?> {
         check(readyForFinalMix()) { "Confirm every track first" }

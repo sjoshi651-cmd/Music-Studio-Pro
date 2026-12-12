@@ -10,6 +10,23 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class OptionalListeningRegressionTest {
+    @Test fun midiGroupIncludesAllStatusesWithoutChangingConfirmation() {
+        val session = ReplacementSession(listOf("original","confirmed","pending","excluded"), true)
+        val confirmed = ReplacementSession.Instrument("bank",0,1)
+        val pending = ReplacementSession.Instrument("bank",0,2)
+        session.select("confirmed",confirmed)
+        assertTrue(session.previewRendered(session.previewTicket("confirmed")))
+        session.confirm("confirmed")
+        session.select("pending",pending)
+        val before = session.snapshot()
+        assertEquals(mapOf("original" to null, "confirmed" to confirmed, "pending" to pending),
+            session.groupSelection(setOf("original","confirmed","pending")))
+        assertEquals(before,session.snapshot())
+        assertFalse(session.readyForFinalMix())
+        assertTrue(runCatching { session.finalSelection() }.isFailure)
+        assertTrue(runCatching { session.groupSelection(setOf("missing")) }.isFailure)
+    }
+
     @Test fun confirmationNeedsCurrentRenderNotPlayback() {
         val session = ReplacementSession(listOf("piano","vocals"), true)
         session.select("piano", ReplacementSession.Instrument("bank",0,1))
