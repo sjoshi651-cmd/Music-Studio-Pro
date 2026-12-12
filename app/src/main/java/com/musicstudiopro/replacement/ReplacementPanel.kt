@@ -35,8 +35,6 @@ class ReplacementPanel(
     private val originals = originals.toSortedMap()
     private val midi = midi.toMutableMap()
     private val included = this.originals.keys.toMutableSet()
-    private val groupSelected = mutableSetOf<String>()
-    private val groupPreview = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private var selectionVisible = false
     private var lastPreset = initialLastPreset
     private val bestHistory=initialBestHistory.filterKeys { it in midi }.toMutableMap()
@@ -83,7 +81,6 @@ class ReplacementPanel(
         parent.addView(cancelButton)
         parent.addView(progressText)
         parent.addView(rows)
-        parent.addView(groupPreview)
         parent.addView(preview)
         refresh()
     }
@@ -136,7 +133,6 @@ class ReplacementPanel(
         finalMix = null
         stopPlayback()
         preview.removeAllViews()
-        groupPreview.removeAllViews()
     }
 
     private fun button(container: LinearLayout, label: String, enabled: Boolean = true, action: () -> Unit) {
@@ -153,30 +149,9 @@ class ReplacementPanel(
         for (track in session.snapshot()) {
             val id = track.id
             val instrument = track.instrument
-            rows.addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(TextView(activity).apply {
-                    text = id + ": " + (instrument?.let { choices[it]?.preset?.name ?: "Replacement" } ?: "Original") +
-                        if (track.confirmed) " — confirmed" else " — not confirmed"
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                if (id in midi) addView(CheckBox(activity).apply {
-                    text = "Group"
-                    contentDescription = "$id MIDI group playback"
-                    isChecked = id in groupSelected
-                    setOnCheckedChangeListener { check, checked ->
-                        if (!usable()) {
-                            if (checked != (id in groupSelected)) check.isChecked = id in groupSelected
-                            return@setOnCheckedChangeListener
-                        }
-                        if (checked == (id in groupSelected)) return@setOnCheckedChangeListener
-                        if (checked) groupSelected.add(id) else groupSelected.remove(id)
-                        if (groupPreview.childCount > 0) {
-                            stopPlayback()
-                            groupPreview.removeAllViews()
-                        }
-                        status("Group selection changed. Play Group to hear the selected MIDI tracks.")
-                    }
-                })
+            rows.addView(TextView(activity).apply {
+                text = id + ": " + (instrument?.let { choices[it]?.preset?.name ?: "Replacement" } ?: "Original") +
+                    if (track.confirmed) " — confirmed" else " — not confirmed"
             })
             if (id !in midi) continue
             button(rows, "Replace with Best Instrument — $id") { best(id) }
@@ -198,10 +173,6 @@ class ReplacementPanel(
                 refresh()
                 status("Original $id confirmed.")
             }
-        }
-        if (midi.isNotEmpty()) {
-            rows.addView(TextView(activity).apply { text = "Group audition: select converted MIDI tracks on the right. Original and replacement choices can play together without confirmation." })
-            button(rows, "Play Group") { previewGroup() }
         }
         button(rows, "Undo selection") {
             if (session.undo()) { persistChoices(); invalidatePreview(); refresh() }
@@ -380,41 +351,6 @@ class ReplacementPanel(
             status("Replacement ready. Confirm $id or listen to any portion (optional).")
             refresh()
             play(file, source, preview)
-        }
-    }
-
-    private fun previewGroup() {
-        if (groupSelected.isEmpty()) {
-            status("Tick one or more MIDI Group checkboxes first.")
-            return
-        }
-        val ids = groupSelected.toSet()
-        val active = originals.filterKeys { it in ids }
-        val selection = runCatching {
-            session.groupSelection(ids).mapNotNull { (id, instrument) ->
-                instrument?.let {
-                    val choice = choices[it] ?: error("Choose an available SoundFont for $id before group playback.")
-                    id to ReplacementMixEngine.Replacement(midi.getValue(id), choice)
-                }
-            }.toMap()
-        }.getOrElse { status(it.message ?: "Group selection unavailable"); return }
-        // Audition is deliberately independent of final mix, confirmation and export approval.
-        stopPlayback()
-        preview.removeAllViews()
-        groupPreview.removeAllViews()
-        val expected = revision
-        worker("Preparing synchronized MIDI group...", { cancelled ->
-            ReplacementMixEngine(activity.applicationContext).render(active, selection, frames, cancelled) {
-                com.musicstudiopro.ProcessingProgress.report("MIDI group rendering",(it*100000).toLong(),100000)
-            }
-        }) { file ->
-            if (disposed || expected != revision || ids != groupSelected || !AlignedWav.valid(file,44100,frames)) {
-                status("Group preview unavailable or stale.")
-                return@worker
-            }
-            status("MIDI group ready. Play, pause or seek all selected tracks together.")
-            play(file, null, groupPreview)
-            button(groupPreview, "Stop Group") { stopPlayback() }
         }
     }
 
