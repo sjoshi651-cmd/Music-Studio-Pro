@@ -11,6 +11,8 @@ This optional local-only builder starts from the exact xcode-27 CPU regression c
 - A security-patched native Python 3.11 with tarfile data_filter, native macOS command-line tools, sufficient free local disk, and legal access to the above.
 
 ## Preparation
+Install native Homebrew FluidSynth and pkg-config on the build Mac (`brew install fluidsynth pkg-config`). The packager builds the ARM64 helper and recursively copies and rewrites its non-system dylib dependencies; the target Mac does not need Homebrew for the helper. Preserve the collected dependency notices; redistribution licensing is separate.
+
 Run from repository root on a trusted Mac:
 ```sh
 python3.11 -m venv .private-build-env
@@ -41,6 +43,6 @@ python macos/scripts/package-private-offline.py \
 ```
 The build is fail-closed: original DMG SHA, original APK, specialist model manifests and graph bytes, SF2 formats and reserved identity, runtime architecture and versions, offline wheel installation, ad-hoc signature, read-only mounted image and re-located runtime/imports must pass. A new SHA256.txt and report are written only after these checks. The private package includes the original APK as a verification anchor; the app never executes it. The mounted image check is not a fresh model inference suite.
 
-Copy the resulting app to Applications. In AI Engines choose the three embedded paths shown in Private Offline Setup.txt inside the image. Existing user settings are not overwritten automatically. This bundles Python, verified model files and SoundFonts from the approved APK plus the pinned reserved bank; unrelated user-imported banks are not automatically included. FluidSynth helper and native libraries remain separate. This is not notarized, does not establish physical M4 execution, and does not enable CoreML acceleration.
+Copy the resulting app to Applications. In AI Engines choose the four embedded paths shown in Private Offline Setup.txt inside the image. Existing user settings are not overwritten automatically. This bundles Python, verified model files and SoundFonts from the approved APK plus the pinned reserved bank; unrelated user-imported banks are not automatically included. The FluidSynth helper and its native library closure are bundled and checked after relocation and from the read-only mounted image. This is not notarized, does not establish physical M4 execution, and does not enable CoreML acceleration.
 
 The public preflight workflow compiles the tooling and exercises synthetic archive integrity guards only; it never downloads or uploads private models.

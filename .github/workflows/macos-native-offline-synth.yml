@@ -1,0 +1,48 @@
+name: Native FluidSynth relocatable offline bundle verification
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-native-offline-synth.yml','macos/scripts/bundle-native-synth.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Native compiler and runtime
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          sw_vers
+          df -k "$RUNNER_TEMP"
+          brew install fluidsynth pkg-config
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -m py_compile macos/scripts/bundle-native-synth.py macos/scripts/package-private-offline.py
+          bash macos/native/build-synth.sh
+          mkdir -p macos/engine/reports
+      - name: Copy all transitive dylibs and verify relocated ARM64 helper
+        run: |
+          python macos/scripts/bundle-native-synth.py build macos/native/bin/studio-synth "$RUNNER_TEMP/native-synth"
+          mv "$RUNNER_TEMP/native-synth" "$RUNNER_TEMP/relocated native synth"
+          python macos/scripts/bundle-native-synth.py verify "$RUNNER_TEMP/relocated native synth" > macos/engine/reports/native-relocation.json
+          cp "$RUNNER_TEMP/relocated native synth/native-report.json" macos/engine/reports/native-closure.json
+      - name: Real pinned SF2 rendering and replacement with relocated helper
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/engine/synthesis_smoke.py "$RUNNER_TEMP/relocated native synth/studio-synth" macos/engine/reports/native-bundled-synthesis.json
+      - name: Upload aggregate evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-offline-synth-evidence
+          path: macos/engine/reports/*.json
+          if-no-files-found: warn

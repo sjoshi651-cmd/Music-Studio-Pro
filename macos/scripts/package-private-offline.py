@@ -102,7 +102,9 @@ def verify_payload(app):
     runtime_check(python, runtime)
     run(python, "-E", "-s", "-B", resource / "Engine/offline_readiness.py",
         "--apk", bundle / "original-release.apk", "--assets", bundle / "VerifiedAssets",
-        "--all-specialists")
+        "--all-specialists", "--helper", bundle/"Native/studio-synth")
+    native_script = resource / "Engine/bundle-native-synth.py"
+    run(python, "-E", "-s", "-B", native_script, "verify", bundle/"Native")
     expected = json.loads((bundle / "bundle-report.json").read_text())
     require(verify_fonts(bundle / "VerifiedAssets") == expected["soundfonts"],
             "SoundFont inventory changed")
@@ -154,10 +156,14 @@ def build(a):
             "install", "--no-index", "--no-deps", *wheels)
         run(python, "-E", "-s", "-m", "pip", "--isolated", "--disable-pip-version-check", "check")
         runtime_check(python, runtime)
+        # Build and relocate the native helper with its complete dependency closure.
+        run("bash", SCRIPTS.parent/"native/build-synth.sh")
+        run(sys.executable, SCRIPTS/"bundle-native-synth.py", "build", SCRIPTS.parent/"native/bin/studio-synth", bundle/"Native")
+        shutil.copyfile(SCRIPTS/"bundle-native-synth.py", app/"Contents/Resources/Engine/bundle-native-synth.py")
         report = {"status":"private_bundle_staged", "base_revision":BASE_REVISION, "base_sha256":BASE_SHA,
                   "runtime_archive_sha256":a.runtime_sha256, "specialist_binaries":len(TARGETS),
                   "soundfonts":fonts, "production_backend":"CPU", "notarized":False,
-                  "physical_m4_verified":False, "fluidsynth_helper_bundled":False}
+                  "physical_m4_verified":False, "fluidsynth_helper_bundled":True}
         (bundle/"bundle-report.json").write_text(json.dumps(report, indent=2)+"\n")
         # Keep worker files and model checksum rules from the verified base app.
         # Deep ad-hoc signing is development-only; no Developer ID claim.
@@ -170,7 +176,7 @@ def build(a):
             "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/Runtime/python/bin/python3.11\n"
             "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/VerifiedAssets\n"
             "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/original-release.apk\n"
-            "FluidSynth helper and its native libraries must still be installed separately for synthesis.\n"
+            "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/Native/studio-synth\n"
             "SSCANINDIA remains excluded from standard replacement. CPU default; not notarized or M4-tested.\n"
             "Private use only; do not upload or redistribute these model and SoundFont binaries.\n")
         image = work / DMG_NAME
