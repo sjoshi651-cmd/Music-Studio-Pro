@@ -112,6 +112,19 @@ def verify_payload(app):
     require(verify_fonts(bundle / "VerifiedAssets", allow_missing_reserved=expected.get("allow_missing_sscanindia", False)) == expected["soundfonts"],
             "SoundFont inventory changed")
 
+def setup_text(reserved_present):
+    lines = [
+        "Copy Music Studio Pro.app to Applications. In AI Engines select these paths inside the app:",
+        "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/Runtime/python/bin/python3.11",
+        "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/VerifiedAssets",
+        "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/original-release.apk",
+        "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/Native/studio-synth",
+        "SSCANINDIA bundled and verified." if reserved_present else "SSCANINDIA omitted by request; import separately if needed.",
+        "SSCANINDIA remains excluded from standard replacement. CPU default; not notarized or M4-tested.",
+        "Private use only; do not redistribute these model and SoundFont binaries.",
+    ]
+    return "\n".join(lines) + "\n"
+
 def build(a):
     from restore_verified_assets import restore
     from specialist_install import approved_catalog, install
@@ -177,15 +190,7 @@ def build(a):
         run("codesign", "--verify", "--deep", "--strict", app)
         verify_payload(app)
         (stage/"Applications").symlink_to("/Applications")
-        (stage/"Private Offline Setup.txt").write_text(
-            "Copy Music Studio Pro.app to Applications. In AI Engines select these paths inside the app:\n"
-            "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/Runtime/python/bin/python3.11\n"
-            "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/VerifiedAssets\n"
-            "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/original-release.apk\n"
-            "/Applications/Music Studio Pro.app/Contents/Resources/OfflineBundle/Native/studio-synth\n"
-            ("SSCANINDIA bundled and verified. " if reserved_present else "SSCANINDIA omitted by request; import separately if needed. ") +
-            "SSCANINDIA remains excluded from standard replacement. CPU default; not notarized or M4-tested.\n"
-            "Private use only; do not upload or redistribute these model and SoundFont binaries.\n")
+        (stage/"Private Offline Setup.txt").write_text(setup_text(reserved_present), encoding="utf-8")
         image = work / DMG_NAME
         run("hdiutil", "create", "-volname", "Music Studio Pro Private Offline", "-srcfolder", stage, "-format", "UDZO", image)
         run("hdiutil", "verify", image)

@@ -32,6 +32,16 @@ jobs:
         run: |
           python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
           python -m py_compile macos/scripts/package-private-offline.py macos/scripts/bundle-native-synth.py macos/scripts/private-drive-offline.py
+          python - <<'PY'
+          import runpy
+          m=runpy.run_path("macos/scripts/package-private-offline.py")
+          for present in (True,False):
+              text=m["setup_text"](present)
+              assert "Native/studio-synth" in text
+              assert ("bundled and verified" if present else "omitted by request") in text
+              assert text.endswith("\n")
+          print("Setup instructions regression passed for both reserved-bank states")
+          PY
           mkdir -p "$RUNNER_TEMP/msp-private"
       - name: Download exact verified base DMG artifact
         uses: actions/download-artifact@v4
