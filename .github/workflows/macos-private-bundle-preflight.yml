@@ -1,0 +1,62 @@
+name: Private offline bundler preflight (no private assets)
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-private-bundle-preflight.yml','macos/scripts/package-private-offline.py','macos/scripts/prepare-private-offline-inputs.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Confirm native runtime and compile private packaging tools
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -m py_compile macos/scripts/package-private-offline.py macos/scripts/prepare-private-offline-inputs.py
+          python macos/scripts/package-private-offline.py --help
+          python macos/scripts/prepare-private-offline-inputs.py --help
+          python macos/scripts/test_offline_runtime.py -v
+      - name: Check archive integrity and unsafe path rejection with synthetic files only
+        run: |
+          python - <<'PY'
+          import runpy, tempfile, tarfile, io
+          from pathlib import Path
+          m=runpy.run_path("macos/scripts/package-private-offline.py")
+          with tempfile.TemporaryDirectory() as td:
+              root=Path(td)
+              archive=root/"runtime.tar.gz"
+              with tarfile.open(archive,"w:gz") as t:
+                  info=tarfile.TarInfo("python/bin/python3.11")
+                  payload=b"synthetic only"
+                  info.size=len(payload)
+                  t.addfile(info,io.BytesIO(payload))
+              try:
+                  m["unpack_runtime"](archive,"0"*64,root/"bad")
+              except ValueError as e:
+                  assert "checksum mismatch" in str(e)
+              else:
+                  raise AssertionError("Incorrect archive SHA accepted")
+              runtime,python=m["unpack_runtime"](archive,m["digest"](archive),root/"good")
+              assert python.read_bytes()==payload
+              evil=root/"evil.tar.gz"
+              with tarfile.open(evil,"w:gz") as t:
+                  info=tarfile.TarInfo("python/../../escaped")
+                  info.size=1
+                  t.addfile(info,io.BytesIO(b"x"))
+              try:
+                  m["unpack_runtime"](evil,m["digest"](evil),root/"evil")
+              except (ValueError,tarfile.TarError):
+                  pass
+              else:
+                  raise AssertionError("Unsafe member accepted")
+              assert not (root/"escaped").exists()
+          print("Synthetic packaging integrity guards passed; no private input or DMG verification performed.")
+          PY
