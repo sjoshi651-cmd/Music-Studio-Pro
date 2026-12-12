@@ -179,7 +179,7 @@ def launch(root,fixtures,name,timeout,folder,small=False,candidate=None,cache=No
 def main():
     a=argparse.ArgumentParser()
     a.add_argument("root",type=Path);a.add_argument("fixtures",type=Path);a.add_argument("report",type=Path)
-    a.add_argument("--metal-report",type=Path);a.add_argument("--child",choices=["baseline","coreml-probe","coreml-neuralnetwork"])
+    a.add_argument("--metal-report",type=Path);a.add_argument("--child",choices=["baseline","coreml-probe","coreml-neuralnetwork","coreml-ane-probe","coreml-ane-neuralnetwork"])
     a.add_argument("--trace-dir",type=Path);a.add_argument("--small",action="store_true")
     a.add_argument("--candidate",type=Path);a.add_argument("--cache",type=Path);a.add_argument("--parity-only",action="store_true")
     args=a.parse_args()

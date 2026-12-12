@@ -26,8 +26,8 @@ def profile(name="baseline",cores=None,memory=None):
         memory=memory_bytes() if memory is None else memory
         # Keep memory-safe settings; do not assume available unified memory.
         return Profile(name,min(6 if memory>=16*1024**3 else 3 if memory>=8*1024**3 else 2,cores),memory>=16*1024**3,fft_batch_frames=64)
-    if name in ("coreml-probe","coreml-neuralnetwork"):
-        return Profile(name,min(4,cores),False,"CoreMLExecutionProvider",model_format="NeuralNetwork" if name=="coreml-neuralnetwork" else "MLProgram")
+    if name in ("coreml-probe","coreml-neuralnetwork","coreml-ane-probe","coreml-ane-neuralnetwork"):
+        return Profile(name,min(4,cores),False,"CoreMLExecutionProvider",model_format="NeuralNetwork" if name.endswith("neuralnetwork") else "MLProgram",compute_units="CPUAndNeuralEngine" if name.startswith("coreml-ane-") else "CPUAndGPU")
     raise ValueError("Unknown runtime profile")
 
 def configure(ort,p):
