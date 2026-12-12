@@ -47,19 +47,19 @@ jobs:
           curl --fail --location --retry 3 --output "$ROOT/$RUNTIME" "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.11.18%2B20261211-aarch64-apple-darwin-install_only.tar.gz"
           (cd "$ROOT"; printf '%s  %s\n' "48080797d7a1e33414cf6f2304012a527b3f342f4ad386e09db4650deec9f5f2" "$RUNTIME" | shasum -a 256 -c -)
           (cd base-candidate/dist; printf '%s  %s\n' "a09a20364c298cd8fc42618fed2c09d0d910efbed11d845dd61684a6f532a48b" "Music-Studio-Pro-1.1.7-Mac-ARM64-development.dmg" | shasum -a 256 -c -)
-      - name: Store verified Python runtime in owner-only Google Drive folder
-        env:
-          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
-        run: python macos/scripts/private-drive-offline.py upload "$RUNNER_TEMP/msp-private/cpython-3.11.18+20261211-aarch64-apple-darwin-install_only.tar.gz"
-      - name: Check private Drive quota and local runner capacity
+      - name: Resolve owner-only OAuth destination and check storage capacity
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
         run: |
           python macos/scripts/private-drive-offline.py capacity --local-root "$RUNNER_TEMP" --model-bytes 8580949312 --apk-bytes 1628199064 --font-bytes 256616602
+      - name: Store verified Python runtime in owner-only Google Drive folder
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: python macos/scripts/private-drive-offline.py upload "$RUNNER_TEMP/msp-private/cpython-3.11.18+20261211-aarch64-apple-darwin-install_only.tar.gz"
       - name: Restore verified private inputs
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}

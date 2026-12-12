@@ -11,17 +11,40 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"engine"))
 from specialist_runtime_suite import drive
 from roformer import require,sha
 
-FOLDER_NAME="Music Studio Pro 1.1.7 - Private Mac ARM64 Offline DMG"
-def private_folder(api):
-    q="trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '"+FOLDER_NAME+"' and 'me' in owners"
-    rows=api.files().list(q=q,fields="nextPageToken,files(id,name,ownedByMe,shared,capabilities(canAddChildren))",pageSize=100).execute()
-    matches=rows.get("files",[])
-    require(not rows.get("nextPageToken") and len(matches)==1,"Dedicated private destination missing or ambiguous; grant the existing Mac OAuth app access to it")
-    f=matches[0]
-    require(f.get("ownedByMe") is True and f.get("shared") is False and f.get("capabilities",{}).get("canAddChildren") is True,"Destination not private and writable")
+FOLDER_NAME="Music Studio Pro 1.1.7 - Private Mac ARM64 Offline DMG - Mac Runner"
+PREFERRED_ID="1ryBQEZ6EPn_umq0uS9-NQlMPPAhGH0kQ"
+FOLDER_FIELDS="id,name,mimeType,trashed,ownedByMe,shared,capabilities(canAddChildren)"
+def validate_folder(api,f):
+    require(f.get("mimeType")=="application/vnd.google-apps.folder" and f.get("trashed") is False and f.get("ownedByMe") is True and f.get("shared") is False and f.get("capabilities",{}).get("canAddChildren") is True,"Destination not private and writable")
     perms=api.permissions().list(fileId=f["id"],fields="nextPageToken,permissions(type,role)",pageSize=100).execute()
-    require(not perms.get("nextPageToken") and perms.get("permissions") and all(p.get("type")=="user" and p.get("role")=="owner" for p in perms["permissions"]),"Destination permissions not owner-only")
+    require(not perms.get("nextPageToken") and len(perms.get("permissions",[]))==1 and all(p.get("type")=="user" and p.get("role")=="owner" for p in perms["permissions"]),"Destination permissions not owner-only")
     return f["id"]
+
+def private_folder(api):
+    from googleapiclient.errors import HttpError
+    # The Mac OAuth app has drive.file scope. A folder made by another app
+    # may not be visible. Never broaden scope or change sharing to work around it.
+    try:
+        preferred=api.files().get(fileId=PREFERRED_ID,fields=FOLDER_FIELDS).execute()
+    except HttpError as e:
+        if e.resp.status!=404: raise
+    else:
+        return validate_folder(api,preferred)
+    q="trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '"+FOLDER_NAME+"' and 'me' in owners"
+    rows=api.files().list(q=q,fields="nextPageToken,files("+FOLDER_FIELDS+")",pageSize=100).execute()
+    matches=rows.get("files",[])
+    require(not rows.get("nextPageToken") and len(matches)<=1,"Ambiguous Mac Runner destination")
+    if not matches:
+        # Confirm that the authenticated account owns the exact input APK before
+        # creating a new owner-only root folder in that same account.
+        anchor=api.files().get(fileId="1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi",fields="ownedByMe,sha256Checksum").execute()
+        require(anchor.get("ownedByMe") is True and anchor.get("sha256Checksum")=="4434a4de433ca86117aa16ef1645b2d4d800c4a0a1beed4eecf39cb7083735e3","Mac OAuth account does not own the pinned APK")
+        row=api.files().create(body={"name":FOLDER_NAME,"mimeType":"application/vnd.google-apps.folder","parents":["root"]},fields="id").execute()
+        f=api.files().get(fileId=row["id"],fields=FOLDER_FIELDS).execute()
+        folder=validate_folder(api,f)
+        print("Created owner-only Mac OAuth destination",flush=True)
+        return folder
+    return validate_folder(api,matches[0])
 
 def capacity(api):
     q=api.about().get(fields="storageQuota(limit,usage,usageInDrive,usageInDriveTrash)").execute().get("storageQuota",{})
