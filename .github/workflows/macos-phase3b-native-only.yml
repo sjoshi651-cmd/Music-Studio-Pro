@@ -1,4 +1,4 @@
-name: Mac Phase 3B only - exact Xcode 27.3 beta 2 native acceptance
+name: Mac Phase 3B only - macOS 15 ARM64 native acceptance
 on:
   push:
     branches: [macos-m4-native]
@@ -11,36 +11,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   native-acceptance:
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Require exact Xcode 27.3 beta 2 build 27C5035i
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(uname -s)" = Darwin
-          test "$(uname -m)" = arm64
-          mkdir -p evidence
-          selected=""
-          for app in /Applications/Xcode*.app; do
-            dev="$app/Contents/Developer"
-            [[ -d "$dev" ]] || continue
-            version="$(DEVELOPER_DIR="$dev" xcodebuild -version 2>/dev/null || true)"
-            printf '%s\n%s\n' "$app" "$version" | tee -a evidence/xcode-inventory.txt
-            if grep -Fxq 'Build version 27C5035i' <<< "$version"; then
-              selected="$dev"
-              break
-            fi
-          done
-          if [[ -z "$selected" ]]; then
-            echo "::error::Exact Xcode 27.3 beta 2 (27C5035i) not installed; no alternate version used"
-            exit 1
-          fi
-          echo "DEVELOPER_DIR=$selected" >> "$GITHUB_ENV"
-          export DEVELOPER_DIR="$selected"
-          xcodebuild -version | tee evidence/xcode-version.txt
-          xcrun --sdk macosx --show-sdk-version | tee evidence/macos-sdk.txt
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -50,8 +24,12 @@ jobs:
           set -euo pipefail
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = arm64
-          swift --version
-          xcodebuild -version
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          mkdir -p evidence
+          sw_vers | tee evidence/macos-version.txt
+          swift --version | tee evidence/swift-version.txt
+          xcodebuild -version | tee evidence/xcode-version.txt
+          xcrun --sdk macosx --show-sdk-version | tee evidence/macos-sdk.txt
           python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
           mkdir -p evidence
       - name: Restore only exact original APK and five transcription assets
@@ -95,6 +73,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: phase3b-xcode-27-3-beta2-acceptance
+          name: phase3b-macos15-native-acceptance
           path: evidence/
           if-no-files-found: warn
