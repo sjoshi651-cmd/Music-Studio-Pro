@@ -50,10 +50,10 @@ def run(root,fixtures,report,metal):
             warm=launch(root,fixtures,"coreml-probe",600,folder,candidate=candidate,cache=cache,parity_only=True,label="warm-cache")
             results["warm_cache"]=warm
             results["cache_after_warm"]=cache_stats(cache)
-            if cold.get("session_initialization_seconds") and warm.get("session_initialization_seconds"):
-                results["initialization_speedup"]=cold["session_initialization_seconds"]/warm["session_initialization_seconds"]
-            elif cold.get("first_reference_parity") and warm.get("session_initialization_seconds"):
-                results["initialization_speedup"]=cold["first_reference_parity"]["session_initialization_seconds"]/warm["session_initialization_seconds"]
+            from coreml_cache_policy import cache_comparison
+            results["cache_comparison"]=cache_comparison(cold,warm,results["cache_after_cold"])
+            if results["cache_comparison"]["initialization_speedup"] is not None:
+                results["initialization_speedup"]=results["cache_comparison"]["initialization_speedup"]
         else:results["warm_cache"]={"status":"skipped","reason":"No cache files created"}
         save()
 

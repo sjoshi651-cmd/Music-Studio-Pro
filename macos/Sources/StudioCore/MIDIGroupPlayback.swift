@@ -1,9 +1,5 @@
 import Foundation
 
-public enum GroupAudioChoice:String, Hashable {
-    case original, confirmed, preview
-}
-
 /// Resolve only active MIDI tracks; never write replacement or mix indexes.
 public enum MIDIGroupPlayback {
     public static func inputs(project:URL,selected:Set<String>,previews:[String:ReplacementRecord],choices:[String:GroupAudioChoice]) throws -> [URL] {
@@ -16,7 +12,7 @@ public enum MIDIGroupPlayback {
         return try selected.sorted().map {source in
             guard let midi=analyses[source]?.midiPath else {throw StudioError.invalid("Convert selected stems to MIDI first")}
             _=try AnalysisStore.midiURL(midi,project:project)
-            let choice=choices[source] ?? (previews[source] != nil ? .preview : (confirmed[source] != nil ? .confirmed : .original))
+            let choice=GroupChoicePolicy.resolve(explicit:choices[source],hasPreview:previews[source] != nil,hasConfirmed:confirmed[source] != nil)
             if choice == .original {return try AIJob.safeFile(source,in:project)}
             guard let record=(choice == .preview ? previews[source] : confirmed[source]),
                   record.source==source,record.midi==midi else {throw StudioError.invalid("Selected replacement is stale or unavailable")}
