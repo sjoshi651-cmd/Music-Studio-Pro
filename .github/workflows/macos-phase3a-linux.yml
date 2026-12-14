@@ -1,0 +1,83 @@
+name: Mac Phase 3A only - Linux real model reference parity
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-phase3a-linux.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-phase3a-linux
+  cancel-in-progress: true
+jobs:
+  linux-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Linux acceptance tools and extract unchanged Kotlin reference
+        run: |
+          test "$(uname -s)" = Linux
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -m py_compile .github/scripts/mac-phase3a-linux-reference.py
+          command -v kotlinc >/dev/null || { echo 'Kotlin compiler missing'; exit 1; }
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          s=Path("app/src/main/java/com/musicstudiopro/BasicPitchEngine.kt").read_text()
+          start=s.index("    data class Note(")
+          end=s.index("    fun transcribe(",start)
+          tail=s.index("    class Resampler(")
+          result="package com.musicstudiopro\nimport kotlin.math.*\nclass BasicPitchEngine {\n"+s[start:end]+s[tail:]
+          Path(os.environ["RUNNER_TEMP"],"BasicPitchEngine.kt").write_text(result)
+          PY
+          kotlinc "$RUNNER_TEMP/BasicPitchEngine.kt" .github/scripts/TranscriptionReference.kt -include-runtime -d "$RUNNER_TEMP/transcription-reference.jar"
+          mkdir -p evidence
+      - name: Restore only exact original APK and five transcription assets
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,sys,zipfile,shutil
+          from pathlib import Path
+          sys.path.insert(0,"macos/engine")
+          from specialist_runtime_suite import drive
+          from restore_parity_inputs import download,extract
+          from desktop_job import APK_SHA
+          from transcription import MODELS,verify_assets
+          from roformer import require
+          root=Path(os.environ["RUNNER_TEMP"])/"phase3ab"
+          root.mkdir()
+          apk=root/"original.apk"
+          api=drive()
+          file_id="1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi"
+          meta=api.files().get(fileId=file_id,fields="size,sha256Checksum,ownedByMe").execute()
+          require(meta.get("ownedByMe") is True and meta.get("sha256Checksum")==APK_SHA,"Pinned APK identity mismatch")
+          require(shutil.disk_usage(root).free>int(meta["size"])+2*1024**3,"Insufficient disk")
+          download(api,file_id,apk,APK_SHA)
+          with zipfile.ZipFile(apk) as z:extract(z,"assets/models/",MODELS,root/"assets/models")
+          verify_assets(root/"assets/models",apk)
+          with open(os.environ["GITHUB_ENV"],"a") as f:
+              for key,val in {"MSP_PHASE3_APK":apk,"MSP_PHASE3_ASSETS":root/"assets","MSP_PHASE3_PYTHON":sys.executable,"MSP_PHASE3_SCRIPT":Path("macos/engine/desktop_transcription.py").resolve()}.items():
+                  f.write(str(key)+"="+str(val)+"\n")
+          print("Verified original APK and all five transcription assets",flush=True)
+          PY
+      - name: Phase 3A real Basic Pitch PANNs and YAMNet numerical comparison
+        run: |
+          python -E -s -B .github/scripts/mac-phase3a-linux-reference.py macos/engine "$MSP_PHASE3_ASSETS" "$MSP_PHASE3_APK" "$RUNNER_TEMP/transcription-reference.jar" evidence/transcription-parity.json
+      - name: Upload aggregate numerical and test evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase3a-linux-acceptance
+          path: evidence/
+          if-no-files-found: warn
