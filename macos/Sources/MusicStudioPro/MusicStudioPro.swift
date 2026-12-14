@@ -594,9 +594,7 @@ import StudioCore
         } catch {status=error.localizedDescription}
     }
     private func groupChoice(_ path:String)->GroupAudioChoice {
-        if let choice=groupChoices[path] {return choice}
-        if groupPreviews[path] != nil {return .preview}
-        return replacements[path] == nil ? .original : .confirmed
+        GroupChoicePolicy.resolve(explicit:groupChoices[path],hasPreview:groupPreviews[path] != nil,hasConfirmed:replacements[path] != nil)
     }
     @ViewBuilder private var groupControls:some View {
         let available=Set(analyses.compactMap{entry in entry.value.midiPath == nil ? nil:entry.key})
