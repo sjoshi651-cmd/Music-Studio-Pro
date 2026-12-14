@@ -41,6 +41,41 @@ class PresetBrowserRegressionTest {
         assertEquals(4,entries.map{it.identity}.distinct().size)
     }
 
+    @Test fun fallbackIconsLastAcrossSortsAndEndlessBatches() {
+        val fonts=(0 until 4).map {File("/fixture/Bank"+it+".sf2")}
+        val entries=(0 until 127).map { i ->
+            val name=when(i%4){0->"Piano "+i;1->"Guitar "+i;2->"Custom Crystal "+i;else->"Clarinet "+i}
+            PresetBrowserCatalog.Entry(fonts[i%4],SoundFontPresets.Preset(name,42,i),1000L-i,500L+i)
+        }
+        for(sort in PresetBrowserCatalog.Sort.values()) {
+            val ordered=PresetBrowserCatalog.filter(entries,"",sort=sort)
+            assertEquals(entries.map {it.identity}.toSet(),ordered.map {it.identity}.toSet())
+            val firstFallback=ordered.indexOfFirst {it.icon==InstrumentLabels.FALLBACK_ICON}
+            assertTrue(firstFallback>0)
+            assertTrue(ordered.drop(firstFallback).all {it.icon==InstrumentLabels.FALLBACK_ICON})
+            assertTrue(ordered.take(firstFallback).none {it.icon==InstrumentLabels.FALLBACK_ICON})
+            val streamed=mutableListOf<PresetBrowserCatalog.Entry>()
+            var shown=0
+            while(shown<ordered.size) {
+                val next=PresetBrowserCatalog.nextVisibleCount(ordered.size,shown,shown-1)
+                assertTrue(next>shown && next-shown<=PresetBrowserCatalog.BATCH_SIZE)
+                streamed.addAll(ordered.subList(shown,next));shown=next
+            }
+            assertEquals(ordered,streamed)
+            assertEquals(shown,PresetBrowserCatalog.nextVisibleCount(ordered.size,shown,shown-1))
+        }
+        val categories=PresetBrowserCatalog.categories(entries)
+        val firstFallback=categories.indexOfFirst {InstrumentLabels.iconForCategory(it)==InstrumentLabels.FALLBACK_ICON}
+        assertTrue(firstFallback>0)
+        assertTrue(categories.drop(firstFallback).all {InstrumentLabels.iconForCategory(it)==InstrumentLabels.FALLBACK_ICON})
+        assertTrue("Custom Crystal 2" in categories)
+        assertEquals(30,PresetBrowserCatalog.nextVisibleCount(127,30,5))
+        assertEquals(60,PresetBrowserCatalog.nextVisibleCount(127,30,25))
+        assertEquals(0,PresetBrowserCatalog.nextVisibleCount(0,0,-1))
+        val filtered=PresetBrowserCatalog.filter(entries,"piano",category="Piano")
+        assertTrue(filtered.isNotEmpty() && filtered.all {it.category=="Piano"})
+    }
+
     @Test fun namedFileAndFolderImportsPreserveSourceAndReservedIdentity() {
         val target=InstrumentationRegistry.getInstrumentation().targetContext
         val prefix="sf-browser-"+UUID.randomUUID()

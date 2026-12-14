@@ -70,10 +70,11 @@ object InstrumentLabels {
         // Unknown/custom instruments remain browsable rather than being dropped.
         return name.trim().ifBlank { "Other instruments" }
     }
-    fun icon(name:String,bank:Int=-1,program:Int=-1):String {
-        val category=category(name,bank,program)
-        return families.firstOrNull { it.name==category }?.icon ?: "🎵"
-    }
+    const val FALLBACK_ICON="🎵"
+    fun iconForCategory(category:String):String =
+        families.firstOrNull { it.name==category }?.icon ?: FALLBACK_ICON
+    fun icon(name:String,bank:Int=-1,program:Int=-1):String =
+        iconForCategory(category(name,bank,program))
     fun label(name:String)=icon(name)+" "+name
     fun knownCategories():List<String> = families.map { it.name }
 }
@@ -82,7 +83,9 @@ object PresetBrowserCatalog {
     data class Entry(val file:File,val preset:SoundFontPresets.Preset,val bytes:Long,val modified:Long,val displayPath:String=file.name) {
         val category=InstrumentLabels.category(preset.name,preset.bank,preset.program)
         val identity=Triple(file.absolutePath,preset.bank,preset.program)
-        val label=InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name
+        val icon=InstrumentLabels.iconForCategory(category)
+        val label=icon+" "+preset.name
+        val searchable=InstrumentLabels.normalize(preset.name+" "+category)
     }
     enum class Sort(val label:String) { NAME_ASC("Name (A–Z)"), NAME_DESC("Name (Z–A)"), DATE_DESC("Date (newest first)"), DATE_ASC("Date (oldest first)"), SIZE_ASC("Size (smallest first)"), SIZE_DESC("Size (largest first)") }
     fun entries(fonts:List<Pair<File,List<SoundFontPresets.Preset>>>,displayName:(File)->String={it.name}):List<Entry> = fonts.flatMap { (file,presets) ->
@@ -91,12 +94,19 @@ object PresetBrowserCatalog {
         presets.map { Entry(file,it,bytes,modified,path) }
     }
     fun categories(entries:List<Entry>):List<String> =
-        (InstrumentLabels.knownCategories()+com.musicstudiopro.AdvancedStemPipeline.allTargets.map { InstrumentLabels.category(it) }+entries.map { it.category }).distinct().sortedBy { it.lowercase(Locale.ROOT) }
+        (InstrumentLabels.knownCategories()+com.musicstudiopro.AdvancedStemPipeline.allTargets.map { InstrumentLabels.category(it) }+entries.map { it.category }).distinct().sortedWith(compareBy<String>({InstrumentLabels.iconForCategory(it)==InstrumentLabels.FALLBACK_ICON},{it.lowercase(Locale.ROOT)},{it}))
+    const val BATCH_SIZE=30
+    /** The UI virtualizes rows and extends the exposed range near its end. */
+    fun nextVisibleCount(total:Int,shown:Int,lastVisible:Int):Int {
+        require(total>=0 && shown in 0..total)
+        if(shown==0 || (shown<total && lastVisible>=shown-5)) return minOf(total,shown+BATCH_SIZE)
+        return shown
+    }
     fun filter(entries:List<Entry>,query:String,category:String?=null,file:File?=null,sort:Sort=Sort.NAME_ASC):List<Entry> {
         val words=InstrumentLabels.normalize(query).split(" ").filter { it.isNotEmpty() }
         val found=entries.filter { e ->
             (file==null || e.file==file) && (category==null || e.category==category) &&
-                words.all { InstrumentLabels.normalize(e.preset.name+" "+e.category).contains(it) }
+                words.all { e.searchable.contains(it) }
         }
         val byName=compareBy<Entry>({it.preset.name.lowercase(Locale.ROOT)},{it.file.name.lowercase(Locale.ROOT)},{it.file.absolutePath},{it.preset.bank},{it.preset.program})
         val comparator=when(sort) {
@@ -106,6 +116,6 @@ object PresetBrowserCatalog {
             Sort.SIZE_ASC->compareBy<Entry>{it.bytes}.then(byName)
             Sort.SIZE_DESC->compareByDescending<Entry>{it.bytes}.then(byName)
         }
-        return found.sortedWith(comparator)
+        return found.sortedWith(compareBy<Entry>{it.icon==InstrumentLabels.FALLBACK_ICON}.then(comparator))
     }
 }
