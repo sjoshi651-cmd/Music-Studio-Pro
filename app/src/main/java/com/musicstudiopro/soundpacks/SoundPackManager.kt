@@ -55,7 +55,7 @@ class SoundPackManager(private val context: Context) {
     }
     private fun safeName(raw:String):String {
         val name=raw.trim()
-        require(name.length in 1..80 && !name.startsWith(".") && name.all {it.isLetterOrDigit() || it in " _().-"}) {"Invalid name"}
+        require(name.length in 1..120 && !name.startsWith(".") && name.none {it.isISOControl() || it in "/\\:*?\"<>|"} && name.toByteArray(Charsets.UTF_8).size<=220) {"Invalid name"}
         return name
     }
     @Synchronized fun createImportFolder(requestedName:String):File {
@@ -173,14 +173,19 @@ class SoundPackManager(private val context: Context) {
             return md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         }
         val hash=digest(source)
+        val root=directories().first {source.canonicalPath.startsWith(it.canonicalPath+"/")}
         val directory=destination()
-        val target=File(directory,source.name)
+        val relative=source.relativeTo(root)
+        val target=File(directory,relative.path)
+        val parent=requireNotNull(target.parentFile)
+        require(parent.canonicalPath==directory.canonicalPath || parent.canonicalPath.startsWith(directory.canonicalPath+"/")) {"Invalid destination folder"}
+        check(parent.isDirectory || parent.mkdirs())
         if(target.exists()){
             require(target.length()==source.length() && digest(target)==hash) {"Conflicting destination file"}
             return target
         }
         require(directory.usableSpace>=source.length()) {"Insufficient storage"}
-        val temp=File.createTempFile("pack-copy-",".part",directory)
+        val temp=File.createTempFile("pack-copy-",".part",parent)
         try {
             source.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
             require(temp.length()==source.length() && digest(temp)==hash) {"Copy verification failed"}

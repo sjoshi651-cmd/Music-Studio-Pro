@@ -32,6 +32,10 @@ class MidiGroupSoundFontRuntimeTest {
             }
             val synth = InstrumentSynthesis(ctx)
             val presets = synth.presets(sf)
+            val catalog=com.musicstudiopro.soundpacks.PresetBrowserCatalog
+            val indexed=catalog.entries(listOf(sf to presets))
+            assertTrue(catalog.filter(indexed,"piano").any { it.preset.program==0 && it.preset.bank==0 })
+            assertTrue(catalog.filter(indexed,"",category="Violin").any { it.preset.program==40 && it.preset.bank==0 })
             val piano = InstrumentSynthesis.Choice(sf,presets.first { it.bank==0 && it.program==0 })
             val violin = InstrumentSynthesis.Choice(sf,presets.first { it.bank==0 && it.program==40 })
             val ids = listOf("original","confirmed","pending","excluded")

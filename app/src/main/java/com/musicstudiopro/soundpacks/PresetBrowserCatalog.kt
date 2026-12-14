@@ -9,7 +9,7 @@ object InstrumentLabels {
     private val families = listOf(
         Triple("Harmonium","🎹","harmonium|reed organ"), Triple("Harpsichord","🎹","harpsichord"),
         Triple("Accordion","🪗","accordion|bandoneon|concertina"), Triple("Harmonica","🎵","harmonica|mouth organ"),
-        Triple("Piano","🎹","piano|pianoforte|rhodes|wurlitzer|clavinet|clavi"),
+        Triple("Piano","🎹","piano|pianoforte|grand|rhodes|wurlitzer|clavinet|clavi|honky tonk"),
         Triple("Organ","🎹","organ"), Triple("Synth","🎹","synth|pad|lead|sawtooth|square wave"),
         Triple("Keyboard","🎹","keyboard|keys|celesta"),
         Triple("Sitar","🎸","sitar"), Triple("Sarod","🎸","sarod"), Triple("Veena","🎸","veena|vina"),
@@ -36,7 +36,7 @@ object InstrumentLabels {
         Triple("Snare","🥁","snare"), Triple("Kick","🥁","kick|bass drum"),
         Triple("Tom","🥁","tom|toms"), Triple("Hi-hat","🥁","hi hat|hihat|hh"),
         Triple("Cymbals","🥁","cymbal|cymbals|ride|crash"),
-        Triple("Drums","🥁","drum|drums|drum kit|kit"),
+        Triple("Drums","🥁","drum|drums|drum kit|kit|drumsep"),
         Triple("Tambourine","🪘","tambourine"), Triple("Triangle","🎵","triangle"),
         Triple("Maracas","🪇","maracas|shaker|cabasa"), Triple("Marimba","🎵","marimba"),
         Triple("Xylophone","🎵","xylophone"), Triple("Glockenspiel","🎵","glockenspiel"),
@@ -79,18 +79,19 @@ object InstrumentLabels {
 }
 
 object PresetBrowserCatalog {
-    data class Entry(val file:File,val preset:SoundFontPresets.Preset,val bytes:Long,val modified:Long) {
+    data class Entry(val file:File,val preset:SoundFontPresets.Preset,val bytes:Long,val modified:Long,val displayPath:String=file.name) {
         val category=InstrumentLabels.category(preset.name,preset.bank,preset.program)
         val identity=Triple(file.absolutePath,preset.bank,preset.program)
         val label=InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name
     }
     enum class Sort(val label:String) { NAME_ASC("Name (A–Z)"), NAME_DESC("Name (Z–A)"), DATE_DESC("Date (newest first)"), DATE_ASC("Date (oldest first)"), SIZE_ASC("Size (smallest first)"), SIZE_DESC("Size (largest first)") }
-    fun entries(fonts:List<Pair<File,List<SoundFontPresets.Preset>>>):List<Entry> = fonts.flatMap { (file,presets) ->
+    fun entries(fonts:List<Pair<File,List<SoundFontPresets.Preset>>>,displayName:(File)->String={it.name}):List<Entry> = fonts.flatMap { (file,presets) ->
         val bytes=file.length(); val modified=file.lastModified()
-        presets.map { Entry(file,it,bytes,modified) }
+        val path=displayName(file)
+        presets.map { Entry(file,it,bytes,modified,path) }
     }
     fun categories(entries:List<Entry>):List<String> =
-        (InstrumentLabels.knownCategories()+entries.map { it.category }).distinct().sortedBy { it.lowercase(Locale.ROOT) }
+        (InstrumentLabels.knownCategories()+com.musicstudiopro.AdvancedStemPipeline.allTargets.map { InstrumentLabels.category(it) }+entries.map { it.category }).distinct().sortedBy { it.lowercase(Locale.ROOT) }
     fun filter(entries:List<Entry>,query:String,category:String?=null,file:File?=null,sort:Sort=Sort.NAME_ASC):List<Entry> {
         val words=InstrumentLabels.normalize(query).split(" ").filter { it.isNotEmpty() }
         val found=entries.filter { e ->

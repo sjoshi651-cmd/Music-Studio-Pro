@@ -321,7 +321,7 @@ class ReplacementPanel(
                 val presets=runCatching { synthesis.presets(file) }.getOrDefault(emptyList())
                 if(presets.isEmpty()) null else file to presets
             }
-            PresetBrowserCatalog.entries(fonts)
+            PresetBrowserCatalog.entries(fonts,com.musicstudiopro.soundpacks.SoundPackManager(activity.applicationContext)::displayName)
         }) { entries ->
             if(entries.isEmpty()) {status("No eligible SoundFonts. Import a standard SF2 in Instrument Library.");return@worker}
             showBrowser(id,entries)
@@ -375,7 +375,7 @@ class ReplacementPanel(
             updating=true
             checks.forEach { (key,check)->check.isChecked=current?.let {Triple(it.soundFontId,it.bank,it.program)}==key }
             updating=false
-            selectedLabel.text="Selected: "+(entries.firstOrNull {it.instrument()==current}?.let {it.label+" — "+it.file.name} ?: "Original")
+            selectedLabel.text="Selected: "+(entries.firstOrNull {it.instrument()==current}?.let {it.label+" — "+it.displayPath} ?: "Original")
         }
         fun stopAudition() {
             stopPlayback()
@@ -398,7 +398,7 @@ class ReplacementPanel(
             message.text="Preset selected. Confirm separately in the replacement panel."
             render()
         }
-        fun auditionEntry(e:Entry,controls:LinearLayout) {
+        fun auditionEntry(e:Entry) {
             if(!usable() || pending)return
             stopAudition()
             audition=e;pending=true
@@ -460,7 +460,7 @@ class ReplacementPanel(
                 })
             } else if(fontMode) {
                 for(e in fonts.drop(page*pageSize).take(pageSize)) list.addView(Button(activity).apply {
-                    text=e.file.name+" — "+android.text.format.Formatter.formatFileSize(activity,e.bytes)+" — "+java.text.DateFormat.getDateInstance().format(java.util.Date(e.modified))
+                    text=e.displayPath+" — "+android.text.format.Formatter.formatFileSize(activity,e.bytes)+" — "+java.text.DateFormat.getDateInstance().format(java.util.Date(e.modified))
                     isEnabled=!pending
                     setOnClickListener {navigate("presets",newFont=e.file)}
                 })
@@ -470,20 +470,20 @@ class ReplacementPanel(
                     val item=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL}
                     val row=LinearLayout(activity).apply {orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL}
                     val check=CheckBox(activity).apply {
-                        contentDescription="Select "+e.preset.name+" from "+e.file.name
+                        contentDescription="Select "+e.preset.name+" from "+e.displayPath
                         isEnabled=!pending
                         setOnCheckedChangeListener {_,checked -> if(!updating) {if(checked)chooseEntry(e) else updateSelection()} }
                     }
                     checks[e.identity]=check
                     row.addView(check)
                     row.addView(TextView(activity).apply {text=InstrumentLabels.icon(e.preset.name,e.preset.bank,e.preset.program);textSize=22f})
-                    val label=TextView(activity).apply {text=e.preset.name+"\n"+e.file.name+" • Bank "+e.preset.bank+" / Program "+e.preset.program}
+                    val label=TextView(activity).apply {text=e.preset.name+"\n"+e.displayPath+" • Bank "+e.preset.bank+" / Program "+e.preset.program}
                     row.addView(label,LinearLayout.LayoutParams(0,-2,1f))
                     val controls=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL}
                     row.addView(Button(activity).apply {
                         text="Replace & Preview"
                         isEnabled=!pending
-                        setOnClickListener {auditionEntry(e,controls)}
+                        setOnClickListener {auditionEntry(e)}
                     })
                     item.addView(row);item.addView(controls);list.addView(item)
                     if(audition==e) {

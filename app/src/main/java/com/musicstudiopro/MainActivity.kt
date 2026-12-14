@@ -437,7 +437,7 @@ class MainActivity : AppCompatActivity() {
         val installed=RoformerModelStore(this).installed().map{it.sha}.toSet()
         val pending=driveQueue().getString("pending","").orEmpty().split(",").toSet()
         val selected=BooleanArray(entries.size){entries[it].sha in pending && entries[it].sha !in installed}
-        val labels=entries.map{it.target+" — "+if(it.sha in installed) "installed" else (it.bytes/1048576).toString()+" MiB"}.toTypedArray()
+        val labels=entries.map{InstrumentLabels.label(it.target)+" — "+if(it.sha in installed) "installed" else (it.bytes/1048576).toString()+" MiB"}.toTypedArray()
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Private Drive models (53)")
             .setMultiChoiceItems(labels,selected){_,i,checked->selected[i]=checked}
             .setPositiveButton("Download selected"){_,_->downloadDriveModels(entries.filterIndexed{i,_->selected[i]},token)}
@@ -474,7 +474,7 @@ class MainActivity : AppCompatActivity() {
                             if(percent!=last){last=percent;runOnUiThread{
                                 if(dialog.isShowing && !pause.get()){
                                     bar.progress=percent
-                                    message.text=(index+1).toString()+"/"+entries.size+" — "+entry.target+" — "+percent+"% ("+(done/1048576)+"/"+(total/1048576)+" MiB)"+if(percent==100) " — verifying / installing" else ""
+                                    message.text=(index+1).toString()+"/"+entries.size+" — "+InstrumentLabels.label(entry.target)+" — "+percent+"% ("+(done/1048576)+"/"+(total/1048576)+" MiB)"+if(percent==100) " — verifying / installing" else ""
                                 }
                             }}
                         }
@@ -526,7 +526,7 @@ class MainActivity : AppCompatActivity() {
                     launchTracked("Verify specialist model") {
                         try{
                             val result=withContext(Dispatchers.IO){runCatching{RoformerModelStore(this@MainActivity).install(model,uri,sha)}}
-                            status.text=result.fold({"Installed "+it.target+"; select it in Advanced Model Manager."},{it.message ?: "Installation failed"})
+                            status.text=result.fold({"Installed "+InstrumentLabels.label(it.target)+"; select it in Advanced Model Manager."},{it.message ?: "Installation failed"})
                         }finally{advancedBusy=false;pendingRoformer=null;pendingManifest=null}
                     }
                 }.show()
@@ -949,7 +949,7 @@ class MainActivity : AppCompatActivity() {
         val manager=ModelManager(this)
         val actions=mutableListOf<Pair<String,()->File>>()
         for(model in store.installed().sortedBy{it.target}){
-            actions.add(model.target to {store.copyToSelectedStorage(model.sha).file})
+            actions.add(InstrumentLabels.label(model.target) to {store.copyToSelectedStorage(model.sha).file})
         }
         if(manager.drumInstalled.isFile)actions.add("DrumSep" to {manager.copyDrumToSelectedStorage()})
         if(actions.isEmpty()){status.text="No installed optional AI models";return}
@@ -1358,7 +1358,7 @@ class MainActivity : AppCompatActivity() {
                 // Listen to the selected source stems while MIDI transcription runs independently.
                 val auditionPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 val sourcePicker = Spinner(this).apply {
-                    adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, chosen.map { it.first })
+                    adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, chosen.map { InstrumentLabels.label(it.first) })
                     contentDescription = "Choose source stem to preview during MIDI conversion"
                 }
                 val sourceControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1401,7 +1401,7 @@ class MainActivity : AppCompatActivity() {
                                     val notes = engine.transcribe(Uri.fromFile(file),{job?.isActive==false || paused.get()},File(directory,name+".pitch-checkpoint")) { samples ->
                                         ProcessingProgress.report("MIDI "+(index+1)+"/"+chosen.size+" — "+name,samples,targetSamples)
                                         runOnUiThread { if(importGeneration==generation) dialog.setMessage(
-                                            "Instrument "+(index+1)+"/"+chosen.size+": "+name+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
+                                            "Instrument "+(index+1)+"/"+chosen.size+": "+InstrumentLabels.label(name)+" — "+(samples/BasicPitchEngine.RATE)+" seconds processed") }
                                     }
                                     if(job?.isActive==false || paused.get()) throw java.util.concurrent.CancellationException()
                                     MidiWriter.write(notes,destination,bpm,key)
@@ -1697,7 +1697,7 @@ class MainActivity : AppCompatActivity() {
         auditionCancel = cancel
         auditionLoading = button
         button.text = "Cancel"
-        status.text = "Preparing $label from separated stems..."
+        status.text = "Preparing "+InstrumentLabels.label(label)+" from separated stems..."
         auditionJob = launchTracked("Prepare instrument preview") {
             val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
             try {
@@ -1734,7 +1734,7 @@ class MainActivity : AppCompatActivity() {
                         if (autoStart) {
                             runCatching { it.start() }.onSuccess {
                                 button.text = "Stop"
-                                status.text = "Playing isolated $label"
+                                status.text = "Playing isolated "+InstrumentLabels.label(label)
                             }.onFailure { releasePlayback(); status.text = "Instrument playback failed" }
                         } else releasePlayback()
                     }

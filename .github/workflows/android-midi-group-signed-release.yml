@@ -258,6 +258,8 @@ jobs:
               assert report["status"]=="PASS"
               observed.extend(report["observed"])
           assert sorted(observed)==sorted(inventory)
+          assert "com.musicstudiopro.soundpacks.PresetBrowserRegressionTest#searchAllBanksSortAndBrowseWithoutLosingCustomPresets" in observed
+          assert "com.musicstudiopro.soundpacks.PresetBrowserRegressionTest#namedFileAndFolderImportsPreserveSourceAndReservedIdentity" in observed
           assert "com.musicstudiopro.replacement.MidiGroupSoundFontRuntimeTest#realSoundFontMixedStatusGroupRenderAndSeek" in observed
           assert "com.musicstudiopro.replacement.OptionalListeningRegressionTest#midiGroupIncludesAllStatusesWithoutChangingConfirmation" in observed
           assert "com.musicstudiopro.replacement.OptionalListeningRegressionTest#alignedGroupMixSeeksForwardBackwardAndWhilePaused" in observed
@@ -395,7 +397,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.1.7-Android-MIDI-Group-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.1.7-Android-MIDI-Group-SoundFont-Browser-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:
