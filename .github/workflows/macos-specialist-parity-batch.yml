@@ -1,0 +1,78 @@
+name: Mac Phase 2B independent specialist batch
+on:
+  workflow_call:
+    inputs:
+      batch:
+        required: true
+        type: string
+      targets:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare original pinned upstream CPU reference environment
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r macos/engine/requirements.txt huggingface_hub pyyaml einops rotary-embedding-torch beartype librosa google-api-python-client google-auth
+          git init "$RUNNER_TEMP/mss-training"
+          git -C "$RUNNER_TEMP/mss-training" remote add origin https://github.com/ZFTurbo/Music-Source-Separation-Training.git
+          git -C "$RUNNER_TEMP/mss-training" fetch --depth 1 origin a939b38dcf606c6e444aadacd133ef741e4df507
+          git -C "$RUNNER_TEMP/mss-training" checkout a939b38dcf606c6e444aadacd133ef741e4df507
+          python -m py_compile .github/scripts/mac-specialist-reference.py
+      - name: Generate independent private reference fixtures only
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+          TARGETS: ${{ inputs.targets }}
+        run: python -u .github/scripts/mac-specialist-reference.py reference --targets "$TARGETS" --output evidence --upstream "$RUNNER_TEMP/mss-training"
+      - name: Upload reference checksums only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2b-reference-${{ inputs.batch }}
+          path: evidence/references.json
+          if-no-files-found: error
+  native-parity:
+    needs: reference
+    if: ${{ always() && !cancelled() }}
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Prepare pinned native CPU runtime
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase2b-reference-${{ inputs.batch }}
+          path: reference-evidence
+      - name: Compare original verified specialist graph against independent reference
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+          TARGETS: ${{ inputs.targets }}
+        run: python -u .github/scripts/mac-specialist-reference.py verify --targets "$TARGETS" --metadata reference-evidence/references.json --output evidence
+      - name: Upload numerical parity evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2b-parity-${{ inputs.batch }}
+          path: evidence/parity-report.json
+          if-no-files-found: error

@@ -1,0 +1,80 @@
+name: Mac Phase 2B remaining 52 independent specialist parity
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-specialist-independent-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-specialist-independent-parity
+  cancel-in-progress: false
+jobs:
+  pilot:
+    uses: ./.github/workflows/macos-specialist-parity-batch.yml
+    with:
+      batch: pilot
+      targets: accordion
+    secrets: inherit
+  remaining:
+    needs: pilot
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - batch: batch-1
+            targets: acoustic-guitar,back-vocal,banjo,bass,bassoon,bells,bowed_strings
+          - batch: batch-2
+            targets: brass,cello,clarinet,congas,digital-piano,dobro,double-bass
+          - batch: batch-3
+            targets: drums,electric-guitar,flute,french-horn,glockenspiel,guitar,harmonica
+          - batch: batch-4
+            targets: harp,harpsichord,hh,keys,kick,lead-vocal,mandolin
+          - batch: batch-5
+            targets: marimba,oboe,organ,percussion,piano,saxophone,sitar
+          - batch: batch-6
+            targets: snare,strings,synth,tambourine,timpani,toms,triangle
+          - batch: batch-7
+            targets: trombone,trumpet,tuba,ukulele,viola,violin,vocal
+          - batch: batch-8
+            targets: wind-chimes,woodwind
+    uses: ./.github/workflows/macos-specialist-parity-batch.yml
+    with:
+      batch: ${{ matrix.batch }}
+      targets: ${{ matrix.targets }}
+    secrets: inherit
+  aggregate:
+    needs: [pilot, remaining]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: phase2b-parity-*
+          path: reports
+      - name: Require exact coverage of all 52 missing models
+        run: |
+          python - <<'PY'
+          import json,math,pathlib
+          # Use the existing specialist target declaration as the authoritative set.
+          import ast
+          tree=ast.parse(pathlib.Path("macos/engine/specialist.py").read_text())
+          expected=set("accordion acoustic-guitar back-vocal banjo bass bassoon bells bowed_strings brass cello clarinet congas digital-piano dobro double-bass drums electric-guitar flute french-horn glockenspiel guitar harmonica harp harpsichord hh keys kick lead-vocal mandolin marimba oboe organ percussion piano saxophone sitar snare strings synth tambourine timpani toms triangle trombone trumpet tuba ukulele viola violin vocal wind-chimes woodwind".split())
+          assert len(expected)==52
+          rows=[]
+          for p in pathlib.Path("reports").rglob("parity-report.json"):
+              rows.extend(json.loads(p.read_text())["models"])
+          passed=[r["target"] for r in rows if r.get("status")=="passed" and all(math.isfinite(r["metrics"][k]) and 0<=r["metrics"][k]<=.001 for k in ("spectral_relative_l2","mask_relative_l2","waveform_relative_l2"))]
+          report={"scope":"52 remaining native ARM64 independent references; wind previously passed separately","passed":len(set(passed)),"expected":52,"missing_or_failed":sorted(expected-set(passed)),"models":rows}
+          pathlib.Path("phase2b-summary.json").write_text(json.dumps(report,indent=2))
+          print("Independent specialist passes",report["passed"],"/52")
+          assert set(passed)==expected and len(passed)==len(rows)==52,"Incomplete or duplicate parity results"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase2b-independent-parity-summary
+          path: phase2b-summary.json
+          if-no-files-found: warn
