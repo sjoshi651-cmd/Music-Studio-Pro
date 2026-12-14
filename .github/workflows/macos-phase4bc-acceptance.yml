@@ -1,0 +1,81 @@
+name: Mac Phase 4B and 4C real bundled manual and best instrument acceptance
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-phase4bc-acceptance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-phase4bc-acceptance
+  cancel-in-progress: false
+jobs:
+  bundled-acceptance:
+    runs-on: xcode-27
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Prepare private native acceptance
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -m py_compile .github/scripts/mac-phase4bc-fixture.py
+          mkdir -p evidence
+      - name: Restore exact latest private Group Playback DMG read-only
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import sys,os,runpy,shutil
+          from pathlib import Path
+          sys.path.insert(0,"macos/engine")
+          from specialist_runtime_suite import drive
+          from restore_parity_inputs import download
+          from roformer import require
+          tools=runpy.run_path("macos/scripts/private-drive-offline.py")
+          api=drive();folder=tools["private_folder"](api)
+          id="1OxY8VJykRE69MSplgKH7XRZRcK6kQMZ8"
+          sha="7118831f3b0227b7bd6cffffc134006a75137dfd251824a2948b03247dae26a3"
+          meta=api.files().get(fileId=id,fields="size,sha256Checksum,ownedByMe,shared,parents").execute()
+          require(meta.get("ownedByMe") is True and meta.get("shared") is False and folder in meta["parents"] and meta["sha256Checksum"]==sha,"Private original DMG identity mismatch")
+          root=Path(os.environ["RUNNER_TEMP"])
+          require(shutil.disk_usage(root).free>int(meta["size"])+4*1024**3,"Insufficient space")
+          download(api,id,root/"phase4.dmg",sha)
+          PY
+          mkdir "$RUNNER_TEMP/phase4-mount"
+          hdiutil attach "$RUNNER_TEMP/phase4.dmg" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/phase4-mount"
+          APP="$RUNNER_TEMP/phase4-mount/Music Studio Pro.app"
+          codesign --verify --deep --strict "$APP"
+          test "$(lipo -archs "$APP/Contents/MacOS/MusicStudioPro")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")" = 10
+          echo "MSP_PHASE4_APP=$APP" >> "$GITHUB_ENV"
+      - name: Create actual bundled SoundFont reference and run Phase 4B and 4C Swift acceptance
+        run: |
+          PY="$MSP_PHASE4_APP/Contents/Resources/OfflineBundle/Runtime/python/bin/python3.11"
+          export MSP_PHASE4_FIXTURE="$RUNNER_TEMP/phase4-fixture"
+          "$PY" -E -s -B .github/scripts/mac-phase4bc-fixture.py "$MSP_PHASE4_APP" "$MSP_PHASE4_FIXTURE"
+          cp .github/scripts/Phase4BCReplacementAcceptanceTests.swift macos/Tests/StudioCoreTests/
+          set -o pipefail
+          (cd macos && swift test --filter Phase4BCReplacementAcceptanceTests) 2>&1 | tee evidence/replacement-acceptance.txt
+          grep -q "PHASE4B_REAL manual catalog" evidence/replacement-acceptance.txt
+          grep -q "PHASE4C_REAL full best ranking" evidence/replacement-acceptance.txt
+      - name: Detach read-only disk image
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/phase4-mount/Music Studio Pro.app" ]; then
+            hdiutil detach "$RUNNER_TEMP/phase4-mount"
+          fi
+      - name: Upload aggregate numerical and test evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase4bc-native-acceptance
+          path: evidence/
+          if-no-files-found: warn
