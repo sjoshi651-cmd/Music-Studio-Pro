@@ -41,13 +41,15 @@ public enum ReplacementStore {
     }
     public static func load(project:URL,stems:StemResult?,analyses:[String:StemAnalysis]) throws -> [String:ReplacementRecord] {
         guard let stems=stems,FileManager.default.fileExists(atPath:index(project).path) else{return [:]}
-        let saved=try JSONDecoder().decode([String:ReplacementRecord].self,from:Data(contentsOf:index(project)))
-        var valid:[String:ReplacementRecord]=[:]
-        for (source,r) in saved where stems.active.values.contains(source) && analyses[source]?.midiPath==r.midi {
-            guard source==r.source,r.preset.bank != 128,(0...16383).contains(r.preset.bank),(0...127).contains(r.preset.program) else{throw StudioError.invalid("Invalid replacement record")}
-            _=try audioURL(r,project:project);valid[source]=r
+        return try RecoverableIndex.read(index(project)) {data in
+            let saved=try JSONDecoder().decode([String:ReplacementRecord].self,from:data)
+            var valid:[String:ReplacementRecord]=[:]
+            for (source,r) in saved where stems.active.values.contains(source) && analyses[source]?.midiPath==r.midi {
+                guard source==r.source,r.preset.bank != 128,(0...16383).contains(r.preset.bank),(0...127).contains(r.preset.program) else{throw StudioError.invalid("Invalid replacement record")}
+                _=try audioURL(r,project:project);valid[source]=r
+            }
+            return valid
         }
-        return valid
     }
     public static func confirm(_ record:ReplacementRecord,project:URL) throws -> [String:ReplacementRecord] {
         let stems=try AIJob.load(project:project)
@@ -56,7 +58,7 @@ public enum ReplacementStore {
         _=try audioURL(record,project:project)
         var records=try load(project:project,stems:stems,analyses:analyses)
         records[record.source]=record
-        try JSONEncoder().encode(records).write(to:index(project),options:.atomic)
+        try RecoverableIndex.write(JSONEncoder().encode(records),to:index(project))
         return records
     }
     public static func keepOriginal(_ source:String,project:URL) throws -> [String:ReplacementRecord] {
@@ -64,7 +66,7 @@ public enum ReplacementStore {
         let analyses=try AnalysisStore.load(project:project,stems:stems)
         var records=try load(project:project,stems:stems,analyses:analyses)
         records.removeValue(forKey:source)
-        try JSONEncoder().encode(records).write(to:index(project),options:.atomic)
+        try RecoverableIndex.write(JSONEncoder().encode(records),to:index(project))
         return records
     }
     static func execute(config:[String:Any],job:URL,python:URL,script:URL,token:JobCancellation) throws -> Data {

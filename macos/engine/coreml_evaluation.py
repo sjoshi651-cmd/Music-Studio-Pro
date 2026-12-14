@@ -129,14 +129,8 @@ def child(root,fixtures,report,name,trace_dir,small=False,candidate=None,cache=N
     report.write_text(json.dumps(result,indent=2))
 
 def compare(baseline,candidate,metal):
-    if candidate.get("status")=="rejected":return candidate
-    speed=baseline["median_seconds"]/candidate["median_seconds"]
-    events=candidate["execution"]["kernel_events"].get("CoreMLExecutionProvider",0)
-    gates={"reference_parity":candidate["max_reference_relative_l2"]<=.001,
-           "coreml_execution_observed":events>0,
-           "speedup_at_least_10_percent":speed>=1.10,
-           "metal_device_visible":metal.get("device_count",0)>0}
-    return dict(candidate,speedup=speed,gates=gates,status="candidate_for_physical_device_validation" if all(gates.values()) else "rejected")
+    from coreml_diagnostic_policy import evaluate_candidate
+    return evaluate_candidate(baseline,candidate,metal)
 
 def log_evidence(path):
     result={"partition_reports":[],"zero_dimension_warnings":0}

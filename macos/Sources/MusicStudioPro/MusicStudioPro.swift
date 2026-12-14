@@ -43,6 +43,7 @@ import StudioCore
     @State private var groupChoices:[String:GroupAudioChoice]=[:]
     @State private var groupDirectory:URL?
     @State private var groupPlaying=false
+    @State private var groupPreparationToken:JobCancellation?
     @State private var replacementSource:String?
     @State private var chosenFontPath=""
     @State private var presets:[InstrumentPreset]=[]
@@ -433,7 +434,7 @@ import StudioCore
                     Button("Confirm"){confirmReplacement()}.disabled(busy)
                 }
                 Button("Play Original"){if let source=replacementSource{playStem(source)}}.disabled(busy)
-                Button("Pause"){player?.pause()}.disabled(busy)
+                Button("Pause"){pausePlayback()}.disabled(busy)
             }
             if let update=jobProgress,busy {Text(update.stage);ProgressView()}
             if busy,let token=jobToken {
@@ -457,7 +458,7 @@ import StudioCore
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             try FinalMixStore.saveExcluded(value,project:root)
             mixExcluded=value;finalMix=nil
-            player?.stop();status="Mix selection saved. Render final mix again."
+            stopGroup();player?.stop();status="Mix selection saved. Render final mix again."
         } catch {status=error.localizedDescription}
     }
     private func renderFinalMix() {
@@ -538,18 +539,30 @@ import StudioCore
                 Text(String(format:"%.1f seconds · stereo PCM16 · 44.1 kHz · peak scale %.3f",Double(mix.frames)/44100,mix.scale)).font(.caption)
                 HStack {
                     Button("Play Final Mix"){playFinalMix()}
-                    Button("Pause"){player?.pause()}
+                    Button("Pause"){pausePlayback()}
                     Button("Export Final WAV…"){exportFinalMix()}
                 }
             } else {Text("Render after changing tracks or confirmed replacements.").font(.caption).foregroundStyle(.secondary)}
         }
     }
     private func stopGroup() {
+        groupPreparationToken?.cancel()
         if let directory=groupDirectory {
             player?.stop();player=nil
             try? FileManager.default.removeItem(at:directory)
         }
         groupDirectory=nil;groupPlaying=false
+    }
+    private func pausePlayback() {
+        player?.pause()
+        if groupDirectory != nil {groupPlaying=false}
+    }
+    private func resumePlayback() {
+        if player?.play()==true {
+            if groupDirectory != nil {groupPlaying=true}
+        } else if groupDirectory != nil {
+            stopGroup();status="Cannot resume group audio."
+        }
     }
     private func playGroup() {
         guard !busy,let p=current,!groupSelected.isEmpty else{return}
@@ -561,9 +574,9 @@ import StudioCore
             try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
             let out=dir.appendingPathComponent("group.wav")
             let token=JobCancellation(flag:dir.appendingPathComponent("cancel"))
-            busy=true;jobToken=token;jobProgress=nil;cancelling=false;status="Preparing synchronized MIDI group…"
+            busy=true;jobToken=token;groupPreparationToken=token;jobProgress=nil;cancelling=false;status="Preparing synchronized MIDI group…"
             Task {
-                defer{busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                defer{busy=false;jobToken=nil;groupPreparationToken=nil;jobProgress=nil;cancelling=false}
                 do {
                     _=try await Task.detached(priority:.userInitiated) {
                         try PCMFinalMixer.render(inputs:inputs,output:out,cancelled:{token.isCancelled})
@@ -597,8 +610,8 @@ import StudioCore
             Button("Select All MIDI Group"){stopGroup();groupSelected=available}.disabled(available.isEmpty)
             Button("Clear Group"){stopGroup();groupSelected=[]}.disabled(groupSelected.isEmpty)
             Button("Play Group"){playGroup()}.disabled(groupSelected.isEmpty)
-            Button("Pause Group"){player?.pause();groupPlaying=false}.disabled(groupDirectory==nil || !groupPlaying)
-            Button("Resume Group"){if player?.play()==true{groupPlaying=true}}.disabled(groupDirectory==nil || groupPlaying)
+            Button("Pause Group"){pausePlayback()}.disabled(groupDirectory==nil || !groupPlaying)
+            Button("Resume Group"){resumePlayback()}.disabled(groupDirectory==nil || groupPlaying)
             Button("Stop Group"){stopGroup()}.disabled(groupDirectory==nil)
             Text(String(groupSelected.count)+" grouped").font(.caption)
         }
@@ -740,8 +753,8 @@ import StudioCore
                                 do { p.modified=Date();try projectStore().save(p);current=p;refresh();status="Project saved." }
                                 catch {status=error.localizedDescription}
                             }.disabled(current == nil)
-                            Button("Play") { player?.play() }.disabled(player == nil)
-                            Button("Pause") { player?.pause() }.disabled(player == nil)
+                            Button("Play") { resumePlayback() }.disabled(player == nil)
+                            Button("Pause") { pausePlayback() }.disabled(player == nil)
                         }
                         if let p=current {
                             Text(p.name).font(.title2)
@@ -804,6 +817,17 @@ import StudioCore
             Button("Separate Again"){startAI(refinement:false)}
             Button("Cancel",role:.cancel){}
         } message:{Text("Successful separation replaces the active stem list. Existing audio files remain; MIDI, replacements and mixes tied to older stems may no longer be active.")}
+        .task(id:groupDirectory) {
+            guard let directory=groupDirectory else{return}
+            while !Task.isCancelled && groupDirectory==directory {
+                try? await Task.sleep(nanoseconds:250_000_000)
+                if Task.isCancelled || groupDirectory != directory {return}
+                if groupPlaying && player?.isPlaying != true {
+                    stopGroup();status="Group playback ended."
+                    return
+                }
+            }
+        }
         .onDisappear {stopGroup()}
         .sheet(isPresented:$choosingReplacement){replacementSheet}
         .confirmationDialog("Remove selected installed SoundFonts?",isPresented:$confirmRemoval,titleVisibility:.visible) {

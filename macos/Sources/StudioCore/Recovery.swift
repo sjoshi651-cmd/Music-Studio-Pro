@@ -9,9 +9,15 @@ public enum RecoverableIndex {
     }
     public static func write(_ data:Data,to url:URL) throws {
         let fm=FileManager.default
+        // Never replace a valid recovery snapshot with malformed JSON.
+        _=try JSONSerialization.jsonObject(with:data,options:[.fragmentsAllowed])
         if fm.fileExists(atPath:url.path) {
             let old=try Data(contentsOf:url)
-            try old.write(to:backupURL(url),options:.atomic)
+            if (try? JSONSerialization.jsonObject(with:old,options:[.fragmentsAllowed])) != nil {
+                try old.write(to:backupURL(url),options:.atomic)
+            } else {
+                try fm.copyItem(at:url,to:url.appendingPathExtension("damaged-"+UUID().uuidString))
+            }
         }
         try data.write(to:url,options:.atomic)
     }

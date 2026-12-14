@@ -31,10 +31,12 @@ public enum BestInstrumentStore {
     private static func index(_ project:URL)->URL {project.appendingPathComponent("best-instruments.json")}
     public static func load(project:URL,stems:StemResult?,analyses:[String:StemAnalysis]) throws -> [String:BestTrackHistory] {
         guard let stems=stems,FileManager.default.fileExists(atPath:index(project).path) else{return [:]}
-        let saved=try JSONDecoder().decode([String:BestTrackHistory].self,from:Data(contentsOf:index(project)))
-        let valid=saved.filter{stems.active.values.contains($0.key) && analyses[$0.key]?.midiPath==$0.value.midi}
-        for entry in valid.values {try entry.history.validate()}
-        return valid
+        return try RecoverableIndex.read(index(project)) {data in
+            let saved=try JSONDecoder().decode([String:BestTrackHistory].self,from:data)
+            let valid=saved.filter{stems.active.values.contains($0.key) && analyses[$0.key]?.midiPath==$0.value.midi}
+            for entry in valid.values {try entry.history.validate()}
+            return valid
+        }
     }
     public static func next(project:URL,job:URL,source:String,stem:String,reset:Bool,fontRoot:URL,assets:URL,apk:String,helper:URL,python:URL,script:URL,token:JobCancellation) throws -> BestOutcome {
         var retained=false
@@ -66,7 +68,7 @@ public enum BestInstrumentStore {
         let latest=try AnalysisStore.load(project:project,stems:current)
         guard current?.active[stem]==source,latest[source]?.midiPath==midi else{throw StudioError.invalid("Source changed during matching")}
         histories[source]=BestTrackHistory(midi:midi,history:result.history)
-        try JSONEncoder().encode(histories).write(to:index(project),options:.atomic)
+        try RecoverableIndex.write(JSONEncoder().encode(histories),to:index(project))
         retained=preview != nil
         return BestOutcome(histories:histories,preview:preview)
     }

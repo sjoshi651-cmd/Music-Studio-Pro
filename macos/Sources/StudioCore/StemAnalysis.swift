@@ -57,21 +57,23 @@ public enum AnalysisStore {
     }
     public static func load(project:URL,stems:StemResult?) throws -> [String:StemAnalysis] {
         guard let stems=stems,FileManager.default.fileExists(atPath:index(project).path) else{return [:]}
-        let saved=try JSONDecoder().decode([String:StemAnalysis].self,from:Data(contentsOf:index(project)))
-        // Exact source identity, not instrument label: a rerun must not reuse stale MIDI.
-        let valid=Set(stems.active.values)
-        var result:[String:StemAnalysis]=[:]
-        for (path,record) in saved where valid.contains(path) {
-            _=try AIJob.safeFile(path,in:project)
-            guard (record.midiPath==nil)==(record.midi==nil) else{throw StudioError.invalid("Incomplete MIDI record")}
-            if let m=record.midi,let file=record.midiPath {
-                guard m.noteCount>=0,m.bpm.isFinite,(20...300).contains(m.bpm) else {throw StudioError.invalid("Invalid MIDI metadata")}
-                _=try midiURL(file,project:project)
+        return try RecoverableIndex.read(index(project)) {data in
+            let saved=try JSONDecoder().decode([String:StemAnalysis].self,from:data)
+            // Exact source identity, not instrument label: a rerun must not reuse stale MIDI.
+            let valid=Set(stems.active.values)
+            var result:[String:StemAnalysis]=[:]
+            for (path,record) in saved where valid.contains(path) {
+                _=try AIJob.safeFile(path,in:project)
+                guard (record.midiPath==nil)==(record.midi==nil) else{throw StudioError.invalid("Incomplete MIDI record")}
+                if let m=record.midi,let file=record.midiPath {
+                    guard m.noteCount>=0,m.bpm.isFinite,(20...300).contains(m.bpm) else {throw StudioError.invalid("Invalid MIDI metadata")}
+                    _=try midiURL(file,project:project)
+                }
+                try record.identification?.validate()
+                result[path]=record
             }
-            try record.identification?.validate()
-            result[path]=record
+            return result
         }
-        return result
     }
     public static func makeDirectory(project:URL) throws -> URL {
         let job=project.appendingPathComponent("AnalysisJobs").appendingPathComponent(UUID().uuidString)
@@ -107,7 +109,7 @@ public enum AnalysisStore {
         if token.isCancelled{throw CancellationError()}
         guard try AIJob.load(project:project)==stems else{throw StudioError.invalid("Active stems changed during analysis")}
         records[source]=record
-        try JSONEncoder().encode(records).write(to:index(project),options:.atomic)
+        try RecoverableIndex.write(JSONEncoder().encode(records),to:index(project))
         success=true
         return records
     }
