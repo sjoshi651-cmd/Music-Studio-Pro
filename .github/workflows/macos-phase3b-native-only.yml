@@ -1,0 +1,74 @@
+name: Mac Phase 3B only - xcode-27 native ARM64 desktop acceptance
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-phase3b-native-only.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-phase3b-native-only
+  cancel-in-progress: true
+jobs:
+  native-acceptance:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Prepare native ARM64 acceptance tools
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          swift --version
+          xcodebuild -version
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          mkdir -p evidence
+      - name: Restore only exact original APK and five transcription assets
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,sys,zipfile,shutil
+          from pathlib import Path
+          sys.path.insert(0,"macos/engine")
+          from specialist_runtime_suite import drive
+          from restore_parity_inputs import download,extract
+          from desktop_job import APK_SHA
+          from transcription import MODELS,verify_assets
+          from roformer import require
+          root=Path(os.environ["RUNNER_TEMP"])/"phase3ab"
+          root.mkdir()
+          apk=root/"original.apk"
+          api=drive()
+          file_id="1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi"
+          meta=api.files().get(fileId=file_id,fields="size,sha256Checksum,ownedByMe").execute()
+          require(meta.get("ownedByMe") is True and meta.get("sha256Checksum")==APK_SHA,"Pinned APK identity mismatch")
+          require(shutil.disk_usage(root).free>int(meta["size"])+2*1024**3,"Insufficient disk")
+          download(api,file_id,apk,APK_SHA)
+          with zipfile.ZipFile(apk) as z:extract(z,"assets/models/",MODELS,root/"assets/models")
+          verify_assets(root/"assets/models",apk)
+          with open(os.environ["GITHUB_ENV"],"a") as f:
+              for key,val in {"MSP_PHASE3_APK":apk,"MSP_PHASE3_ASSETS":root/"assets","MSP_PHASE3_PYTHON":sys.executable,"MSP_PHASE3_SCRIPT":Path("macos/engine/desktop_transcription.py").resolve()}.items():
+                  f.write(str(key)+"="+str(val)+"\n")
+          print("Verified original APK and all five transcription assets",flush=True)
+          PY
+      - name: Phase 3B real single-stem Swift desktop MIDI and identification
+        run: |
+          cp .github/scripts/Phase3BDesktopAcceptanceTests.swift macos/Tests/StudioCoreTests/
+          set -euo pipefail
+          (cd macos && swift test --filter Phase3BDesktopAcceptanceTests) 2>&1 | tee evidence/desktop-midi-acceptance.txt
+          grep -q "PHASE3B_DESKTOP single-stem MIDI, identification, reload, cancellation and failed job isolation passed" evidence/desktop-midi-acceptance.txt
+      - name: Upload aggregate numerical and test evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase3b-only-native-acceptance
+          path: evidence/
+          if-no-files-found: warn
