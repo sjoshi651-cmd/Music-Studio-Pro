@@ -8,10 +8,10 @@ permissions:
   contents: read
 concurrency:
   group: macos-phase3ab-only
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   native-acceptance:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
