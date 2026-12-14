@@ -6,6 +6,9 @@ on:
       - '.github/workflows/android-midi-group-regression.yml'
       - 'app/**'
   workflow_dispatch:
+concurrency:
+  group: android-midi-group-smoke-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

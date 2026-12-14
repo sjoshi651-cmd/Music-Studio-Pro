@@ -36,7 +36,8 @@ class ReplacementPanel(
     initialLastPreset: ReplacementSession.Instrument? = null,
     private val presetSelected: (ReplacementSession.Instrument) -> Unit = {},
     initialBestHistory: Map<String,BestInstrumentHistory> = emptyMap(),
-    private val bestHistoryChanged: (Map<String,BestInstrumentHistory>) -> Unit = {}
+    private val bestHistoryChanged: (Map<String,BestInstrumentHistory>) -> Unit = {},
+    private val playInline: (File, LinearLayout) -> Unit = { file,container -> play(file,null,container) }
 ) {
     private val originals = originals.toSortedMap()
     private val midi = midi.toMutableMap()
@@ -345,6 +346,8 @@ class ReplacementPanel(
         val browse=Button(activity).apply {text="Browse by Instrument"}
         nav.addView(back,LinearLayout.LayoutParams(0,-2,1f));nav.addView(browse,LinearLayout.LayoutParams(0,-2,1f))
         root.addView(nav)
+        val remembered=Button(activity).apply { visibility=android.view.View.GONE }
+        root.addView(remembered)
         val heading=TextView(activity);root.addView(heading)
         val message=TextView(activity);root.addView(message)
         val selectedLabel=TextView(activity);root.addView(selectedLabel)
@@ -447,17 +450,35 @@ class ReplacementPanel(
                 })
             }
             val total=if(categoryMode) categories.size else if(fontMode) fonts.size else ordered.size
-            val pages=((total+pageSize-1)/pageSize).coerceAtLeast(1)
+            val capacity=if(categoryMode)32 else pageSize
+            val pages=((total+capacity-1)/capacity).coerceAtLeast(1)
             page=page.coerceIn(0,pages-1)
             heading.text=(if(global)"All SF2 search results" else if(categoryMode)"Browse by Instrument" else if(fontMode)"SoundFont files" else category ?: font?.name.orEmpty())+" — $total • page "+(page+1)+"/"+pages
             prev.isEnabled=page>0&&!pending;next.isEnabled=page+1<pages&&!pending
             back.isEnabled=!pending;browse.isEnabled=!pending;search.isEnabled=!pending;sort.isEnabled=!pending
+            val prior=entries.firstOrNull {it.instrument()==lastPreset}
+            remembered.visibility=if(prior!=null && fontMode)android.view.View.VISIBLE else android.view.View.GONE
+            remembered.isEnabled=!pending
+            remembered.text=prior?.let {"Last preset: "+it.label+" — "+it.displayPath}.orEmpty()
+            remembered.setOnClickListener {prior?.let {navigate("presets",newFont=it.file)}}
             if(categoryMode) {
-                for(c in categories.drop(page*pageSize).take(pageSize)) list.addView(Button(activity).apply {
-                    text=InstrumentLabels.label(c)+" ("+(counts[c]?:0)+")"
-                    isEnabled=!pending
-                    setOnClickListener {navigate("presets",c)}
-                })
+                val columns=if(activity.resources.displayMetrics.widthPixels/activity.resources.displayMetrics.density>=380f)4 else 3
+                for(chunk in categories.drop(page*capacity).take(capacity).chunked(columns)) {
+                    val gridRow=LinearLayout(activity).apply {orientation=LinearLayout.HORIZONTAL}
+                    for(c in chunk) {
+                        val cell=LinearLayout(activity).apply {
+                            orientation=LinearLayout.VERTICAL;gravity=android.view.Gravity.CENTER;setPadding(4,12,4,12)
+                            isClickable=!pending;isFocusable=true
+                            contentDescription=c+" — "+(counts[c]?:0)+" presets"
+                            addView(TextView(activity).apply {text=InstrumentLabels.icon(c);textSize=26f;gravity=android.view.Gravity.CENTER})
+                            addView(TextView(activity).apply {text=c+" ("+(counts[c]?:0)+")";textSize=12f;gravity=android.view.Gravity.CENTER})
+                            setOnClickListener {if(!pending)navigate("presets",c)}
+                        }
+                        gridRow.addView(cell,LinearLayout.LayoutParams(0,-2,1f))
+                    }
+                    repeat(columns-chunk.size){gridRow.addView(Space(activity),LinearLayout.LayoutParams(0,1,1f))}
+                    list.addView(gridRow)
+                }
             } else if(fontMode) {
                 for(e in fonts.drop(page*pageSize).take(pageSize)) list.addView(Button(activity).apply {
                     text=e.displayPath+" — "+android.text.format.Formatter.formatFileSize(activity,e.bytes)+" — "+java.text.DateFormat.getDateInstance().format(java.util.Date(e.modified))
@@ -488,7 +509,7 @@ class ReplacementPanel(
                     item.addView(row);item.addView(controls);list.addView(item)
                     if(audition==e) {
                         if(pending) controls.addView(TextView(activity).apply {text="Rendering preview..."})
-                        else auditionFile?.let { wav -> play(wav,null,controls) }
+                        else auditionFile?.let { wav -> playInline(wav,controls) }
                     }
                 }
             }

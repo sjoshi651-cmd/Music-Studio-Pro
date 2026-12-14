@@ -1217,7 +1217,8 @@ class MainActivity : AppCompatActivity() {
             lastProjectPreset,
             { preset -> lastProjectPreset=preset },
             projectBestHistory,
-            { history -> projectBestHistory=history })
+            { history -> projectBestHistory=history },
+            { file,panel -> addStemPreview(file,panel,true,false,null) })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return

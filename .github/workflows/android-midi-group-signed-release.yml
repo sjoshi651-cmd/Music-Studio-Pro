@@ -9,7 +9,7 @@ permissions:
   actions: read
 concurrency:
   group: android-midi-group-signed-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   release:
     runs-on: ubuntu-latest
