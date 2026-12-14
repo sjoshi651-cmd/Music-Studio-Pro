@@ -20,46 +20,56 @@ class SoundStoreActivity : AppCompatActivity() {
     private lateinit var progressText: TextView
     private lateinit var root: LinearLayout
     private var busy = false
-    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) work("Install SoundFont") {
-            val name = runCatching {
-                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                    null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                }
-            }.getOrNull() ?: uri.lastPathSegment.orEmpty()
-            "Installed: " + install(uri, name).name
+    private fun documentName(uri:Uri):String = runCatching {
+        contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c ->
+            if(c.moveToFirst())c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment.orEmpty().substringAfterLast('/').substringAfterLast(':')
+    private fun renamePrompt(title:String,original:String,action:(String)->Unit) {
+        if(busy)return
+        val field=EditText(this).apply {setSingleLine(true);setText(original);selectAll()}
+        AlertDialog.Builder(this).setTitle(title).setView(field)
+            .setMessage("Only the installed copy will use this name. Original source is unchanged.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Install") {_,_->action(field.text.toString().trim())}.show()
+    }
+    private val picker=registerForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
+        if(uri!=null) {
+            val original=documentName(uri)
+            if(!original.endsWith(".sf2",true)){status.text="Select an SF2 file.";return@registerForActivityResult}
+            renamePrompt("Rename as file name",original){name->
+                work("Install SoundFont") {"Installed: "+install(uri,original,name).name}
+            }
         }
     }
-    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) work("Install SoundFont folder") { importFolder(uri) }
+    private val folderPicker=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {uri->
+        if(uri!=null) {
+            val document=DocumentsContract.buildDocumentUriUsingTree(uri,DocumentsContract.getTreeDocumentId(uri))
+            renamePrompt("Rename as folder name",documentName(document).ifBlank {"SoundFonts"}) {name->
+                work("Install SoundFont folder") {importFolder(uri,name)}
+            }
+        }
     }
-
-    private fun install(uri: Uri, originalName: String): File {
+    private fun install(uri:Uri,originalName:String,requestedName:String,folder:File?=null):File {
         val size=runCatching {
-            contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.SIZE),null,null,null)?.use { cursor ->
-                if(cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.SIZE),null,null,null)?.use {c->
+                if(c.moveToFirst()&&!c.isNull(0))c.getLong(0) else null
             }
         }.getOrNull()
         SoundPackManager.requireImportSize(size)
-        val stem = originalName.substringBeforeLast('.', originalName)
-            .replace(Regex("[^a-zA-Z0-9_-]+"), "-").trim('-','_').take(55).ifBlank { "soundfont" }
-        val reservedPrefix = if (SoundFontPresets.isReservedName(originalName)) "sscanindia-" else ""
-        val used = manager.installed().map { it.name.lowercase(java.util.Locale.ROOT) }.toSet()
-        val id = if ("local-$reservedPrefix$stem.sf2".lowercase(java.util.Locale.ROOT) in used)
-            stem + "-" + java.util.UUID.randomUUID().toString().take(8) else stem
-        val input = contentResolver.openInputStream(uri) ?: error("Cannot open $originalName")
-        return input.use { manager.importLocal(it, id, originalName) }
+        val input=contentResolver.openInputStream(uri) ?: error("Cannot open $originalName")
+        return input.use {manager.importNamed(it,originalName,requestedName,folder)}
     }
 
     private data class FolderEntry(val id: String, val name: String, val mime: String)
 
     /** SAF tree access only; recursively imports SF2 copies, never modifies source files. */
-    private fun importFolder(tree: Uri): String {
-        val queue = java.util.ArrayDeque<String>()
+    private fun importFolder(tree: Uri,requestedName:String): String {
+        val folder=manager.createImportFolder(requestedName)
+        val queue = java.util.ArrayDeque<Pair<String,File>>()
         val visited = hashSetOf<String>()
         val imported = hashSetOf<String>()
-        queue.add(DocumentsContract.getTreeDocumentId(tree))
+        queue.add(DocumentsContract.getTreeDocumentId(tree) to folder)
         var installed = 0
         var failed = 0
         val errors = mutableListOf<String>()
@@ -71,7 +81,7 @@ class SoundStoreActivity : AppCompatActivity() {
         val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
         while (queue.isNotEmpty()) {
-            val parent = queue.removeFirst()
+            val (parent,destination) = queue.removeFirst()
             if (!visited.add(parent)) continue
             val children = runCatching {
                 val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
@@ -89,16 +99,16 @@ class SoundStoreActivity : AppCompatActivity() {
             if (children.isFailure) { record(parent, children.exceptionOrNull()!!); continue }
             for (entry in children.getOrThrow()) {
                 if (entry.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    if (entry.id !in visited) queue.add(entry.id)
+                    if (entry.id !in visited) runCatching { manager.createImportSubfolder(destination,entry.name) }.onSuccess { queue.add(entry.id to it) }.onFailure {record(entry.name,it)}
                 } else if (entry.name.endsWith(".sf2", true) && imported.add(entry.id)) {
                     runCatching {
-                        install(DocumentsContract.buildDocumentUriUsingTree(tree, entry.id), entry.name)
+                        install(DocumentsContract.buildDocumentUriUsingTree(tree, entry.id), entry.name,entry.name,destination)
                     }.onSuccess { installed++ }.onFailure { record(entry.name, it) }
                 }
             }
         }
         return buildString {
-            append("Folder import: $installed installed, $failed failed.")
+            append("Folder "+folder.name+": $installed installed, $failed failed.")
             if (installed == 0 && failed == 0) append(" No SF2 files found.")
             if (errors.isNotEmpty()) append("\n" + errors.joinToString("\n"))
         }
@@ -109,7 +119,7 @@ class SoundStoreActivity : AppCompatActivity() {
         val packs = manager.installed()
         if (packs.isEmpty()) { status.text = "No installed SoundFonts"; return }
         AlertDialog.Builder(this).setTitle(title)
-            .setItems(packs.map { it.name + if (it.absolutePath.startsWith(filesDir.absolutePath + "/")) " — Internal" else " — SD card" }.toTypedArray()) { _, index ->
+            .setItems(packs.map { manager.displayName(it) + if (it.absolutePath.startsWith(filesDir.absolutePath + "/")) " — Internal" else " — SD card" }.toTypedArray()) { _, index ->
                 if (!busy) action(packs[index])
             }.setNegativeButton("Cancel", null).show()
     }
@@ -118,7 +128,7 @@ class SoundStoreActivity : AppCompatActivity() {
         val packs=manager.installed()
         if(packs.isEmpty()) { status.text="No installed SoundFonts";return }
         val checked=BooleanArray(packs.size)
-        val labels=packs.map { it.name + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }
+        val labels=packs.map { manager.displayName(it) + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }
         val dialog=AlertDialog.Builder(this).setTitle("Uninstall SoundFont")
             .setMultiChoiceItems(labels.toTypedArray(),checked) { d,index,value ->
                 checked[index]=value
@@ -217,7 +227,7 @@ class SoundStoreActivity : AppCompatActivity() {
                     if(packs.isEmpty()) status.text="No installed SoundFonts"
                     else androidx.appcompat.app.AlertDialog.Builder(this@SoundStoreActivity)
                         .setTitle("Select SoundFont to copy (original retained)")
-                        .setItems(packs.map { it.name + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }.toTypedArray()){_,index->
+                        .setItems(packs.map { manager.displayName(it) + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }.toTypedArray()){_,index->
                             work("Copy SoundFont") { "Copied: " + manager.copyToSelectedStorage(packs[index]).name }
                         }.setNegativeButton("Cancel",null).show()
                 }
@@ -257,7 +267,7 @@ class SoundStoreActivity : AppCompatActivity() {
         root.addView(this)
     }
     private fun refresh() {
-        listing.text = "Installed sound packs:\n" + manager.installed().joinToString("\n") { it.name + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }
+        listing.text = "Installed sound packs:\n" + manager.installed().joinToString("\n") { manager.displayName(it) + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }
     }
     private fun work(label: String, action: () -> String) {
         if (busy) return

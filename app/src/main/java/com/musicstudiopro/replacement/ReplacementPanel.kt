@@ -1,6 +1,12 @@
 package com.musicstudiopro.replacement
 
 import android.widget.*
+import android.text.TextWatcher
+import android.text.Editable
+import com.musicstudiopro.soundpacks.InstrumentLabels
+import com.musicstudiopro.soundpacks.PresetBrowserCatalog
+import com.musicstudiopro.soundpacks.PresetBrowserCatalog.Entry
+import com.musicstudiopro.soundpacks.PresetBrowserCatalog.Sort
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -61,6 +67,7 @@ class ReplacementPanel(
     private val preview = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private var job: Job? = null
     private var disposed = false
+    private var browser: AlertDialog? = null
     private var finalMix: File? = null
     private var revision = 0L
     private val progressText = android.widget.TextView(activity).apply { textSize=15f }
@@ -90,6 +97,7 @@ class ReplacementPanel(
 
     fun dispose() {
         disposed = true
+        browser?.dismiss()
         revision++
         job?.cancel()
         parent.removeAllViews()
@@ -156,7 +164,7 @@ class ReplacementPanel(
             rows.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(TextView(activity).apply {
-                    text = id + ": " + (instrument?.let { choices[it]?.preset?.name ?: "Replacement" } ?: "Original") +
+                    text = InstrumentLabels.label(id) + ": " + (instrument?.let { choices[it]?.preset?.let { preset -> InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name } ?: "Replacement" } ?: "Original") +
                         if (track.confirmed) " — confirmed" else " — not confirmed"
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 if (id in midi) addView(CheckBox(activity).apply {
@@ -179,18 +187,18 @@ class ReplacementPanel(
                 })
             })
             if (id !in midi) continue
-            button(rows, "Replace with Best Instrument — $id") { best(id) }
-            button(rows, "Choose SoundFont for $id") { choose(id) }
+            button(rows, "Replace with Best Instrument — "+InstrumentLabels.label(id)) { best(id) }
+            button(rows, "Choose SoundFont for "+InstrumentLabels.label(id)) { choose(id) }
             if (instrument != null) {
-                button(rows, "Preview $id") { previewTrack(id) }
-                button(rows, "Confirm $id", track.previewed && !track.confirmed) {
+                button(rows, "Preview "+InstrumentLabels.label(id)) { previewTrack(id) }
+                button(rows, "Confirm "+InstrumentLabels.label(id), track.previewed && !track.confirmed) {
                     session.confirm(id)
                     persistChoices()
                     invalidatePreview()
                     refresh()
                 }
             }
-            button(rows, "Keep original $id") {
+            button(rows, "Keep original "+InstrumentLabels.label(id)) {
                 if(runCatching { invalidateApprovedExport() }.isFailure) { status("Cannot invalidate previous approved export.");return@button }
                 session.keepOriginal(id)
                 persistChoices()
@@ -214,7 +222,7 @@ class ReplacementPanel(
             rows.addView(TextView(activity).apply { text = "Select instruments for final export" })
             for (track in session.snapshot()) {
                 rows.addView(CheckBox(activity).apply {
-                    text = track.id + if (track.instrument != null) " — Replaced SoundFont" else " — Original audio"
+                    text = InstrumentLabels.label(track.id) + if (track.instrument != null) " — Replaced SoundFont" else " — Original audio"
                     isChecked = track.id in included
                     setOnCheckedChangeListener { check, checked ->
                         if (!usable()) {
@@ -240,7 +248,7 @@ class ReplacementPanel(
         }
     }
 
-    private fun <T> worker(message: String, task: (() -> Boolean) -> T, done: (T) -> Unit) {
+    private fun <T> worker(message: String, task: (() -> Boolean) -> T, onError: ((String) -> Unit)? = null, done: (T) -> Unit) {
         if (!usable()) return
         busyChanged(true)
         cancelButton.visibility = android.view.View.VISIBLE
@@ -252,9 +260,9 @@ class ReplacementPanel(
             try {
                 val running = kotlin.coroutines.coroutineContext[Job]
                 val result = withContext(Dispatchers.IO) { runCatching { task { running?.isActive == false } } }
-                if (!disposed) result.onSuccess(done).onFailure { status(it.message ?: "Replacement operation failed") }
+                if (!disposed) result.onSuccess(done).onFailure { val message=it.message ?: "Replacement operation failed"; status(message); onError?.invoke(message) }
             } catch (e: kotlinx.coroutines.CancellationException) {
-                if (!disposed) status("Replacement operation cancelled. Original audio and choices are retained.")
+                if (!disposed) { status("Replacement operation cancelled. Original audio and choices are retained."); onError?.invoke("Preview cancelled") }
                 throw e
             } finally {
                 cancelButton.visibility = android.view.View.GONE
@@ -292,7 +300,7 @@ class ReplacementPanel(
             lastPreset=candidate.instrument;presetSelected(candidate.instrument)
             persistChoices();invalidatePreview();refresh()
             val rank=result.history.ranked.indexOf(candidate.instrument)+1
-            status("AI match $rank/"+result.history.ranked.size+": "+candidate.choice.preset.name+" — preview or confirm; press again for next best.")
+            status("AI match $rank/"+result.history.ranked.size+": "+InstrumentLabels.label(candidate.choice.preset.name)+" — preview or confirm; press again for next best.")
             play(file,source,preview)
         }
     }
@@ -305,58 +313,209 @@ class ReplacementPanel(
             .show()
     }
 
-    private fun choose(id: String) {
+    private fun choose(id:String) {
         worker("Reading installed SoundFonts...", { cancelled ->
-            val synthesis = InstrumentSynthesis(activity.applicationContext)
-            synthesis.soundFonts(cancelled).mapNotNull { file ->
-                if (cancelled()) throw java.util.concurrent.CancellationException()
-                val presets = runCatching { synthesis.presets(file) }.getOrDefault(emptyList())
-                if (presets.isEmpty()) null else file to presets
+            val synthesis=InstrumentSynthesis(activity.applicationContext)
+            val fonts=synthesis.soundFonts(cancelled).mapNotNull { file ->
+                if(cancelled()) throw java.util.concurrent.CancellationException()
+                val presets=runCatching { synthesis.presets(file) }.getOrDefault(emptyList())
+                if(presets.isEmpty()) null else file to presets
             }
-        }) { fonts ->
-            if (fonts.isEmpty()) { status("No eligible SoundFonts. Import a standard SF2 in Instrument Library."); return@worker }
-            val previous=PresetMemory.rememberedFont(fonts,lastPreset)
-            if(previous>=0) showPresets(id,fonts,previous) else showFonts(id,fonts)
+            PresetBrowserCatalog.entries(fonts)
+        }) { entries ->
+            if(entries.isEmpty()) {status("No eligible SoundFonts. Import a standard SF2 in Instrument Library.");return@worker}
+            showBrowser(id,entries)
         }
     }
 
-    private fun showFonts(id:String,fonts:List<Pair<File,List<com.musicstudiopro.soundpacks.SoundFontPresets.Preset>>>) {
+    private fun showBrowser(id:String,entries:List<Entry>) {
         if(disposed)return
-        AlertDialog.Builder(activity).setTitle("Choose SoundFont for $id")
-            .setItems(fonts.map { it.first.name }.toTypedArray()) { _,index ->
-                if(usable()) showPresets(id,fonts,index)
-            }.setNegativeButton("Cancel",null).show()
-    }
-
-    private fun showPresets(id:String,fonts:List<Pair<File,List<com.musicstudiopro.soundpacks.SoundFontPresets.Preset>>>,fontIndex:Int) {
-        if(disposed)return
-        val (file,presets)=fonts[fontIndex]
-        var checked=PresetMemory.checkedIndex(file,presets,lastPreset)
-        val dialog=AlertDialog.Builder(activity).setTitle("Choose instrument preset")
-            .setSingleChoiceItems(presets.map { "${it.name} (bank ${it.bank}, program ${it.program})" }.toTypedArray(),checked) { d,i ->
-                checked=i
-                (d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled=true
-            }
-            .setNegativeButton("Back") { _,_ -> if(usable()) showFonts(id,fonts) }
-            .setNeutralButton("Cancel",null)
-            .setPositiveButton("Select") { _,_ ->
-                if(!usable() || checked !in presets.indices)return@setPositiveButton
-                if(!file.isFile) { status("SoundFont is no longer installed. Choose another SoundFont."); return@setPositiveButton }
-                if(runCatching { invalidateApprovedExport() }.isFailure) {
-                    status("Cannot invalidate previous approved export.");return@setPositiveButton
+        browser?.dismiss()
+        val root=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
+        val search=EditText(activity).apply {hint="Search instrument presets in all SF2";setSingleLine(true)}
+        root.addView(search)
+        val sorts=Sort.values()
+        val sort=Spinner(activity).apply {
+            adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,sorts.map {it.label})
+            contentDescription="Sort by name, date or size"
+        }
+        root.addView(sort)
+        val nav=LinearLayout(activity).apply {orientation=LinearLayout.HORIZONTAL}
+        val back=Button(activity).apply {text="SoundFonts"}
+        val browse=Button(activity).apply {text="Browse by Instrument"}
+        nav.addView(back,LinearLayout.LayoutParams(0,-2,1f));nav.addView(browse,LinearLayout.LayoutParams(0,-2,1f))
+        root.addView(nav)
+        val heading=TextView(activity);root.addView(heading)
+        val message=TextView(activity);root.addView(message)
+        val selectedLabel=TextView(activity);root.addView(selectedLabel)
+        val list=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL}
+        val scroller=ScrollView(activity).apply {addView(list)}
+        root.addView(scroller,LinearLayout.LayoutParams(-1,0,1f))
+        val paging=LinearLayout(activity).apply {orientation=LinearLayout.HORIZONTAL}
+        val prev=Button(activity).apply {text="Previous"}
+        val next=Button(activity).apply {text="Next"}
+        paging.addView(prev,LinearLayout.LayoutParams(0,-2,1f));paging.addView(next,LinearLayout.LayoutParams(0,-2,1f));root.addView(paging)
+        val dialog=AlertDialog.Builder(activity).setTitle("Choose SoundFont for "+InstrumentLabels.label(id))
+            .setView(root).setNegativeButton("Close",null).create()
+        browser=dialog
+        var mode="fonts"
+        var category:String?=null
+        var font:File?=null
+        var page=0
+        val pageSize=30
+        var audition:Entry?=null
+        var auditionFile:File?=null
+        var pending=false
+        val checks=mutableMapOf<Triple<String,Int,Int>,CheckBox>()
+        var updating=false
+        fun selected()=session.snapshot().first {it.id==id}.instrument
+        fun Entry.instrument()=ReplacementSession.Instrument(file.absolutePath,preset.bank,preset.program)
+        fun updateSelection() {
+            val current=selected()
+            updating=true
+            checks.forEach { (key,check)->check.isChecked=current?.let {Triple(it.soundFontId,it.bank,it.program)}==key }
+            updating=false
+            selectedLabel.text="Selected: "+(entries.firstOrNull {it.instrument()==current}?.let {it.label+" — "+it.file.name} ?: "Original")
+        }
+        fun stopAudition() {
+            stopPlayback()
+            auditionFile?.delete()
+            auditionFile=null;audition=null
+        }
+        lateinit var render:()->Unit
+        fun chooseEntry(e:Entry) {
+            if(!usable() || pending || !e.file.isFile) {updateSelection();return}
+            if(selected()==e.instrument()) {updateSelection();return}
+            if(runCatching {invalidateApprovedExport()}.isFailure) {message.text="Cannot invalidate previous approved export.";updateSelection();return}
+            val verified=audition==e && auditionFile?.let {AlignedWav.valid(it,44100,frames)}==true
+            val instrument=e.instrument()
+            choices[instrument]=InstrumentSynthesis.Choice(e.file,e.preset)
+            session.select(id,instrument)
+            if(verified) session.previewRendered(session.previewTicket(id))
+            lastPreset=instrument;presetSelected(instrument)
+            persistChoices();invalidatePreview();refresh()
+            stopAudition()
+            message.text="Preset selected. Confirm separately in the replacement panel."
+            render()
+        }
+        fun auditionEntry(e:Entry,controls:LinearLayout) {
+            if(!usable() || pending)return
+            stopAudition()
+            audition=e;pending=true
+            render()
+            message.text="Rendering "+e.label+"..."
+            val expected=revision
+            worker("Rendering preset preview for $id...", { cancelled ->
+                ReplacementMixEngine(activity.applicationContext).render(mapOf(id to originals.getValue(id)),
+                    mapOf(id to ReplacementMixEngine.Replacement(midi.getValue(id),InstrumentSynthesis.Choice(e.file,e.preset))),frames,cancelled)
+            }, { error ->
+                pending=false
+                if(dialog.isShowing) {message.text=error;audition=null;render()}
+            }) { wav ->
+                pending=false
+                if(!dialog.isShowing || disposed || expected!=revision || audition!=e || !AlignedWav.valid(wav,44100,frames)) {
+                    wav.delete()
+                    if(dialog.isShowing){audition=null;message.text="Preview unavailable or stale.";render()}
+                    return@worker
                 }
-                val preset=presets[checked]
-                val selected=ReplacementSession.Instrument(file.absolutePath,preset.bank,preset.program)
-                choices[selected]=InstrumentSynthesis.Choice(file,preset)
-                session.select(id,selected)
-                lastPreset=selected
-                presetSelected(selected)
-                persistChoices()
-                invalidatePreview()
-                refresh()
-            }.create()
+                auditionFile=wav
+                message.text="Preview ready. Tick the checkbox to select this preset."
+                render()
+            }
+        }
+        fun navigate(newMode:String,newCategory:String?=null,newFont:File?=null) {
+            if(pending)return
+            stopAudition();mode=newMode;category=newCategory;font=newFont;page=0
+            search.setText("");render()
+        }
+        render = {
+            list.removeAllViews();checks.clear()
+            val order=sorts[sort.selectedItemPosition.coerceIn(0,sorts.lastIndex)]
+            val query=search.text.toString()
+            val global=query.isNotBlank()
+            val ordered=PresetBrowserCatalog.filter(entries,query,if(global)null else category,if(global)null else font,order)
+            val categoryMode=mode=="categories" && !global
+            val fontMode=mode=="fonts" && !global
+            val categories=PresetBrowserCatalog.categories(entries)
+            val counts=entries.groupingBy {it.category}.eachCount()
+            val fonts=entries.distinctBy {it.file}.let { fs ->
+                val name=compareBy<Entry>({it.file.name.lowercase(java.util.Locale.ROOT)},{it.file.absolutePath})
+                fs.sortedWith(when(order) {
+                    Sort.NAME_ASC->name;Sort.NAME_DESC->name.reversed()
+                    Sort.DATE_ASC->compareBy<Entry>{it.modified}.then(name);Sort.DATE_DESC->compareByDescending<Entry>{it.modified}.then(name)
+                    Sort.SIZE_ASC->compareBy<Entry>{it.bytes}.then(name);Sort.SIZE_DESC->compareByDescending<Entry>{it.bytes}.then(name)
+                })
+            }
+            val total=if(categoryMode) categories.size else if(fontMode) fonts.size else ordered.size
+            val pages=((total+pageSize-1)/pageSize).coerceAtLeast(1)
+            page=page.coerceIn(0,pages-1)
+            heading.text=(if(global)"All SF2 search results" else if(categoryMode)"Browse by Instrument" else if(fontMode)"SoundFont files" else category ?: font?.name.orEmpty())+" — $total • page "+(page+1)+"/"+pages
+            prev.isEnabled=page>0&&!pending;next.isEnabled=page+1<pages&&!pending
+            back.isEnabled=!pending;browse.isEnabled=!pending;search.isEnabled=!pending;sort.isEnabled=!pending
+            if(categoryMode) {
+                for(c in categories.drop(page*pageSize).take(pageSize)) list.addView(Button(activity).apply {
+                    text=InstrumentLabels.label(c)+" ("+(counts[c]?:0)+")"
+                    isEnabled=!pending
+                    setOnClickListener {navigate("presets",c)}
+                })
+            } else if(fontMode) {
+                for(e in fonts.drop(page*pageSize).take(pageSize)) list.addView(Button(activity).apply {
+                    text=e.file.name+" — "+android.text.format.Formatter.formatFileSize(activity,e.bytes)+" — "+java.text.DateFormat.getDateInstance().format(java.util.Date(e.modified))
+                    isEnabled=!pending
+                    setOnClickListener {navigate("presets",newFont=e.file)}
+                })
+            } else {
+                if(ordered.isEmpty())list.addView(TextView(activity).apply {text="No matching presets in eligible SoundFonts."})
+                for(e in ordered.drop(page*pageSize).take(pageSize)) {
+                    val item=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL}
+                    val row=LinearLayout(activity).apply {orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL}
+                    val check=CheckBox(activity).apply {
+                        contentDescription="Select "+e.preset.name+" from "+e.file.name
+                        isEnabled=!pending
+                        setOnCheckedChangeListener {_,checked -> if(!updating) {if(checked)chooseEntry(e) else updateSelection()} }
+                    }
+                    checks[e.identity]=check
+                    row.addView(check)
+                    row.addView(TextView(activity).apply {text=InstrumentLabels.icon(e.preset.name,e.preset.bank,e.preset.program);textSize=22f})
+                    val label=TextView(activity).apply {text=e.preset.name+"\n"+e.file.name+" • Bank "+e.preset.bank+" / Program "+e.preset.program}
+                    row.addView(label,LinearLayout.LayoutParams(0,-2,1f))
+                    val controls=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL}
+                    row.addView(Button(activity).apply {
+                        text="Replace & Preview"
+                        isEnabled=!pending
+                        setOnClickListener {auditionEntry(e,controls)}
+                    })
+                    item.addView(row);item.addView(controls);list.addView(item)
+                    if(audition==e) {
+                        if(pending) controls.addView(TextView(activity).apply {text="Rendering preview..."})
+                        else auditionFile?.let { wav -> play(wav,null,controls) }
+                    }
+                }
+            }
+            updateSelection()
+        }
+        search.addTextChangedListener(object:TextWatcher {
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!pending){stopAudition();page=0;render()}}
+            override fun afterTextChanged(s:Editable?){}
+        })
+        sort.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent:AdapterView<*>?){}
+            override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){if(!pending){stopAudition();page=0;render()}}
+        }
+        back.setOnClickListener {navigate("fonts")}
+        browse.setOnClickListener {navigate("categories")}
+        prev.setOnClickListener {if(!pending){stopAudition();page--;render();scroller.scrollTo(0,0)}}
+        next.setOnClickListener {if(!pending){stopAudition();page++;render();scroller.scrollTo(0,0)}}
+        dialog.setOnDismissListener {
+            if(pending)job?.cancel()
+            stopAudition()
+            if(browser===dialog)browser=null
+        }
+        stopPlayback()
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=checked in presets.indices
+        dialog.window?.setLayout(-1,(activity.resources.displayMetrics.heightPixels*0.85).toInt())
+        render()
     }
 
     private fun previewTrack(id: String) {

@@ -32,8 +32,59 @@ class SoundPackManager(private val context: Context) {
                 p.getString("sha256"), p.getLong("bytes"), p.getString("license"))
         }
     }
-    fun installed(): List<File> = directories().flatMap { it.listFiles().orEmpty().toList() }
-        .filter { it.isFile && it.extension == "sf2" }.sortedBy { it.name }
+    fun installed(): List<File> = directories().flatMap { root ->
+        if(!root.isDirectory) emptyList() else {
+            val pending=java.util.ArrayDeque<File>();pending.add(root)
+            val files=mutableListOf<File>()
+            while(pending.isNotEmpty()) {
+                val dir=pending.removeFirst()
+                dir.listFiles().orEmpty().forEach { child ->
+                    if(child.canonicalFile==File(dir.canonicalFile,child.name)) {
+                        if(child.isDirectory)pending.add(child)
+                        else if(child.isFile && child.extension.equals("sf2",true))files.add(child)
+                    }
+                }
+            }
+            files
+        }
+    }.sortedWith(compareBy<File>({it.name.lowercase(java.util.Locale.ROOT)},{it.absolutePath}))
+
+    fun displayName(file:File):String {
+        val root=directories().firstOrNull {file.absolutePath.startsWith(it.absolutePath+"/")}
+        return if(root==null)file.name else file.relativeTo(root).path
+    }
+    private fun safeName(raw:String):String {
+        val name=raw.trim()
+        require(name.length in 1..80 && !name.startsWith(".") && name.all {it.isLetterOrDigit() || it in " _().-"}) {"Invalid name"}
+        return name
+    }
+    @Synchronized fun createImportFolder(requestedName:String):File {
+        val name=safeName(requestedName)
+        val root=destination()
+        val target=File(root,name)
+        require(!target.exists() && root.listFiles().orEmpty().none {it.name.equals(name,true)}) {"Folder name already exists"}
+        check(target.mkdir()) {"Cannot create SoundFont folder"}
+        return target
+    }
+    @Synchronized fun importNamed(input:InputStream,originalName:String,requestedName:String,folder:File?=null):File {
+        val raw=requestedName.trim()
+        val stem=safeName(if(raw.endsWith(".sf2",true))raw.dropLast(4) else raw)
+        val reserved=SoundFontPresets.isReservedName(originalName)
+        val name=if(reserved && !SoundFontPresets.isReservedName(stem)) "sscanindia-"+stem else stem
+        val directory=folder ?: destination()
+        require(directory.isDirectory && directories().any {root->
+            directory.canonicalFile==root.canonicalFile || directory.canonicalPath.startsWith(root.canonicalPath+"/")
+        }) {"Invalid SoundFont folder"}
+        return save(input,name,null,null,directory,folder==null)
+    }
+    @Synchronized fun createImportSubfolder(parent:File,requestedName:String):File {
+        val name=safeName(requestedName)
+        require(parent.isDirectory && directories().any {parent.canonicalPath.startsWith(it.canonicalPath+"/")}) {"Invalid SoundFont folder"}
+        val child=File(parent,name)
+        require(!child.exists() && parent.listFiles().orEmpty().none {it.name.equals(name,true)}) {"Folder name already exists"}
+        check(child.mkdir()) {"Cannot create subfolder"}
+        return child
+    }
 
     /** Only the installed private copy may be changed; never the imported document. */
     private fun managed(source: File): File {
@@ -140,10 +191,10 @@ class SoundPackManager(private val context: Context) {
             return target
         } finally { temp.delete() }
     }
-    private fun save(input: InputStream, name: String, expected: Long?, hash: String?): File {
-        val directory=destination()
+    private fun save(input: InputStream, name: String, expected: Long?, hash: String?, directory:File=destination(), globalUnique:Boolean=true): File {
         val requested = File(directory, name + ".sf2")
-        check(directories().none { File(it,requested.name).exists() }) { "Sound pack already exists" }
+        fun exists(name:String)=if(globalUnique) installed().any {it.name.equals(name,true)} else directory.listFiles().orEmpty().any {it.name.equals(name,true)}
+        check(!exists(requested.name)) { "Sound pack already exists" }
         require(expected == null || directory.usableSpace >= expected) { "Insufficient storage" }
         val temp = File.createTempFile("pack-", ".part", directory)
         try {
@@ -172,7 +223,7 @@ class SoundPackManager(private val context: Context) {
                 String(header, 8, 4, Charsets.US_ASCII) == "sfbk") { "Invalid SF2 header" }
             val reservedName = if (ReservedSoundFonts.isReservedDigest(actual) && !SoundFontPresets.isReservedName(requested.name)) "sscanindia-" + requested.name else requested.name
             val target = File(directory,reservedName)
-            check(directories().none { File(it,target.name).exists() }) { "Sound pack already exists" }
+            check(!exists(target.name)) { "Sound pack already exists" }
             if (SoundFontPresets.isReservedName(target.name)) ReservedSoundFonts(context).rememberNamed(target.name,actual)
             check(temp.renameTo(target)) { "Unable to install sound pack" }
             return target

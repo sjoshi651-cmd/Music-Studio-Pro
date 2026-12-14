@@ -1,6 +1,7 @@
 package com.musicstudiopro
 
 import java.io.File
+import com.musicstudiopro.soundpacks.InstrumentLabels
 import android.media.MediaPlayer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -1036,7 +1037,7 @@ class MainActivity : AppCompatActivity() {
         })
         val boxes=installed.map { model ->
             CheckBox(this).apply {
-                text=model.target
+                text=InstrumentLabels.label(model.target)
                 isEnabled=model.target in RoformerOnlyPipeline.otherTargets
                 isChecked=isEnabled && model.sha in chosenRoformer
                 layout.addView(this)
@@ -1575,7 +1576,7 @@ class MainActivity : AppCompatActivity() {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = android.view.Gravity.CENTER_VERTICAL
                             addView(CheckBox(this@MainActivity).apply {
-                                text = name
+                                text = InstrumentLabels.label(name)
                                 contentDescription = "$name MIDI selection"
                                 isChecked = name in selectedStems && name !in completedMidi
                                 midiChecks[name] = this
@@ -1598,14 +1599,14 @@ class MainActivity : AppCompatActivity() {
                     updateMidiChecks()
                     stems.addView(TextView(this@MainActivity).apply { text="Preserved parent previews (not included in active mix)" })
                     for((name,file) in output.base.filterKeys { it !in output.active }) {
-                        stems.addView(TextView(this@MainActivity).apply { text=name })
+                        stems.addView(TextView(this@MainActivity).apply { text=InstrumentLabels.label(name) })
                         addStemPreview(file)
                     }
     }
     private fun updateMidiChecks() {
         for ((id,check) in midiChecks) {
             val ready = completedMidi[id]?.let { MidiWriter.isComplete(it) } == true
-            check.text = if (ready) "$id — MIDI ready" else id
+            check.text = InstrumentLabels.label(id)+if(ready) " — MIDI ready" else ""
             check.isEnabled = !ready
             if (ready) { selectedStems.remove(id); check.isChecked = false }
         }
@@ -1647,7 +1648,7 @@ class MainActivity : AppCompatActivity() {
         val hits = detectedHits
                     for ((label, evidence) in hits.groupBy { it.label }) {
                         val check = CheckBox(this@MainActivity).apply {
-                            text=label+" — "+evidence.joinToString(" / ") { it.model.substringBefore(".onnx")+": "+(it.score*100).toInt()+"%" }
+                            text=InstrumentLabels.label(label)+" — "+evidence.joinToString(" / ") { it.model.substringBefore(".onnx")+": "+(it.score*100).toInt()+"%" }
                             isChecked=label in selectedInstruments
                             setOnCheckedChangeListener { _, checked -> if(checked) selectedInstruments.add(label) else selectedInstruments.remove(label) }
                         }
