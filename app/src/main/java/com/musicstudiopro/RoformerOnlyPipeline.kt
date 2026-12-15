@@ -45,7 +45,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
                       val drums:Map<String,File>,val active:Map<String,File>) {
         fun valid():Boolean {
             if(frames<=0 || base.keys!=MultiRoformerEngine.swNames.toSet() ||
-                (drums.isNotEmpty() && drums.keys!=DrumSepEngine.names.toSet())) return false
+                (drums.isNotEmpty() && drums.keys!=DrumSepEngine.names.toSet() && drums.keys!=Mdx23cDrumEngine.names.toSet())) return false
             if(!runCatching { validateOtherTargets(other.keys) }.isSuccess) return false
             val expected=base.toMutableMap()
             if(other.isNotEmpty()) {
@@ -179,6 +179,22 @@ internal class RoformerOnlyPipeline(private val context:Context) {
             val active=StemRefinement.replace(previous.active,"drums",drums,residual).active
             return Output(frames,previous.base,previous.other,drums,active).also { require(it.valid() && !cancelled()) }
         } catch(t:Throwable) { dir.deleteRecursively();throw t }
+    }
+
+    /** Candidate-only route for testing the real parent replacement before release activation. */
+    internal fun refineDrumsMdx23c(previous:Output,dir:File,model:File,cancelled:()->Boolean={false},
+        progress:(String,Long,Long)->Unit={_,_,_->}):Output {
+        SwSessionPool.clear()
+        require(previous.valid() && previous.drums.isEmpty())
+        require(dir.parentFile?.isDirectory==true && !dir.exists())
+        try {
+            memoryBoundary("MDX23C DrumSep",cancelled)
+            val drums=Mdx23cDrumEngine().separate(model,previous.base.getValue("drums"),dir,cancelled){a,b->progress("3/3 MDX23C — Drums only",a,b)}
+            val residual=File(dir,"drums_residual.wav")
+            StemRefinement.residual(previous.base.getValue("drums"),drums.values.toList(),residual,cancelled)
+            val active=StemRefinement.replace(previous.active,"drums",drums,residual).active
+            return Output(previous.frames,previous.base,previous.other,drums,active).also{require(it.valid() && !cancelled())}
+        }catch(t:Throwable){dir.deleteRecursively();throw t}
     }
 
     // Integration test convenience: exercise exactly the same independently callable operations.
