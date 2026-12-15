@@ -82,9 +82,23 @@ class Mdx23cCandidateRuntimeTest {
             val initial=RoformerOnlyPipeline.Output(frames.toLong(),base,emptyMap(),emptyMap(),base)
             assertTrue(initial.valid())
             val progress=mutableListOf<Long>()
-            val result=RoformerOnlyPipeline(context).refineDrums(initial,File(root,"children")){_,done,total->
-                assertEquals(frames.toLong(),total);progress.add(done)
+            val verification=mutableListOf<Pair<Long,Long>>()
+            val result=RoformerOnlyPipeline(context).refineDrums(initial,File(root,"children")){stage,done,total->
+                if(stage=="Verifying MDX23C DrumSep model cache"){
+                    assertEquals(0L,done)
+                    assertEquals(0L,total)
+                    verification.add(done to total)
+                }else{
+                    assertEquals("3/3 MDX23C — Drums only",stage)
+                    assertEquals(frames.toLong(),total)
+                    assertTrue(done in 0L..total)
+                    assertTrue(progress.isEmpty() || done>=progress.last())
+                    progress.add(done)
+                }
             }
+            assertEquals(listOf(0L to 0L),verification)
+            assertTrue(progress.size>=2)
+            assertEquals(0L,progress.first())
             assertTrue(result.valid())
             assertEquals(Mdx23cDrumEngine.names.toSet(),result.drums.keys)
             assertFalse("drums" in result.active)

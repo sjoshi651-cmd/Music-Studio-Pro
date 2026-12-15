@@ -292,6 +292,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Re-run the unchanged speed gate after correcting the MDX23C progress contract test.
       - name: Run v1.1.6 vs native candidate benchmark, DSP parity, session reuse and screen-off regression on 6 GB
         uses: reactivecircus/android-emulator-runner@v2
         with:
