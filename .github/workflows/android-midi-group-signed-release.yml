@@ -292,7 +292,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # Re-run the unchanged speed gate and full regression after emitting initial MDX23C inference progress.
+      # Run both independent suites for diagnostic evidence; neither failure permits signing.
       - name: Run v1.1.6 vs native candidate benchmark, DSP parity, session reuse and screen-off regression on 6 GB
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -303,7 +303,8 @@ jobs:
           cores: 4
           ram-size: 6144M
           disable-animations: true
-          script: bash .github/scripts/sw-native-benchmark.sh && bash .github/scripts/android-runtime-diagnostics.sh
+          script: |
+            bash -c 'set +e; bash .github/scripts/sw-native-benchmark.sh; speed=$?; bash .github/scripts/android-runtime-diagnostics.sh; regression=$?; printf "speed=%s regression=%s\n" "$speed" "$regression" | tee runtime-diagnostics/release-gate-status.txt; test "$speed" -eq 0 && test "$regression" -eq 0'
 
       - name: Require all fresh Android evidence and preserve exact verified models
         run: |
