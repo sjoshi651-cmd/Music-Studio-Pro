@@ -178,6 +178,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         require(dir.parentFile?.isDirectory==true && !dir.exists())
         try {
             memoryBoundary("MDX23C DrumSep",cancelled)
+            progress("3/3 MDX23C — Drums only",0,previous.frames)
             val drums=Mdx23cDrumEngine().separate(model,previous.base.getValue("drums"),dir,cancelled){a,b->progress("3/3 MDX23C — Drums only",a,b)}
             val residual=File(dir,"drums_residual.wav")
             StemRefinement.residual(previous.base.getValue("drums"),drums.values.toList(),residual,cancelled)

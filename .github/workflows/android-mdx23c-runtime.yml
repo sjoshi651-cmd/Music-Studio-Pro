@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/android-mdx23c-runtime.yml'
       - 'app/src/main/java/com/musicstudiopro/Mdx23c*.kt'
+      - 'app/src/main/java/com/musicstudiopro/RoformerOnlyPipeline.kt'
       - 'app/src/androidTest/java/com/musicstudiopro/Mdx23cCandidateRuntimeTest.kt'
   workflow_dispatch:
 concurrency:
