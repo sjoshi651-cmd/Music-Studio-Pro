@@ -367,7 +367,7 @@ class ReplacementPanel(
         // ListView recycles the visible rows. The preview controls are kept separately
         // so scrolling off a playing row neither stops nor restarts playback.
         val list=ListView(activity).apply {
-            isItemsCanFocus=true
+            setItemsCanFocus(true)
             descendantFocusability=android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
         root.addView(list,LinearLayout.LayoutParams(-1,0,1f))
