@@ -25,7 +25,7 @@ class RoformerOnlyPipelineTest {
             }
             val base=files("base",MultiRoformerEngine.swNames)
             val other=files("other",listOf("violin","flute"))
-            val drums=files("drum",DrumSepEngine.names)
+            val drums=files("drum",Mdx23cDrumEngine.names)
             val residuals=files("residual",listOf("other_residual","drums_residual"))
             val active=base.filterKeys { it!="other" && it!="drums" }+other+drums+residuals
             assertTrue(RoformerOnlyPipeline.Output(1,base,emptyMap(),emptyMap(),base).valid())
@@ -36,7 +36,7 @@ class RoformerOnlyPipelineTest {
             assertFalse(RoformerOnlyPipeline.Output(1,base,emptyMap(),emptyMap(),base-"other").valid())
             val result=RoformerOnlyPipeline.Output(1,base,other,drums,active)
             assertTrue(result.valid())
-            assertEquals(12,active.size)
+            assertEquals(14,active.size)
             assertFalse("other" in active)
             assertFalse("drums" in active)
             assertFalse(result.copy(active=active+("drums" to base.getValue("drums"))).valid())

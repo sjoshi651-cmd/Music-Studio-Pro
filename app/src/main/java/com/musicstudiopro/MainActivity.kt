@@ -104,7 +104,7 @@ class MainActivity : AppCompatActivity() {
     private fun targetFor(label: String, names: Set<String>): String? {
         val key = label.lowercase(java.util.Locale.ROOT).trim().replace(Regex("[ _]+"), "-")
         val aliases = mapOf("drum" to "drums", "drum-kit" to "drums", "bass-guitar" to "bass",
-            "snare-drum" to "snare", "bass-drum" to "kick", "cymbal" to "cymbals", "synthesizer" to "synth")
+            "snare-drum" to "snare", "bass-drum" to "kick", "cymbal" to "cymbals", "hi-hat" to "hh", "hihat" to "hh", "ride-cymbal" to "ride", "crash-cymbal" to "crash", "synthesizer" to "synth")
         return names.firstOrNull { it.replace('_','-') == (aliases[key] ?: key) }
     }
     private fun renderGroup(inputs: List<File>, cancelled: () -> Boolean): File {
@@ -538,7 +538,7 @@ class MainActivity : AppCompatActivity() {
             status.text="Verifying DrumSep model..."
             try {
                 val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importDrum(uri) } }
-                status.text=result.fold({"DrumSep installed; experimental offline processing."},{it.message ?: "DrumSep installation failed"})
+                status.text=result.fold({"MDX23C DrumSep installed and verified; six offline drum stems."},{it.message ?: "DrumSep installation failed"})
             } finally { advancedBusy=false }
         }
     }
@@ -716,8 +716,8 @@ class MainActivity : AppCompatActivity() {
                 val installed=ModelManager(this@MainActivity).drumInstalled.isFile
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Three-stage offline models")
-                    .setMessage("BS-RoFormer SW (6) and DrumSep: bundled in verified release.\nAudited specialists: 53 retained.\nDrumSep cache: "+if(installed) "installed" else "required")
-                    .setPositiveButton("Import DrumSep ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
+                    .setMessage("BS-RoFormer SW (6) and MDX23C DrumSep (6): bundled in verified release.\nAudited specialists: 53 retained.\nMDX23C cache: "+if(installed) "installed" else "required")
+                    .setPositiveButton("Import MDX23C ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
                     .setNegativeButton("Close",null).show()
             }
         })
@@ -919,8 +919,8 @@ class MainActivity : AppCompatActivity() {
                 "2. Inspect audio: check BPM and key.",
                 "3. Identify instruments: wait for detection. Confidence scores are estimates.",
                 "4. Separate Stems Offline runs only BS-RoFormer SW and displays six usable stems.",
-                "Continue to Other Separation (optional): selected audited specialists process only the original Other stem. Continue to Drums Separation (optional): DrumSep processes only the original Drums stem. Either may be skipped or run first.",
-                "SW and DrumSep are bundled. Download specialist models only if you want optional Other refinement. You can mix, convert MIDI, replace and export without either refinement.",
+                "Continue to Other Separation (optional): selected audited specialists process only the original Other stem. Continue to Drums Separation (optional): MDX23C DrumSep processes only the original Drums stem into Kick, Snare, Toms, Hi-Hat, Ride and Crash. Either may be skipped or run first.",
+                "SW and MDX23C DrumSep are bundled. Download specialist models only if you want optional Other refinement. You can mix, convert MIDI, replace and export without either refinement.",
                 "Overlapping groups and individual targets cannot be selected together. Refined children and a residual replace their parent in the mix.",
                 "Instrument Library: import or download SF2 soundpacks.",
                 "Internet is needed only for optional downloads. Audio processing stays offline.",
@@ -951,7 +951,7 @@ class MainActivity : AppCompatActivity() {
         for(model in store.installed().sortedBy{it.target}){
             actions.add(InstrumentLabels.label(model.target) to {store.copyToSelectedStorage(model.sha).file})
         }
-        if(manager.drumInstalled.isFile)actions.add("DrumSep" to {manager.copyDrumToSelectedStorage()})
+        if(manager.drumInstalled.isFile)actions.add("MDX23C DrumSep" to {manager.copyDrumToSelectedStorage()})
         if(actions.isEmpty()){status.text="No installed optional AI models";return}
         val destination=if(store.preferSd()) "SD card" else "internal storage"
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Copy to "+destination)
@@ -973,14 +973,14 @@ class MainActivity : AppCompatActivity() {
         val entries=ModelDownloadCatalog.entries
         val labels=entries.map{e->
             val exists=manager.drumInstalled.isFile
-            e.title+" — "+if(exists)"installed (verify)" else "download, up to "+(e.limit/1000000)+" MB"
+            e.title+" — "+if(exists)"installed (verify)" else "restore offline, "+(e.limit/1000000)+" MB"
         }.toTypedArray()
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Optional model downloads")
             .setItems(labels){_,i->
                 val entry=entries[i]
                 androidx.appcompat.app.AlertDialog.Builder(this).setTitle(entry.title)
-                    .setMessage("Download model weights only over HTTPS. Audio stays on this device. Checksum and runtime compatibility are verified before installation.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Download / verify"){_,_->downloadModel(entry)}.show()
+                    .setMessage("Restore the verified MDX23C model from this APK without internet. Audio stays on this device. The model checksum is verified.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Restore / verify"){_,_->downloadModel(entry)}.show()
             }.setNeutralButton("Model storage"){_,_->showModelStorage()}.setPositiveButton("Google Drive"){_,_->showDriveConnection()}.setNegativeButton("Close",null).show()
     }
     private fun downloadModel(entry:ModelDownloadCatalog.Entry){
@@ -988,7 +988,7 @@ class MainActivity : AppCompatActivity() {
         advancedBusy=true
         val pause=java.util.concurrent.atomic.AtomicBoolean(false)
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(32,24,32,24)}
-        val message=TextView(this).apply{text="Connecting / checking saved download..."}
+        val message=TextView(this).apply{text="Checking bundled MDX23C model..."}
         val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;isIndeterminate=true}
         layout.addView(message);layout.addView(bar)
         val dialog=androidx.appcompat.app.AlertDialog.Builder(this).setTitle(entry.title)
@@ -1010,8 +1010,8 @@ class MainActivity : AppCompatActivity() {
                             runOnUiThread{
                                 if(dialog.isShowing && !pause.get()){
                                     bar.isIndeterminate=false;bar.progress=percent
-                                    message.text=if(percent==100) "100% downloaded — verifying / installing..." else
-                                        "Downloading: "+percent+"% ("+(done/1048576)+" / "+(total/1048576)+" MiB)"
+                                    message.text=if(percent==100) "100% restored and verified." else
+                                        "Restoring: "+percent+"% ("+(done/1048576)+" / "+(total/1048576)+" MiB)"
                                 }
                             }
                         }
@@ -1021,7 +1021,7 @@ class MainActivity : AppCompatActivity() {
                 if(result.isFailure && !isFinishing){
                     dialog.dismiss()
                     androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Download incomplete").setMessage(status.text.toString()+"\nResume using the same storage location.")
+                        .setTitle("Restore incomplete").setMessage(status.text.toString()+"\nRetry using the selected storage location.")
                         .setPositiveButton("Resume"){_,_->downloadModel(entry)}
                         .setNegativeButton("Later",null).show()
                 }
@@ -1710,7 +1710,7 @@ class MainActivity : AppCompatActivity() {
                         target in output.drums -> output.drums.getValue(target)
                         baseName!=null && baseName in output.base -> output.base.getValue(baseName)
                         target in output.other -> output.other.getValue(target)
-                        target in DrumSepEngine.names -> error("Use Continue to Drums Separation (Optional) to create this stem.")
+                        target in Mdx23cDrumEngine.names || target=="cymbals" -> error("Use Continue to Drums Separation (Optional) to create this stem.")
                         target in RoformerOnlyPipeline.otherTargets -> error("Use Continue to Other Separation (Optional) with this specialist selected.")
                         else -> error("No individual estimate for $label")
                     }

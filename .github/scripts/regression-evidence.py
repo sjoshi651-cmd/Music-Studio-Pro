@@ -16,6 +16,7 @@ FIXTURE_TESTS = {
 ISOLATED = {
     "com.musicstudiopro.DrumSepRuntimeTest",
     "com.musicstudiopro.ModelManagerRuntimeTest",
+    "com.musicstudiopro.Mdx23cCandidateRuntimeTest",
 }
 
 def inventory(root=ROOT):

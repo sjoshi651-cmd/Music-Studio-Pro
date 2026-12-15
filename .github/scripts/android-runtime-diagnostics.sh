@@ -41,8 +41,8 @@ run_group() {
   if [ "$rc" -ne 0 ] || [ "$result" -ne 0 ]; then status=1; fi
 }
 python .github/scripts/regression-evidence.py > runtime-diagnostics/test-inventory.json || exit 1
-run_group regression-results regression-results '-Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest,com.musicstudiopro.ModelManagerRuntimeTest,com.musicstudiopro.RoformerParityRuntimeTest#productionParity,com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference,com.musicstudiopro.SwParityRuntimeTest#sixOutputParity'
-for test in com.musicstudiopro.DrumSepRuntimeTest com.musicstudiopro.ModelManagerRuntimeTest; do
+run_group regression-results regression-results '-Pandroid.testInstrumentationRunnerArguments.notClass=com.musicstudiopro.DrumSepRuntimeTest,com.musicstudiopro.ModelManagerRuntimeTest,com.musicstudiopro.Mdx23cCandidateRuntimeTest,com.musicstudiopro.RoformerParityRuntimeTest#productionParity,com.musicstudiopro.AdvancedPipelineRuntimeTest#combinedInference,com.musicstudiopro.SwParityRuntimeTest#sixOutputParity'
+for test in com.musicstudiopro.DrumSepRuntimeTest com.musicstudiopro.ModelManagerRuntimeTest com.musicstudiopro.Mdx23cCandidateRuntimeTest; do
   run_group "$test" "$test" "-Pandroid.testInstrumentationRunnerArguments.class=$test"
 done
 fixtures=1

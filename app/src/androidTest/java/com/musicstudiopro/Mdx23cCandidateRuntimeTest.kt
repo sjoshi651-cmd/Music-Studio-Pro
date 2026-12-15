@@ -19,7 +19,7 @@ class Mdx23cCandidateRuntimeTest {
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(result)
         return result
     }
-    private fun model():File=BundledAssetCache.get(context,Mdx23cDrumEngine.ASSET,File(context.filesDir,"mdx23c-candidate.onnx"))
+    private fun model():File=ModelManager(context).bundledDrum()
     private fun compare(actual:FloatArray,expected:FloatArray,tolerance:Double,absolute:Double){
         assertEquals(expected.size,actual.size)
         var err=0.0;var power=0.0
@@ -82,7 +82,7 @@ class Mdx23cCandidateRuntimeTest {
             val initial=RoformerOnlyPipeline.Output(frames.toLong(),base,emptyMap(),emptyMap(),base)
             assertTrue(initial.valid())
             val progress=mutableListOf<Long>()
-            val result=RoformerOnlyPipeline(context).refineDrumsMdx23c(initial,File(root,"children"),model()){_,done,total->
+            val result=RoformerOnlyPipeline(context).refineDrums(initial,File(root,"children")){_,done,total->
                 assertEquals(frames.toLong(),total);progress.add(done)
             }
             assertTrue(result.valid())

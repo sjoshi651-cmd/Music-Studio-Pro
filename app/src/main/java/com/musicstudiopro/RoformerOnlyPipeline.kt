@@ -165,23 +165,12 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         SwSessionPool.clear()
         require(previous.valid())
         if(previous.drums.isNotEmpty()) return previous
-        progress("Verifying DrumSep model cache",0,0)
-        val drum=BundledAssetCache.get(context,"models/drumsep_v2.onnx",File(context.filesDir,"ai-models/drumsep_v2.onnx"),cancelled)
-        ModelManager.verifyDigest(drum,DrumSepEngine.SHA)
-        val frames=previous.frames
-        require(dir.parentFile?.isDirectory==true && !dir.exists())
-        try {
-            memoryBoundary("DrumSep",cancelled)
-            progress("3/3 DrumSep — Drums only",0,frames)
-            val drums=DrumSepEngine().separate(drum,previous.base.getValue("drums"),dir,cancelled){a,b->progress("3/3 DrumSep — Drums only",a,b)}
-            val residual=File(dir,"drums_residual.wav")
-            StemRefinement.residual(previous.base.getValue("drums"),drums.values.toList(),residual,cancelled)
-            val active=StemRefinement.replace(previous.active,"drums",drums,residual).active
-            return Output(frames,previous.base,previous.other,drums,active).also { require(it.valid() && !cancelled()) }
-        } catch(t:Throwable) { dir.deleteRecursively();throw t }
+        progress("Verifying MDX23C DrumSep model cache",0,0)
+        val drum=ModelManager(context).bundledDrum(cancelled)
+        return refineDrumsMdx23c(previous,dir,drum,cancelled,progress)
     }
 
-    /** Candidate-only route for testing the real parent replacement before release activation. */
+    /** Verified six-head engine; explicit model argument is internal, never a UI fallback. */
     internal fun refineDrumsMdx23c(previous:Output,dir:File,model:File,cancelled:()->Boolean={false},
         progress:(String,Long,Long)->Unit={_,_,_->}):Output {
         SwSessionPool.clear()

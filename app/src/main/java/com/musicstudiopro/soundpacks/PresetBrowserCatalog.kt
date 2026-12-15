@@ -35,7 +35,8 @@ object InstrumentLabels {
         Triple("Congas","🪘","conga|congas|bongo|bongos"), Triple("Timpani","🥁","timpani"),
         Triple("Snare","🥁","snare"), Triple("Kick","🥁","kick|bass drum"),
         Triple("Tom","🥁","tom|toms"), Triple("Hi-hat","🥁","hi hat|hihat|hh"),
-        Triple("Cymbals","🥁","cymbal|cymbals|ride|crash"),
+        Triple("Ride","🥁","ride|ride cymbal"), Triple("Crash","🥁","crash|crash cymbal"),
+        Triple("Cymbals","🥁","cymbal|cymbals"),
         Triple("Drums","🥁","drum|drums|drum kit|kit|drumsep"),
         Triple("Tambourine","🪘","tambourine"), Triple("Triangle","🎵","triangle"),
         Triple("Maracas","🪇","maracas|shaker|cabasa"), Triple("Marimba","🎵","marimba"),
@@ -75,7 +76,7 @@ object InstrumentLabels {
         families.firstOrNull { it.name==category }?.icon ?: FALLBACK_ICON
     fun icon(name:String,bank:Int=-1,program:Int=-1):String =
         iconForCategory(category(name,bank,program))
-    fun label(name:String)=icon(name)+" "+name
+    fun label(name:String)=icon(name)+" "+when(name.lowercase(Locale.ROOT)){"hh"->"Hi-Hat";"ride"->"Ride";"crash"->"Crash";else->name}
     fun knownCategories():List<String> = families.map { it.name }
 }
 

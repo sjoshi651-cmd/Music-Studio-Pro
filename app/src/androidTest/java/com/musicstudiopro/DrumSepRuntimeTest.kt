@@ -11,9 +11,9 @@ import kotlin.math.*
 @RunWith(AndroidJUnit4::class)
 class DrumSepRuntimeTest {
     @Test fun spectralInteriorRoundTrip() {
-        val w=DrumSepSpectral.LENGTH
+        val w=Mdx23cSpectral.LENGTH
         val mix=FloatArray(2*w){n -> (0.2*sin(2*PI*(if(n<w)440 else 330)*(n%w)/44100)).toFloat()}
-        val recovered=DrumSepSpectral.decode(DrumSepSpectral.encode(mix))
+        val recovered=Mdx23cSpectral.decode(Mdx23cSpectral.encode(mix))
         var error=0.0
         var power=0.0
         for(c in 0..1)for(i in 4096 until w-4096){
@@ -25,10 +25,10 @@ class DrumSepRuntimeTest {
     }
     @Test fun multiWindowInference() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val model=context.assets.open("models/drumsep_v2.onnx").use { ModelManager(context).installDrum(it) }
+        val model=ModelManager(context).bundledDrum()
         val input=File.createTempFile("drum-input",".wav",context.cacheDir)
         val dir=File(context.cacheDir,"drum-"+java.util.UUID.randomUUID())
-        val frames=DrumSepEngine.W+4096
+        val frames=Mdx23cDrumEngine.W+4096
         try {
             DataOutputStream(input.outputStream().buffered()).use { out ->
                 fun i(v:Int)=out.writeInt(Integer.reverseBytes(v))
@@ -40,9 +40,9 @@ class DrumSepRuntimeTest {
                 }
             }
             val progress=mutableListOf<Long>()
-            val result=DrumSepEngine().separate(model,input,dir,progress={done,total -> assertEquals(frames.toLong(),total);progress.add(done)})
-            assertEquals(DrumSepEngine.names.toSet(),result.keys)
-            assertEquals(2,progress.size)
+            val result=Mdx23cDrumEngine().separate(model,input,dir,progress={done,total -> assertEquals(frames.toLong(),total);progress.add(done)})
+            assertEquals(Mdx23cDrumEngine.names.toSet(),result.keys)
+            assertTrue(progress.size>2)
             assertEquals(frames.toLong(),progress.last())
             assertTrue(result.values.all{it.length()==44L+frames*4L})
             assertTrue(result.values.any{file -> RandomAccessFile(file,"r").use{f -> f.seek(44);var nonzero=false;while(f.filePointer<f.length()&&!nonzero)nonzero=f.readShort()!=0.toShort();nonzero}})

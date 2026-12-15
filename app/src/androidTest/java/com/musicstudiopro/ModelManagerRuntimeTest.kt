@@ -10,12 +10,16 @@ import java.io.*
 
 @RunWith(AndroidJUnit4::class)
 class ModelManagerRuntimeTest {
+    @Test fun rejectInvalidModelImport() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        assertTrue(runCatching { ModelManager(context).installDrum("not an ONNX model".byteInputStream()) }.isFailure)
+    }
     @Test fun rejectInvalidDigest() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val file=File.createTempFile("invalid-model",".onnx",context.cacheDir)
         try {
             file.writeText("not a model")
-            assertTrue(runCatching { ModelManager.verifyDigest(file,DrumSepEngine.SHA) }.isFailure)
+            assertTrue(runCatching { ModelManager.verifyDigest(file,Mdx23cDrumEngine.SHA) }.isFailure)
         } finally { file.delete() }
     }
 }

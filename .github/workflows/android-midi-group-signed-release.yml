@@ -13,7 +13,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
 
     steps:
       - name: Checkout source code
@@ -46,7 +46,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install gdown onnx onnxruntime google-api-python-client google-auth
+          pip install gdown numpy onnx onnxruntime google-api-python-client google-auth
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -208,6 +208,68 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/original-release.apk" | grep -F 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab'
           rm "$RUNNER_TEMP/original-release.apk"
 
+      - name: Restore pinned conversion evidence metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: mdx23c-conversion-evidence
+          path: mdx23c-evidence
+          github-token: ${{ github.token }}
+          run-id: "49568145114"
+
+      - name: Restore verified MDX23C candidate and independent golden arrays
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,pathlib,zipfile,numpy as np
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+          meta=json.loads(pathlib.Path("mdx23c-evidence/candidate-drive.json").read_text())
+          assert meta["run"]==49568145114 and meta["variant"]=="fp16_weights" and meta["android_verified"] is False
+          assert meta["sha256"]=="c0bd74944b7eddc8148148a228957fa942a8085ff8cac6c4782821cd65f5b4ac"
+          assert meta["model_sha256"]=="f5b4296e48e06885efb2693e9e2de98d1d85643819985c20e9553f3fedd188e4"
+          creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=["https://www.googleapis.com/auth/drive.file"])
+          drive=build("drive","v3",credentials=creds,cache_discovery=False)
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"mdx.zip"
+          with p.open("wb") as f:
+              d=MediaIoBaseDownload(f,drive.files().get_media(fileId=meta["id"]),chunksize=8*1024*1024)
+              done=False
+              while not done: _,done=d.next_chunk(num_retries=5)
+          def sha(path):
+              with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          assert p.stat().st_size==meta["bytes"] and sha(p)==meta["sha256"]
+          assets=pathlib.Path("app/src/main/assets")
+          models=assets/"models";models.mkdir(parents=True,exist_ok=True)
+          reference=assets/"mdx23c-reference";reference.mkdir()
+          model=models/"mdx23c-drumsep-fp16-weights.onnx"
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={model.name,"fixture-fp16_weights.npz","conversion-report.json"}
+              with z.open(model.name) as src,model.open("wb") as dst:
+                  import shutil
+                  shutil.copyfileobj(src,dst)
+              with z.open("fixture-fp16_weights.npz") as src:
+                  import io
+                  with np.load(io.BytesIO(src.read()),allow_pickle=False) as arrays:
+                      for key,shape in {"wave":(1,2,130560),"spectral":(1,4,1024,256),"reference_wave":(1,6,2,130560),"onnx_spectral":(1,6,4,1024,256)}.items():
+                          a=arrays[key]
+                          assert a.shape==shape and np.isfinite(a).all()
+                          a.astype("<f4").tofile(reference/(key+".f32"))
+          assert model.stat().st_size==219136553 and sha(model)==meta["model_sha256"]
+          manifest=assets/"asset-sha256.json"
+          m=json.loads(manifest.read_text()) if manifest.exists() else {}
+          old=models/"drumsep_v2.onnx"
+          assert old.is_file(), "Original release drum asset missing"
+          old.unlink()
+          assert m.pop("models/drumsep_v2.onnx")=="b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a"
+          m["models/"+model.name]=sha(model)
+          manifest.write_text(json.dumps(m,indent=2))
+          p.unlink()
+          print("Pinned MDX23C candidate and golden fixtures restored")
+          PY
+
       - name: Verify native input dependencies for both ABIs
         run: |
           echo '8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628  app/libs/onnxruntime-android-1.32.0.aar' | sha256sum -c -
@@ -250,7 +312,7 @@ jobs:
           bench=json.loads((root/"sw-benchmark/comparison.json").read_text())
           assert bench["ram_mib"]==6144 and bench["cpu_cores"]==4 and bench["optimized_speedup"]>1
           rows=(root/"test-groups.tsv").read_text().splitlines()[1:]
-          assert len(rows)==6 and all(line.split("\t")[1:]==["0","0"] for line in rows),rows
+          assert len(rows)==7 and all(line.split("\t")[1:]==["0","0"] for line in rows),rows
           inventory=json.loads((root/"test-inventory.json").read_text())["tests"]
           observed=[]
           for p in root.glob("*/coverage.json"):
@@ -258,6 +320,8 @@ jobs:
               assert report["status"]=="PASS"
               observed.extend(report["observed"])
           assert sorted(observed)==sorted(inventory)
+          assert all("com.musicstudiopro.Mdx23cCandidateRuntimeTest#"+name in observed for name in ["goldenSpectralAndSixHeadWaveformParity","fourWayOverlapPreservesLengthAndSignal","realCandidateReplacesOnlyDrumsAndReconstructsResidual"])
+          assert "com.musicstudiopro.ModelManagerRuntimeTest#rejectInvalidModelImport" in observed
           assert "com.musicstudiopro.soundpacks.PresetBrowserRegressionTest#searchAllBanksSortAndBrowseWithoutLosingCustomPresets" in observed
           assert "com.musicstudiopro.soundpacks.PresetBrowserRegressionTest#namedFileAndFolderImportsPreserveSourceAndReservedIdentity" in observed
           assert "com.musicstudiopro.soundpacks.PresetBrowserRegressionTest#fallbackIconsLastAcrossSortsAndEndlessBatches" in observed
@@ -293,7 +357,7 @@ jobs:
                   assert hashlib.file_digest(f,"sha256").hexdigest()==digest,name
           assert json.loads((assets/"private-model-catalog.json").read_text())["source_run"]==47995503438
           PY
-          rm -rf app/src/main/assets/sw-reference app/src/main/assets/roformer-test
+          rm -rf app/src/main/assets/sw-reference app/src/main/assets/roformer-test app/src/main/assets/mdx23c-reference
           gradle --stop
           rm -rf app/build app/.cxx
 
@@ -367,7 +431,10 @@ jobs:
               assert not any('demucs' in n.lower() or n.startswith(('assets/sw-reference/','assets/roformer-test/')) for n in names)
               assert 'assets/multi-roformer-approved.json' in names
               assert 'assets/models/sw/sw-production.onnx' in names
-              assert 'assets/models/drumsep_v2.onnx' in names
+              assert 'assets/models/mdx23c-drumsep-fp16-weights.onnx' in names
+              assert 'assets/models/drumsep_v2.onnx' not in names
+              assert not any(n.startswith('assets/mdx23c-reference/') for n in names)
+              assert json.loads(z.read('assets/asset-sha256.json'))['models/mdx23c-drumsep-fp16-weights.onnx']=='f5b4296e48e06885efb2693e9e2de98d1d85643819985c20e9553f3fedd188e4'
               import json,hashlib
               manifest=z.read('assets/models/sw/manifest.json')
               approval=json.loads(z.read('assets/multi-roformer-approved.json'))
@@ -398,7 +465,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.1.7-Android-MIDI-Group-Endless-Preset-Browser-fixed-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.1.7-Android-MDX23C-6-Stem-Endless-Preset-Browser-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:

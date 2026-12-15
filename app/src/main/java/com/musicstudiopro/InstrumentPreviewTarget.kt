@@ -5,7 +5,7 @@ internal object InstrumentPreviewTarget {
     private val aliases = mapOf(
         "drum" to "drums", "drum-kit" to "drums", "bass-guitar" to "bass",
         "snare-drum" to "snare", "bass-drum" to "kick", "kick-drum" to "kick",
-        "cymbal" to "cymbals", "hi-hat" to "hh", "hihat" to "hh",
+        "cymbal" to "cymbals", "hi-hat" to "hh", "hihat" to "hh", "ride-cymbal" to "ride", "crash-cymbal" to "crash",
         "synthesizer" to "synth", "fiddle" to "violin", "contrabass" to "double-bass",
         "french-horn" to "french-horn", "electric-piano" to "digital-piano",
         "vocals" to "vocal", "singing" to "vocal"
@@ -17,7 +17,7 @@ internal object InstrumentPreviewTarget {
         val normalized = label.lowercase(java.util.Locale.ROOT).trim().replace(Regex("[ _]+"), "-")
         val key = aliases[normalized] ?: normalized
         return when {
-            key == "cymbals" -> key
+            key == "cymbals" || key in Mdx23cDrumEngine.names -> key
             key == "bowed-strings" -> "bowed_strings"
             key in AdvancedStemPipeline.allTargets -> key
             else -> null
