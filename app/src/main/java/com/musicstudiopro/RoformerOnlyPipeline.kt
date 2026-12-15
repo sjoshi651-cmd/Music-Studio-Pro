@@ -43,6 +43,18 @@ internal class RoformerOnlyPipeline(private val context:Context) {
 
     data class Output(val frames:Long,val base:Map<String,File>,val other:Map<String,File>,
                       val drums:Map<String,File>,val active:Map<String,File>) {
+        fun resetRefinement(parent:String):Output {
+            require(valid())
+            require(parent=="other" || parent=="drums")
+            val children=if(parent=="other")other else drums
+            require(children.isNotEmpty()) { "Complete this separation before resetting" }
+            val restored=LinkedHashMap(active)
+            children.keys.forEach { restored.remove(it) }
+            restored.remove(parent+"_residual")
+            restored[parent]=base.getValue(parent)
+            return copy(other=if(parent=="other")emptyMap() else other,
+                drums=if(parent=="drums")emptyMap() else drums,active=restored).also { require(it.valid()) }
+        }
         fun valid():Boolean {
             if(frames<=0 || base.keys!=MultiRoformerEngine.swNames.toSet() ||
                 (drums.isNotEmpty() && drums.keys!=DrumSepEngine.names.toSet() && drums.keys!=Mdx23cDrumEngine.names.toSet())) return false

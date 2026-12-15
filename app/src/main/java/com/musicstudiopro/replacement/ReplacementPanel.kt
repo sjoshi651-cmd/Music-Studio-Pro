@@ -51,6 +51,17 @@ class ReplacementPanel(
     fun tracksSnapshot() = session.snapshot()
     fun includedSnapshot() = included.toSet()
     fun selectionWasVisible() = selectionVisible
+    internal fun inheritUnchanged(previous:ReplacementPanel,ids:Set<String>,newIncluded:Set<String>,visible:Boolean) {
+        require(previous.disposed && !disposed)
+        require(ids.all{it in originals && originals[it]==previous.originals[it] && midi[it]==previous.midi[it]})
+        require(newIncluded.all{it in originals})
+        val saved=previous.session.snapshot().filter{it.id in ids}
+        session.inheritUnchanged(saved)
+        for(track in saved)track.instrument?.let{instrument->previous.choices[instrument]?.let{choices[instrument]=it}}
+        groupSelected.addAll(previous.groupSelected.intersect(ids).intersect(midi.keys))
+        included.clear();included.addAll(newIncluded);selectionVisible=visible
+        invalidatePreview();refresh()
+    }
     fun addMidi(files: Map<String,File>) {
         require(files.keys.all { it in originals } && files.values.all { com.musicstudiopro.MidiWriter.isComplete(it) })
         require(files.all { (id,file) -> midi[id]?.let { it == file } ?: true })

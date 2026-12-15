@@ -15,6 +15,14 @@ class ReplacementSession(trackIds: List<String>, originalsConfirmed: Boolean = f
     private val redo = mutableListOf<List<Track>>()
     init { require(trackIds.isNotEmpty() && trackIds.distinct().size == trackIds.size && trackIds.none { it.isBlank() }) }
     fun snapshot(): List<Track> = tracks.toList()
+    /** Preserve existing approvals only for unchanged inputs; discard obsolete topology history. */
+    internal fun inheritUnchanged(saved:List<Track>) {
+        require(saved.map{it.id}.distinct().size==saved.size && saved.all{s->tracks.any{it.id==s.id}})
+        require(saved.none{it.instrument!=null && it.confirmed && !it.previewed})
+        val byId=saved.associateBy{it.id}
+        tracks=tracks.map{current->byId[current.id]?.copy(revision=++revision) ?: current}
+        undo.clear();redo.clear()
+    }
     private fun track(id: String): Track = tracks.first { it.id == id }
     private fun replace(value: Track) { tracks = tracks.map { if (it.id == value.id) value else it } }
     private fun remember() { undo.add(snapshot()); redo.clear() }

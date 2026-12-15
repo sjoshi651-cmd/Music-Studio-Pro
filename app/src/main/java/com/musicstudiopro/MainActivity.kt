@@ -344,6 +344,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var separate: Button
     private lateinit var continueOther: Button
     private lateinit var continueDrums: Button
+    private lateinit var resetOther: Button
+    private lateinit var resetDrums: Button
     private lateinit var stems: LinearLayout
     private var separating = false
     private var identificationJob: kotlinx.coroutines.Job? = null
@@ -699,12 +701,24 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { separateAudio(2) }
         }
         root.addView(continueOther)
+        resetOther=Button(this).apply {
+            text="Undo / Reset Other Separation"
+            visibility=android.view.View.GONE
+            setOnClickListener { confirmSeparationReset("other") }
+        }
+        root.addView(resetOther)
         continueDrums = Button(this).apply {
             text = "Continue to Drums Separation (Optional)"
             isEnabled = false
             setOnClickListener { separateAudio(3) }
         }
         root.addView(continueDrums)
+        resetDrums=Button(this).apply {
+            text="Undo / Reset Drums Separation"
+            visibility=android.view.View.GONE
+            setOnClickListener { confirmSeparationReset("drums") }
+        }
+        root.addView(resetDrums)
         root.addView(Button(this).apply {
             text = "Cancel stem separation"
             setOnClickListener { separationCancelled?.let { it.set(true); status.text = "Cancelling separation… native inference will stop as soon as possible." } }
@@ -1439,14 +1453,81 @@ class MainActivity : AppCompatActivity() {
                 }
     }
     private fun refreshSeparationButtons() {
-        if(!::separate.isInitialized || !::continueOther.isInitialized || !::continueDrums.isInitialized) return
+        if(!::separate.isInitialized || !::continueOther.isInitialized || !::continueDrums.isInitialized ||
+            !::resetOther.isInitialized || !::resetDrums.isInitialized) return
         val output=roformerCache?.takeIf { it.generation==importGeneration }?.output
+        val otherDone=output?.other?.isNotEmpty()==true
+        val drumsDone=output?.drums?.isNotEmpty()==true
         separate.isEnabled=selected!=null && !separating
         separate.text="4. Separate Stems Offline — BS-RoFormer SW"
-        continueOther.isEnabled=output!=null && !separating
-        continueOther.text="Continue to Other Separation (Optional)"
-        continueDrums.isEnabled=output!=null && output.drums.isEmpty() && !separating
-        continueDrums.text=if(output?.drums?.isNotEmpty()==true) "Drums Separation Complete" else "Continue to Drums Separation (Optional)"
+        continueOther.isEnabled=output!=null && !otherDone && !separating
+        continueOther.text=if(otherDone) "Other Separation Complete" else "Continue to Other Separation (Optional)"
+        continueDrums.isEnabled=output!=null && !drumsDone && !separating
+        continueDrums.text=if(drumsDone) "Drums Separation Complete" else "Continue to Drums Separation (Optional)"
+        resetOther.visibility=if(otherDone) android.view.View.VISIBLE else android.view.View.GONE
+        resetDrums.visibility=if(drumsDone) android.view.View.VISIBLE else android.view.View.GONE
+        resetOther.isEnabled=otherDone && !separating
+        resetDrums.isEnabled=drumsDone && !separating
+    }
+
+    private fun confirmSeparationReset(parent:String) {
+        if(operationBusy() || midiJob?.isActive==true) { status.text="Finish current processing before resetting.";return }
+        if(getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
+            status.text="Resume the paused MIDI batch before resetting separated stems.";return
+        }
+        val cached=roformerCache?.takeIf{it.generation==importGeneration} ?: return
+        val children=if(parent=="other")cached.output.other else cached.output.drums
+        if(children.isEmpty())return
+        val name=if(parent=="other")"Other" else "Drums"
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Undo / Reset "+name+" Separation?")
+            .setMessage("Restore the original BS-RoFormer "+name+" stem. Only its refined stems, residual, MIDI and replacement choices will leave the active project. Other stems, saved projects, original audio, downloaded models and exported files remain unchanged. You can separate "+name+" again without running SW.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Reset "+name){_,_->
+                if(roformerCache!==cached || operationBusy() || midiJob?.isActive==true ||
+                    getSharedPreferences("midi-recovery",MODE_PRIVATE).contains("pending")) {
+                    status.text="Project or processing changed; reset not applied.";return@setPositiveButton
+                }
+                resetSeparation(cached,parent)
+            }.show()
+    }
+
+    private fun resetSeparation(cached:PipelineCache,parent:String) {
+        val previous=cached.output
+        val output=runCatching{previous.resetRefinement(parent)}.getOrElse{
+            status.text=it.message ?: "Cannot reset separation.";return
+        }
+        val unchanged=output.active.filter{(id,file)->previous.active[id]==file}.keys
+        val removed=previous.active.keys-unchanged
+        val oldPanel=replacementPanel
+        val keptMidi=completedMidi.filterKeys{it in unchanged}
+        val keptHistory=projectBestHistory.filterKeys{it in keptMidi}
+        val keptTracks=oldPanel?.tracksSnapshot().orEmpty().filter{it.id in keptMidi}
+        val oldIncluded=oldPanel?.includedSnapshot() ?: previous.active.keys
+        val oldVisible=oldPanel?.selectionWasVisible()==true
+        val nextIncluded=(oldIncluded.intersect(unchanged)+
+            (if(oldIncluded.any{it in removed})setOf(parent) else emptySet())).toSet()
+        val persisted=runCatching {
+            com.musicstudiopro.replacement.ExportRecovery(this).clear()
+            com.musicstudiopro.replacement.ReplacementRecovery(this).updateAfterRefinement(sessionId,output.active,keptMidi,selected?.toString(),keptTracks,lastProjectPreset,keptHistory)
+        }
+        if(persisted.isFailure){status.text=persisted.exceptionOrNull()?.message ?: "Cannot update recovery; reset not applied.";return}
+        fun restoreSelection(selection:MutableSet<String>){
+            val parentSelected=selection.any{it in removed}
+            selection.retainAll(unchanged)
+            if(parentSelected)selection.add(parent)
+        }
+        restoreSelection(selectedStems);restoreSelection(selectedPlaybackStems)
+        completedMidi.clear();completedMidi.putAll(keptMidi)
+        projectBestHistory=keptHistory
+        roformerCache=PipelineCache(cached.generation,output)
+        invalidateGroup();releasePlayback();clearReplacement()
+        stems.removeAllViews()
+        renderStemRows(output)
+        showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
+        if(oldPanel!=null)replacementPanel?.inheritUnchanged(oldPanel,unchanged,nextIncluded,oldVisible)
+        refreshSeparationButtons()
+        status.text=(if(parent=="other")"Other" else "Drums")+" separation reset. Original parent restored. You can separate it again."
     }
 
     private fun separateAudio(stage:Int=1) {
@@ -1459,6 +1540,9 @@ class MainActivity : AppCompatActivity() {
         if(stage!=1 && cached==null) {
             status.text="Complete Separate Stems Offline (SW) first."
             return
+        }
+        if((stage==2 && cached?.other?.isNotEmpty()==true) || (stage==3 && cached?.drums?.isNotEmpty()==true)) {
+            status.text="Reset the completed separation first.";return
         }
         val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
         separationCancelled=cancel
@@ -1521,8 +1605,20 @@ class MainActivity : AppCompatActivity() {
                     val oldIncluded = replacementPanel?.includedSnapshot().orEmpty()
                     val oldVisible = replacementPanel?.selectionWasVisible() == true
                     val unchanged = output.active.filter { (id,file) -> oldActive[id] == file }.keys
+                    val retainedMidi=completedMidi.filterKeys { it in unchanged }
+                    val retainedHistory=projectBestHistory.filterKeys { it in retainedMidi }
+                    val persisted=runCatching {
+                        com.musicstudiopro.replacement.ExportRecovery(this@MainActivity).clear()
+                        com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity).updateAfterRefinement(
+                            sessionId,output.active,retainedMidi,selected?.toString(),
+                            previousTracks.filter { it.id in retainedMidi },lastProjectPreset,retainedHistory)
+                    }
+                    if(persisted.isFailure){
+                        status.text=persisted.exceptionOrNull()?.message ?: "Cannot update recovery; previous stems retained."
+                        return@onSuccess
+                    }
                     completedMidi.keys.retainAll(unchanged)
-                    projectBestHistory=projectBestHistory.filterKeys { it in completedMidi }
+                    projectBestHistory=retainedHistory
                     roformerCache=PipelineCache(generation,output)
                     unpublished=false
                     invalidateGroup()

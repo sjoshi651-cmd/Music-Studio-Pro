@@ -54,6 +54,24 @@ class ReplacementRecovery(context: Context) {
         }
     }
 
+    /** Synchronize recovery without deleting files or named project snapshots. */
+    fun updateAfterRefinement(id:String?, originals:Map<String,File>, midi:Map<String,File>,
+        sourceUri:String?, tracks:List<ReplacementSession.Track>, lastPreset:ReplacementSession.Instrument?,
+        bestHistory:Map<String,BestInstrumentHistory>) {
+        require(!prefs.contains("pending")) { "Resume pending MIDI first" }
+        require(midi.keys.all{it in originals})
+        if(midi.isNotEmpty()){
+            requireNotNull(id)
+            complete(id,originals,midi,sourceUri,tracks,lastPreset,bestHistory)
+        }else{
+            val raw=prefs.getString("completed-replacement",null) ?: return
+            val saved=JSONObject(raw)
+            if((id!=null && saved.optString("id")==id) ||
+                (sourceUri!=null && saved.optString("source")==sourceUri)){
+                check(prefs.edit().remove("completed-replacement").commit()){"Could not clear stale MIDI recovery"}
+            }
+        }
+    }
     fun load(): Saved {
         val obj = JSONObject(prefs.getString("completed-replacement",null)
             ?: error("No saved completed MIDI session"))
