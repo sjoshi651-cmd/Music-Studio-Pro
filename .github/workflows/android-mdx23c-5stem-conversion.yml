@@ -49,7 +49,7 @@ jobs:
               creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=["https://www.googleapis.com/auth/drive.file"])
               drive=build("drive","v3",credentials=creds,cache_discovery=False)
               with checkpoint.open("wb") as f:
-                  download=MediaIoBaseDownload(f,drive.files().get_media(fileId="1FV5h1qBXaLdPsjO7MxRT4mjZw01CT8Xp"),chunksize=8*1024*1024)
+                  download=MediaIoBaseDownload(f,drive.files().get_media(fileId="1TPmHnTBNLqR7OhPUaHw59ShjqxuSO1Rr"),chunksize=8*1024*1024)
                   done=False
                   while not done: _,done=download.next_chunk(num_retries=3)
               print("Checkpoint restored from user Drive")
@@ -57,13 +57,13 @@ jobs:
               checkpoint.unlink(missing_ok=True)
               print("Drive API unavailable:",type(e).__name__,"; downloading the same user's link with public viewer access")
               try:
-                  result=gdown.download(id="1FV5h1qBXaLdPsjO7MxRT4mjZw01CT8Xp",output=str(checkpoint),quiet=False)
+                  result=gdown.download(id="1TPmHnTBNLqR7OhPUaHw59ShjqxuSO1Rr",output=str(checkpoint),quiet=False)
                   if not result or not checkpoint.is_file():
                       raise RuntimeError("Direct Drive download did not return a file")
               except Exception as direct_error:
                   checkpoint.unlink(missing_ok=True)
                   raise RuntimeError("Exact user checkpoint inaccessible via API and public viewer link") from direct_error
-          if checkpoint.stat().st_size!=437648758 or sha(checkpoint)!="d96a7ee673899e6ae14a26bfd9679101c691b15269497695fe5c6ee74497cb4e":
+          if checkpoint.stat().st_size!=437648758 or sha(checkpoint)!="1f8e636fb674b88a52c8399fde9a4ebe2b72b065ca07eed4e03ab1c9f0bfb2e0":
               checkpoint.unlink(missing_ok=True)
               raise RuntimeError("Checkpoint does not match approved bytes; no substitute is authorized.")
           print("Exact five-stem user checkpoint SHA-256 verified")

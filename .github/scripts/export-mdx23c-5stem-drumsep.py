@@ -19,7 +19,7 @@ import onnxruntime as ort
 import torch
 from onnx import TensorProto, helper, numpy_helper
 
-CHECKPOINT_SHA = "d96a7ee673899e6ae14a26bfd9679101c691b15269497695fe5c6ee74497cb4e"
+CHECKPOINT_SHA = "1f8e636fb674b88a52c8399fde9a4ebe2b72b065ca07eed4e03ab1c9f0bfb2e0"
 UPSTREAM = "cb4779eedeca4f55ba498df8e234e2b5f4b90aaf"
 STEMS = ["kick", "snare", "toms", "hh", "cymbals"]
 
