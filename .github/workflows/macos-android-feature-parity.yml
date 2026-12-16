@@ -1,0 +1,36 @@
+name: Mac Android feature parity portable validation
+on:
+  push:
+    branches: [macos-m4-native]
+    paths:
+      - '.github/workflows/macos-android-feature-parity.yml'
+      - '.github/scripts/AndroidMacParityMain.swift'
+      - 'macos/Sources/StudioCore/LibraryPreset.swift'
+      - 'macos/Sources/MusicStudioPro/**'
+      - 'macos/Tests/StudioCoreTests/AndroidFeatureParityTests.swift'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile actual browser logic and test Android-equivalent behavior
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          swiftc macos/Sources/StudioCore/LibraryPreset.swift .github/scripts/AndroidMacParityMain.swift -o "$RUNNER_TEMP/parity"
+          "$RUNNER_TEMP/parity" | tee evidence/browser.txt
+          grep -q 'ANDROID_MAC_PARITY_BROWSER PASS' evidence/browser.txt
+      - name: Parse all Mac Swift sources (not native type checking)
+        run: |
+          set -euo pipefail
+          find macos/Sources macos/Tests -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
+          echo 'SWIFT_PARSE PASS; native compilation and UI acceptance pending' | tee evidence/parse.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-mac-feature-parity-evidence
+          path: evidence/

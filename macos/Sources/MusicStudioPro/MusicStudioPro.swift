@@ -58,7 +58,8 @@ import StudioCore
     @State private var libraryPresets:[LibraryPreset]=[]
     @State private var librarySelection:LibraryPreset?
     @State private var libraryCategory="All"
-    @State private var libraryOrder="Name"
+    @State private var libraryOrder:LibraryOrder = .nameAsc
+    @State private var libraryVisible=30
     @State private var globalBrowser=false
     @State private var bestHistories:[String:BestTrackHistory]=[:]
     @State private var mixExcluded:Set<String>=[]
@@ -410,25 +411,22 @@ import StudioCore
                         let values=try await Task.detached(priority:.userInitiated) {
                             try ReplacementStore.catalog(project:root,job:job,font:font,fontRoot:fontRoot,assets:assets,apk:apk,python:python,script:script,token:token)
                         }.value
-                        rows += values.map{LibraryPreset(font:font.path,preset:$0)}
+                        let attrs=try? font.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
+                        let bytes=UInt64(max(0,attrs?.fileSize ?? 0))
+                        let modified=attrs?.contentModificationDate ?? .distantPast
+                        rows += values.map{LibraryPreset(font:font.path,preset:$0,bytes:bytes,modified:modified)}
                     } catch is CancellationError {break}
                     catch {failures+=1}
                     if cancelling{break}
                 }
-                libraryPresets=rows
+                libraryPresets=rows;libraryVisible=LibraryBrowser.batchSize
                 if let last=p.lastPreset {librarySelection=rows.first{$0.font==last.soundFont && $0.preset.bank==last.bank && $0.preset.program==last.program}}
                 status="Loaded "+String(rows.count)+" presets; "+String(failures)+" banks unavailable."
             }
         } catch {status=error.localizedDescription}
     }
     private var filteredLibraryPresets:[LibraryPreset] {
-        let rows=libraryPresets.filter{(libraryCategory=="All" || $0.category==libraryCategory) && (presetSearch.isEmpty || $0.preset.name.localizedCaseInsensitiveContains(presetSearch) || $0.font.localizedCaseInsensitiveContains(presetSearch))}
-        return rows.sorted{a,b in
-            if libraryOrder=="Category",a.category != b.category{return a.category<b.category}
-            if libraryOrder=="Bank",a.font != b.font{return a.font<b.font}
-            if a.preset.name != b.preset.name{return a.preset.name.localizedStandardCompare(b.preset.name) == .orderedAscending}
-            return a.id<b.id
-        }
+        LibraryBrowser.filter(libraryPresets,query:presetSearch,category:libraryCategory=="All" ? nil : libraryCategory,order:libraryOrder)
     }
     private func replacementWork(render:Bool,libraryItem:LibraryPreset?=nil,autoplay:Bool=false) {
         let bankPath=libraryItem?.font ?? chosenFontPath
@@ -484,6 +482,23 @@ import StudioCore
             stopGroup();player?.stop();player=next;next.play()
         } catch {status=error.localizedDescription}
     }
+    private func compareReplacement(_ record:ReplacementRecord) {
+        do {
+            guard let p=current else{return}
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let original=try AIJob.safeFile(record.source,in:root)
+            let replacement=try ReplacementStore.audioURL(record,project:root)
+            let previous=player
+            let usingReplacement=previous?.url?.standardizedFileURL==replacement.standardizedFileURL
+            let next=try AVAudioPlayer(contentsOf:usingReplacement ? original : replacement)
+            let time=previous?.currentTime ?? 0
+            let playing=previous?.isPlaying ?? false
+            stopGroup();previous?.stop();player=next
+            next.currentTime=min(next.duration,max(0,time))
+            if playing{next.play()}
+            status=usingReplacement ? "A/B: Original" : "A/B: Replacement"
+        }catch{status=error.localizedDescription}
+    }
     private func confirmReplacement() {
         do {
             guard !busy,var p=current,let record=pendingPreview else{return}
@@ -522,27 +537,38 @@ import StudioCore
                 Button("Browse One Bank"){globalBrowser=false;pendingPreview=nil;player?.stop()}.disabled(busy)
             }
             if globalBrowser {
+                let rows=filteredLibraryPresets
+                let counts=Dictionary(grouping:libraryPresets,by:{$0.category}).mapValues{$0.count}
                 HStack {
                     Picker("Instrument",selection:$libraryCategory){
                         Text("All").tag("All")
-                        ForEach(Set(libraryPresets.map(\.category)).sorted(),id:\.self){Text($0).tag($0)}
+                        ForEach(LibraryBrowser.categories(libraryPresets,additional:AIJob.targets),id:\.self){category in
+                            Text(InstrumentLabels.icon(category)+" "+category+" ("+String(counts[category] ?? 0)+")").tag(category)
+                        }
                     }
-                    Picker("Sort",selection:$libraryOrder){ForEach(["Name","Category","Bank"],id:\.self){Text($0).tag($0)}}
+                    Picker("Sort",selection:$libraryOrder){ForEach(LibraryOrder.allCases,id:\.self){Text($0.rawValue).tag($0)}}
                     TextField("Search all presets",text:$presetSearch)
                 }.disabled(busy)
                 if let last=current?.lastPreset,let item=libraryPresets.first(where:{$0.font==last.soundFont && $0.preset.bank==last.bank && $0.preset.program==last.program}) {
                     Button("Last Preset: "+item.preset.name){librarySelection=item;replacementWork(render:true,libraryItem:item,autoplay:true)}.disabled(busy)
                 }
                 List(selection:$librarySelection) {
-                    ForEach(filteredLibraryPresets){item in
+                    ForEach(Array(rows.prefix(libraryVisible).enumerated()),id:\.element.id){index,item in
                         HStack {
-                            Text(item.category+" · "+item.preset.name)
+                            Text(item.icon+" "+item.preset.name+" · "+item.category)
                             Spacer()
                             Text(URL(fileURLWithPath:item.font).lastPathComponent).font(.caption)
                             Button("Audition"){librarySelection=item;replacementWork(render:true,libraryItem:item,autoplay:true)}.buttonStyle(.borderless)
-                        }.tag(item)
+                        }.tag(item).onAppear {
+                            let shown=min(libraryVisible,rows.count)
+                            if index<shown {libraryVisible=LibraryBrowser.nextVisibleCount(total:rows.count,shown:shown,lastVisible:index)}
+                        }
                     }
                 }.frame(minHeight:240).disabled(busy)
+                .onChange(of:presetSearch){_,_ in libraryVisible=LibraryBrowser.batchSize}
+                .onChange(of:libraryOrder){_,_ in libraryVisible=LibraryBrowser.batchSize}
+                .onChange(of:libraryCategory){_,_ in libraryVisible=LibraryBrowser.batchSize}
+                Text("Showing "+String(min(libraryVisible,rows.count))+" / "+String(rows.count)+" presets").font(.caption)
                 .onChange(of:librarySelection){_,_ in if !busy{pendingPreview=nil;player?.stop()}}
             } else {
             Picker("SoundFont",selection:$chosenFontPath) {
@@ -565,6 +591,7 @@ import StudioCore
                 if !bestMode {Button("Render Preview"){replacementWork(render:true,libraryItem:globalBrowser ? librarySelection:nil)}.disabled(busy || (globalBrowser ? librarySelection==nil:selectedPreset==nil) || !replacementConfigured)}
                 if let preview=pendingPreview {
                     Button("Play Preview"){playReplacement(preview)}.disabled(busy)
+                    Button("A/B Original / Replacement"){compareReplacement(preview)}.disabled(busy)
                     Button("Confirm"){confirmReplacement()}.disabled(busy)
                 }
                 Button("Play Original"){if let source=replacementSource{playStem(source)}}.disabled(busy)
@@ -826,7 +853,7 @@ import StudioCore
                 }
             }
             if let r=replacements[path] {
-                HStack {Text("Confirmed: "+r.preset.name);Button("Play Replacement"){playReplacement(r)};Button("Keep Original"){keepOriginal(path)}}.font(.caption)
+                HStack {Text("Confirmed: "+r.preset.name);Button("Play Replacement"){playReplacement(r)};Button("A/B"){compareReplacement(r)};Button("Keep Original"){keepOriginal(path)}}.font(.caption)
             }
             Divider()
         }

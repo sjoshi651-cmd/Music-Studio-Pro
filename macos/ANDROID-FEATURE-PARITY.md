@@ -1,0 +1,6 @@
+# Phase 0B — Android-to-Mac feature parity
+Android master is signed release c730a25c21d17133d85068c6023540db9f311775, run 49758234088 (75/75 regression). Mac baseline 293c7299a3d0c771d3d9c129275b6aefb4968282. Only Mac source/workflows modified. Preserve native UI, CPU/CoreML, previous releases and local offline operation.
+## Stage A
+Port Android instrument classification, GM fallback, emoji and fallback-last ordering; retain Mac category/bank sorting in addition to Android six sorts. Add counted filters, incremental 30-preset display, +/-10-second seek and aligned A/B switching preserving play/pause and time. Native GUI validation remains pending. Portable test compiles browser source with a platform-neutral preset value type; Swift parsing is not native type checking.
+## Remaining
+Automatic BPM/key estimator parity; replacement selection undo/redo and durable confirmation gate; preserve preview and group selections, model/analysis settings and all project state; compare identification workflow, MIDI checkpoint lifecycle, export and model management; full regression; native ARM64 build and physical M4 tests. Common project format and cloud sync are not started. No Android edits or release replacement. No native PASS claimed.

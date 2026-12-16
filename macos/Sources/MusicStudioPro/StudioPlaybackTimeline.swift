@@ -11,6 +11,7 @@ import AVFoundation
     @State private var end:Double=0
     private var duration:Double {max(0,player.duration)}
     private func stamp(_ s:Double)->String {String(format:"%d:%02d",Int(max(0,s))/60,Int(max(0,s))%60)}
+    private func seek(_ delta:Double){position=min(duration,max(0,player.currentTime+delta));player.currentTime=position}
     var body:some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
@@ -19,6 +20,8 @@ import AVFoundation
                 Text(stamp(duration)).monospacedDigit()
             }
             HStack {
+                Button("-10 sec"){seek(-10)}
+                Button("+10 sec"){seek(10)}
                 Toggle("Loop section",isOn:$loop).toggleStyle(.checkbox).disabled(end<=begin)
                 Button("Set A"){begin=min(player.currentTime,duration);if end<=begin{loop=false}}
                 Button("Set B"){end=min(player.currentTime,duration);if end<=begin{loop=false}}
