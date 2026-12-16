@@ -9,3 +9,6 @@ Combined SF2 preset browser with lazy SwiftUI list, categories, emoji, name/bank
 
 ## Stage 3 production source
 Mac UI explicitly requests five-head MDX23C, never silently falls back; legacy explicit compatibility path remains for old acceptance fixtures. Pinned offline file selection, SHA-256 verification, restore bundled copy and copy to selected storage. MIDI cache stores atomic per-window float32 outputs keyed to batch UUID, exact audio/model and algorithm digest; resampling and decoder replay on resume, no repeated valid inference windows. Native execution and Build 11 packaging remain gates.
+
+## Stage 4 native release preparation
+Stage 3 Linux workflow 49828850462 passed real production routing, model storage and byte-identical MIDI recovery. Native macos-15 workflow requires same-run native Stage 3 results, Swift XCTest regression and ARM64 release executable before new private Build 11 assembly. Reuses exact Build 10 read-only, adds verified model and current worker scripts, preserves 53 specialists and old assets, verifies staged and mounted DMG before owner-only upload. Physical M4/audio output, real GUI interactions and lock-screen behavior are not proven by hosted CI. Background activity and group ETA source added; no claim of exact ETA for indeterminate operations.

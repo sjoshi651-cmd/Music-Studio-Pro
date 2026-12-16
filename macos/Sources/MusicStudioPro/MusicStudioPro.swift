@@ -19,6 +19,7 @@ import StudioCore
     @State private var info = ""
     @State private var status = "Import audio to begin."
     @State private var busy = false
+    @State private var processingActivity:NSObjectProtocol?
     @State private var confirmRemoval = false
     @State private var tab: String? = "Studio"
     @AppStorage("aiPythonPath") private var pythonPath=""
@@ -141,11 +142,11 @@ import StudioCore
         let alert=NSAlert();alert.messageText=title
         let input=NSTextField(string:defaultName);input.frame=NSRect(x:0,y:0,width:300,height:24)
         alert.accessoryView=input;alert.addButton(withTitle:"Import");alert.addButton(withTitle:"Cancel")
-        return alert.runModal()==.alertFirstButtonReturn ? input.stringValue:nil
+        return alert.runModal() == .alertFirstButtonReturn ? input.stringValue:nil
     }
     private func installFontFolder() {
         let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false
-        guard panel.runModal()==.OK,let folder=panel.url,
+        guard panel.runModal() == .OK,let folder=panel.url,
               let label=importName("Name the imported SoundFont folder",defaultName:folder.lastPathComponent) else{return}
         busy=true;status="Importing SF2 folder…"
         Task {
@@ -425,7 +426,7 @@ import StudioCore
         return rows.sorted{a,b in
             if libraryOrder=="Category",a.category != b.category{return a.category<b.category}
             if libraryOrder=="Bank",a.font != b.font{return a.font<b.font}
-            if a.preset.name != b.preset.name{return a.preset.name.localizedStandardCompare(b.preset.name)==.orderedAscending}
+            if a.preset.name != b.preset.name{return a.preset.name.localizedStandardCompare(b.preset.name) == .orderedAscending}
             return a.id<b.id
         }
     }
@@ -569,7 +570,10 @@ import StudioCore
                 Button("Play Original"){if let source=replacementSource{playStem(source)}}.disabled(busy)
                 Button("Pause"){pausePlayback()}.disabled(busy)
             }
-            if let update=jobProgress,busy {Text(update.stage);ProgressView()}
+            if let update=jobProgress,busy {
+                Text(update.stage)
+                if update.total>0 {ProgressView(value:min(1,max(0,Double(update.done)/Double(update.total))));Text(String(format:"Remaining (stage): %.0f sec",max(0,update.eta_seconds))).font(.caption)} else {ProgressView();Text("Remaining time estimating…").font(.caption)}
+            }
             if busy,let token=jobToken {
                 Button(cancelling ? "Cancelling…" : "Cancel Processing"){token.cancel();cancelling=true}.disabled(cancelling)
             }
@@ -716,10 +720,26 @@ import StudioCore
             let token=JobCancellation(flag:dir.appendingPathComponent("cancel"))
             busy=true;jobToken=token;groupPreparationToken=token;jobProgress=nil;cancelling=false;status="Preparing synchronized MIDI group…"
             Task {
-                defer{busy=false;jobToken=nil;groupPreparationToken=nil;jobProgress=nil;cancelling=false}
+                let poll=Task { @MainActor in
+                    while !Task.isCancelled {
+                        if let data=try? Data(contentsOf:dir.appendingPathComponent("progress.json")),
+                           let update=try? JSONDecoder().decode(AIProgress.self,from:data){jobProgress=update}
+                        try? await Task.sleep(nanoseconds:250_000_000)
+                    }
+                }
+                defer{poll.cancel();busy=false;jobToken=nil;groupPreparationToken=nil;jobProgress=nil;cancelling=false}
                 do {
                     _=try await Task.detached(priority:.userInitiated) {
-                        try PCMFinalMixer.render(inputs:inputs,output:out,cancelled:{token.isCancelled})
+                        let start=ProcessInfo.processInfo.systemUptime
+                        var last=0.0
+                        return try PCMFinalMixer.render(inputs:inputs,output:out,cancelled:{token.isCancelled}){done,total in
+                            let now=ProcessInfo.processInfo.systemUptime
+                            if now-last<0.25 && done<total{return}
+                            last=now
+                            let eta=(now-start)*Double(max(0,total-done))/Double(max(1,done))
+                            let progress:[String:Any]=["stage":"Preparing group audio","done":done,"total":total,"eta_seconds":eta]
+                            if let data=try? JSONSerialization.data(withJSONObject:progress){try? data.write(to:dir.appendingPathComponent("progress.json"),options:.atomic)}
+                        }
                     }.value
                     if token.isCancelled {throw CancellationError()}
                     let next=try AVAudioPlayer(contentsOf:out)
@@ -824,7 +844,7 @@ import StudioCore
             bestHistories=bestHistories.filter{valid.contains($0.key)}
             groupPreviews=groupPreviews.filter{valid.contains($0.key)}
             groupChoices=groupChoices.filter{valid.contains($0.key)}
-            originalGroupSelected.formIntersection(valid);midiSelected.formIntersection(valid)
+            originalGroupSelected.formIntersection(valid);groupSelected.formIntersection(valid);midiSelected.formIntersection(valid)
             mixExcluded.formIntersection(valid);finalMix=nil;pendingPreview=nil
             status=parent.capitalized+" separation reset; original restored, other tracks retained."
         } catch {status=error.localizedDescription}
@@ -906,7 +926,7 @@ import StudioCore
         var folder:URL?
         if action=="copy" {
             let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false
-            guard panel.runModal()==.OK,let chosen=panel.url else{return}
+            guard panel.runModal() == .OK,let chosen=panel.url else{return}
             folder=chosen
         }else if action=="restore" {
             do{folder=try StudioPaths.root().appendingPathComponent("Models")}catch{status=error.localizedDescription;return}
@@ -1027,7 +1047,7 @@ import StudioCore
                             ProgressView(value:min(1,max(0,Double(p.done)/Double(p.total))))
                             Text(String(format:"%.0f%% · Stage ETA %.0f sec",100*Double(p.done)/Double(p.total),max(0,p.eta_seconds)))
                         } else {ProgressView().controlSize(.small)}
-                    } else if busy {ProgressView().controlSize(.small)}
+                    } else if busy {ProgressView().controlSize(.small);Text("Remaining time estimating…").font(.caption)}
                     if let token=jobToken {
                         Button(cancelling ? "Cancelling after current window…" : (activeMIDISource != nil ? "Pause MIDI Batch":"Cancel AI Job")) {token.cancel();cancelling=true}.disabled(cancelling)
                     }
@@ -1063,6 +1083,13 @@ import StudioCore
                     stopGroup();status="Group playback ended."
                     return
                 }
+            }
+        }
+        .onChange(of:busy){_,running in
+            if running,processingActivity==nil {
+                processingActivity=ProcessInfo.processInfo.beginActivity(options:.userInitiated,reason:"Music Studio Pro offline processing")
+            } else if !running,let activity=processingActivity {
+                ProcessInfo.processInfo.endActivity(activity);processingActivity=nil
             }
         }
         .onDisappear {stopGroup()}

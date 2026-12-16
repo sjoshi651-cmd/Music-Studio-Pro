@@ -11,7 +11,7 @@ import hashlib
 def sha(path):
     with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
 
-def check_report(apk,assets,helper=None,all_specialists=False):
+def check_report(apk,assets,helper=None,all_specialists=False,require_mdx=False):
     report={"scope":"Offline file and runtime readiness only; no model inference","checks":{}}
     checks=report["checks"]
     def record(name,fn):
@@ -51,6 +51,12 @@ def check_report(apk,assets,helper=None,all_specialists=False):
         verify_assets(root/"models",apk)
         return {"asset_records":len(manifest)}
     record("bundled_assets",verify_bundled)
+    if require_mdx:
+        def mdx():
+            from mdx_model_store import verify_model,NAME,MODEL_SHA
+            p=verify_model(assets/"models"/NAME)
+            return {"bytes":p.stat().st_size,"sha256":MODEL_SHA}
+        record("mdx23c_fp32",mdx)
     if all_specialists:
         def specialists():
             if catalog is None:raise ValueError("Pinned APK verification required")
@@ -86,8 +92,9 @@ def main():
     p.add_argument("--assets",type=Path,required=True)
     p.add_argument("--helper",type=Path)
     p.add_argument("--all-specialists",action="store_true")
+    p.add_argument("--require-mdx",action="store_true")
     a=p.parse_args()
-    report=check_report(a.apk,a.assets,a.helper,a.all_specialists)
+    report=check_report(a.apk,a.assets,a.helper,a.all_specialists,a.require_mdx)
     print(json.dumps(report,indent=2))
     if not report["ready_for_requested_scope"]:raise SystemExit(1)
 if __name__=="__main__":main()

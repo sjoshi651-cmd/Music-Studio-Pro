@@ -1,0 +1,99 @@
+name: Mac Build 11 native ARM64 acceptance and private offline DMG
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-build11-native-offline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-offline:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: arm64
+      - name: Native runner and pinned runtime
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          swift --version
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -m compileall -q macos/engine
+          find macos/Sources -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdx23c-5stem-conversion-evidence
+          run-id: '49754323006'
+          github-token: ${{ github.token }}
+          path: conversion-evidence
+      - name: Restore exact verified FP32 model and five MIDI assets
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,sys,json,zipfile,shutil
+          from pathlib import Path
+          sys.path.insert(0,"macos/engine")
+          from specialist_runtime_suite import drive
+          from restore_parity_inputs import download,extract
+          from desktop_job import APK_SHA
+          from transcription import MODELS,verify_assets
+          from mdx_model_store import verify_model,NAME
+          from mdx23c_five import MODEL_SHA
+          matches=list(Path("conversion-evidence").rglob("candidate-drive.json"))
+          assert len(matches)==1
+          m=json.loads(matches[0].read_text())
+          assert m["run"]==49754323006 and m["variant"]=="fp32" and m["model_sha256"]==MODEL_SHA
+          assert m["sha256"]=="6cfd871a6f2d542f8fe76556032413f7488ef409e9ec17e6845e7531dab7effa"
+          root=Path(os.environ["RUNNER_TEMP"])/"stage3";root.mkdir()
+          archive=root/"candidate.zip";api=drive()
+          download(api,m["id"],archive,m["sha256"])
+          with zipfile.ZipFile(archive) as z:
+              with z.open(NAME) as src,(root/NAME).open("xb") as dst:shutil.copyfileobj(src,dst)
+          verify_model(root/NAME);archive.unlink()
+          apk=root/"original.apk"
+          download(api,"1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi",apk,APK_SHA)
+          with zipfile.ZipFile(apk) as z:extract(z,"assets/models/",MODELS,root/"assets/models")
+          verify_assets(root/"assets/models",apk)
+          print("Exact model and MIDI assets verified",flush=True)
+          PY
+      - name: Actual production routing and real MIDI pause resume
+        run: |
+          set -o pipefail
+          mkdir -p evidence
+          python .github/scripts/mac-build11-stage3.py "$RUNNER_TEMP/stage3" | tee evidence/stage3.txt
+      - name: Native Swift regression and release compile
+        run: |
+          set -euo pipefail
+          export STUDIO_TEST_PYTHON="$(command -v python)"
+          swift test --package-path macos 2>&1 | tee evidence/swift-native.txt
+          grep -q "BUILD11_APPLE_ACCEPTANCE" evidence/swift-native.txt
+          swift build --package-path macos -c release
+          BIN="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
+          test "$(lipo -archs "$BIN")" = arm64
+          cat evidence/stage3.txt evidence/swift-native.txt > evidence/native-gates.txt
+      - name: Assemble and publish verified private Build 11 DMG
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          BIN="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
+          python macos/scripts/update-private-build11-dmg.py --executable "$BIN" --model "$RUNNER_TEMP/stage3/mdx23c-5stem-drumsep-fp32.onnx" --native-report evidence/native-gates.txt --output "$RUNNER_TEMP/build11-output" | tee evidence/package.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build11-native-aggregate-evidence
+          path: evidence/
+          if-no-files-found: warn
