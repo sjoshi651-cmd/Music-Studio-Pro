@@ -27,7 +27,7 @@ jobs:
       - name: Install pinned CPU export and inference dependencies
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
-          python -m pip install numpy==2.2.6 onnx==1.19.1 onnxruntime==1.32.0 PyYAML==6.0.2 google-api-python-client google-auth
+          python -m pip install numpy==2.2.6 onnx==1.19.1 onnxruntime==1.32.0 PyYAML==6.0.2 google-api-python-client google-auth gdown==5.2.0
       - name: Restore exact user-approved five-stem checkpoint
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -36,7 +36,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/mdx23c" mdx23c-5stem-evidence
           python - <<'PY'
-          import hashlib,os,pathlib,urllib.request
+          import hashlib,os,pathlib
+          import gdown
           from google.oauth2.credentials import Credentials
           from googleapiclient.discovery import build
           from googleapiclient.http import MediaIoBaseDownload
@@ -54,13 +55,14 @@ jobs:
               print("Checkpoint restored from user Drive")
           except Exception as e:
               checkpoint.unlink(missing_ok=True)
-              print("Drive API unavailable:",type(e).__name__,"; checking a same-size public candidate, exact SHA-256 required")
-              # Public candidate has the same reported filename and size; its digest is not assumed.
+              print("Drive API unavailable:",type(e).__name__,"; downloading the same user's link with public viewer access")
               try:
-                  urllib.request.urlretrieve("https://huggingface.co/baicai1145/pymss/resolve/main/music_stems/drum_stems/drumsep_5stems_mdx23c_jarredou.ckpt",checkpoint)
-              except Exception as mirror_error:
+                  result=gdown.download(id="1FV5h1qBXaLdPsjO7MxRT4mjZw01CT8Xp",output=str(checkpoint),quiet=False)
+                  if not result or not checkpoint.is_file():
+                      raise RuntimeError("Direct Drive download did not return a file")
+              except Exception as direct_error:
                   checkpoint.unlink(missing_ok=True)
-                  raise RuntimeError("Exact checkpoint inaccessible. Provide a runner-accessible copy of the approved file.") from mirror_error
+                  raise RuntimeError("Exact user checkpoint inaccessible via API and public viewer link") from direct_error
           if checkpoint.stat().st_size!=437648758 or sha(checkpoint)!="d96a7ee673899e6ae14a26bfd9679101c691b15269497695fe5c6ee74497cb4e":
               checkpoint.unlink(missing_ok=True)
               raise RuntimeError("Checkpoint does not match approved bytes; no substitute is authorized.")
