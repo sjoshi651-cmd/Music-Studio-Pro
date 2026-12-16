@@ -11,6 +11,7 @@ public struct FinalMixRecord:Codable,Equatable {
     public let audio:String
     public let frames:Int64
     public let scale:Double
+    public var replacementRevision:UUID? = nil
 }
 public enum FinalMixStore {
     private static func selectionURL(_ root:URL)->URL{root.appendingPathComponent("mix-excluded.json")}
@@ -27,7 +28,9 @@ public enum FinalMixStore {
     public static func snapshot(project:URL)throws->[MixTrack] {
         guard let stems=try AIJob.load(project:project) else{throw StudioError.invalid("Separate audio first")}
         let analyses=try AnalysisStore.load(project:project,stems:stems)
-        let replacements=try ReplacementStore.load(project:project,stems:stems,analyses:analyses)
+        let replacementState=try ReplacementStore.loadState(project:project,stems:stems,analyses:analyses)
+        guard replacementState.readyForFinalMix else{throw StudioError.invalid("Confirm every replacement or keep original before final mix")}
+        let replacements=replacementState.confirmed
         let omit=try excluded(project:project,stems:stems)
         return stems.active.keys.sorted().compactMap{name in
             guard let source=stems.active[name],!omit.contains(source) else{return nil}
@@ -45,7 +48,8 @@ public enum FinalMixStore {
     public static func load(project:URL)throws->FinalMixRecord?{
         guard FileManager.default.fileExists(atPath:indexURL(project).path),try AIJob.load(project:project) != nil else{return nil}
         let record=try JSONDecoder().decode(FinalMixRecord.self,from:Data(contentsOf:indexURL(project)))
-        guard !record.tracks.isEmpty,try snapshot(project:project)==record.tracks else{return nil}
+        let state=try ReplacementStore.currentState(project:project)
+        guard state.readyForFinalMix,state.revision==record.replacementRevision,!record.tracks.isEmpty,try snapshot(project:project)==record.tracks else{return nil}
         _=try audioURL(record,project:project)
         return record
     }
@@ -57,6 +61,7 @@ public enum FinalMixStore {
     public static func render(project:URL,job:URL,token:JobCancellation,progress:(Int64,Int64)->Void={_,_ in})throws->FinalMixRecord{
         var success=false
         defer{if !success{try? FileManager.default.removeItem(at:job)}}
+        let replacementRevision=try ReplacementStore.currentState(project:project).revision
         let tracks=try snapshot(project:project)
         guard !tracks.isEmpty else{throw StudioError.invalid("Include at least one track")}
         let root=project.resolvingSymlinksInPath().standardizedFileURL
@@ -70,8 +75,8 @@ public enum FinalMixStore {
         let out=job.appendingPathComponent("mix.wav")
         let scale=try PCMFinalMixer.render(inputs:urls,output:out,cancelled:{token.isCancelled},progress:progress)
         if token.isCancelled{throw CancellationError()}
-        guard try snapshot(project:project)==tracks else{throw StudioError.invalid("Tracks changed during mix")}
-        let record=FinalMixRecord(tracks:tracks,audio:"MixJobs/"+job.lastPathComponent+"/mix.wav",frames:try PCMFinalMixer.frames(out),scale:scale)
+        guard try ReplacementStore.currentState(project:project).revision==replacementRevision,try snapshot(project:project)==tracks else{throw StudioError.invalid("Tracks changed during mix")}
+        let record=FinalMixRecord(tracks:tracks,audio:"MixJobs/"+job.lastPathComponent+"/mix.wav",frames:try PCMFinalMixer.frames(out),scale:scale,replacementRevision:replacementRevision)
         _=try audioURL(record,project:project)
         try JSONEncoder().encode(record).write(to:indexURL(project),options:.atomic)
         success=true;return record

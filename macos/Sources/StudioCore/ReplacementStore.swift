@@ -21,6 +21,36 @@ public struct ReplacementRecord:Codable,Equatable {
 }
 struct RenderResult:Codable {let preset:InstrumentPreset;let font:String;let frames:Int64}
 
+/// Versioned, atomic replacement selection. Existing confirmed-only indexes decode as v1.
+public struct ReplacementState:Codable,Equatable {
+    public var version:Int = 2
+    public var revision:UUID? = nil
+    public var confirmed:[String:ReplacementRecord] = [:]
+    public var drafts:[String:ReplacementRecord] = [:]
+    public var needsRender:Set<String> = []
+    public init(){}
+    public var readyForFinalMix:Bool {drafts.isEmpty && needsRender.isEmpty}
+    public mutating func stage(_ record:ReplacementRecord){
+        confirmed.removeValue(forKey:record.source)
+        drafts[record.source]=record;needsRender.remove(record.source);revision=UUID()
+    }
+    public mutating func approve(_ record:ReplacementRecord)throws{
+        guard !needsRender.contains(record.source),
+              drafts[record.source]==nil || drafts[record.source]==record else{throw StudioError.invalid("Render the current replacement before confirming")}
+        confirmed[record.source]=record;drafts.removeValue(forKey:record.source);revision=UUID()
+    }
+    public mutating func keepOriginal(_ source:String){
+        confirmed.removeValue(forKey:source);drafts.removeValue(forKey:source);needsRender.remove(source);revision=UUID()
+    }
+    /// Android undo/redo invalidates replacement approvals and requires a fresh render.
+    public func restoredForHistory()->ReplacementState{
+        var next=self
+        for (source,record) in confirmed{next.drafts[source]=record}
+        next.confirmed=[:];next.needsRender=Set(next.drafts.keys);next.revision=UUID()
+        return next
+    }
+}
+
 public enum ReplacementStore {
     private static func index(_ project:URL)->URL {project.appendingPathComponent("replacements.json")}
     public static func makeDirectory(project:URL) throws -> URL {
@@ -39,35 +69,70 @@ public enum ReplacementStore {
         guard audio.length==original.length,audio.length>0,audio.fileFormat.sampleRate==44100,audio.fileFormat.channelCount==2 else{throw StudioError.invalid("Replacement alignment failed")}
         return file
     }
-    public static func load(project:URL,stems:StemResult?,analyses:[String:StemAnalysis]) throws -> [String:ReplacementRecord] {
-        guard let stems=stems,FileManager.default.fileExists(atPath:index(project).path) else{return [:]}
-        return try RecoverableIndex.read(index(project)) {data in
-            let saved=try JSONDecoder().decode([String:ReplacementRecord].self,from:data)
+    private static func validated(_ state:ReplacementState,project:URL,stems:StemResult?,analyses:[String:StemAnalysis])throws->ReplacementState{
+        guard state.version==2,Set(state.confirmed.keys).isDisjoint(with:state.drafts.keys),
+              state.needsRender.isSubset(of:Set(state.drafts.keys)) else{throw StudioError.invalid("Invalid replacement state")}
+        var next=state
+        func records(_ input:[String:ReplacementRecord])throws->[String:ReplacementRecord]{
             var valid:[String:ReplacementRecord]=[:]
-            for (source,r) in saved where stems.active.values.contains(source) && analyses[source]?.midiPath==r.midi {
+            for (source,r) in input where stems?.active.values.contains(source)==true && analyses[source]?.midiPath==r.midi {
                 guard source==r.source,r.preset.bank != 128,(0...16383).contains(r.preset.bank),(0...127).contains(r.preset.program) else{throw StudioError.invalid("Invalid replacement record")}
                 _=try audioURL(r,project:project);valid[source]=r
             }
             return valid
         }
+        next.confirmed=try records(state.confirmed);next.drafts=try records(state.drafts)
+        next.needsRender.formIntersection(next.drafts.keys)
+        return next
+    }
+    public static func loadState(project:URL,stems:StemResult?,analyses:[String:StemAnalysis])throws->ReplacementState{
+        guard stems != nil,FileManager.default.fileExists(atPath:index(project).path) else{return ReplacementState()}
+        return try RecoverableIndex.read(index(project)) {data in
+            let object=try JSONSerialization.jsonObject(with:data)
+            guard let fields=object as? [String:Any] else{throw StudioError.invalid("Invalid replacement index")}
+            let state:ReplacementState
+            if fields["version"] != nil {state=try JSONDecoder().decode(ReplacementState.self,from:data)}
+            else {
+                var legacy=ReplacementState()
+                legacy.confirmed=try JSONDecoder().decode([String:ReplacementRecord].self,from:data)
+                state=legacy
+            }
+            return try validated(state,project:project,stems:stems,analyses:analyses)
+        }
+    }
+    public static func load(project:URL,stems:StemResult?,analyses:[String:StemAnalysis]) throws -> [String:ReplacementRecord] {
+        try loadState(project:project,stems:stems,analyses:analyses).confirmed
+    }
+    public static func currentState(project:URL)throws->ReplacementState{
+        let stems=try AIJob.load(project:project)
+        let analyses=try AnalysisStore.load(project:project,stems:stems)
+        return try loadState(project:project,stems:stems,analyses:analyses)
+    }
+    private static func publish(_ state:ReplacementState,project:URL)throws->ReplacementState{
+        let stems=try AIJob.load(project:project)
+        let analyses=try AnalysisStore.load(project:project,stems:stems)
+        let checked=try validated(state,project:project,stems:stems,analyses:analyses)
+        guard checked==state else{throw StudioError.invalid("Replacement inputs changed; reload project")}
+        try RecoverableIndex.write(JSONEncoder().encode(state),to:index(project))
+        return state
+    }
+    public static func stageDraft(_ record:ReplacementRecord,project:URL)throws->ReplacementState{
+        var state=try currentState(project:project)
+        state.stage(record)
+        return try publish(state,project:project)
+    }
+    public static func restoreHistory(_ saved:ReplacementState,project:URL)throws->ReplacementState{
+        try publish(saved.restoredForHistory(),project:project)
     }
     public static func confirm(_ record:ReplacementRecord,project:URL) throws -> [String:ReplacementRecord] {
-        let stems=try AIJob.load(project:project)
-        let analyses=try AnalysisStore.load(project:project,stems:stems)
-        guard stems?.active.values.contains(record.source)==true,analyses[record.source]?.midiPath==record.midi else{throw StudioError.invalid("Preview is stale; render again")}
-        _=try audioURL(record,project:project)
-        var records=try load(project:project,stems:stems,analyses:analyses)
-        records[record.source]=record
-        try RecoverableIndex.write(JSONEncoder().encode(records),to:index(project))
-        return records
+        var state=try currentState(project:project)
+        try state.approve(record)
+        return try publish(state,project:project).confirmed
     }
     public static func keepOriginal(_ source:String,project:URL) throws -> [String:ReplacementRecord] {
-        let stems=try AIJob.load(project:project)
-        let analyses=try AnalysisStore.load(project:project,stems:stems)
-        var records=try load(project:project,stems:stems,analyses:analyses)
-        records.removeValue(forKey:source)
-        try RecoverableIndex.write(JSONEncoder().encode(records),to:index(project))
-        return records
+        guard try AIJob.load(project:project)?.active.values.contains(source)==true else{throw StudioError.invalid("Original stem is stale")}
+        var state=try currentState(project:project);state.keepOriginal(source)
+        return try publish(state,project:project).confirmed
     }
     static func execute(config:[String:Any],job:URL,python:URL,script:URL,token:JobCancellation) throws -> Data {
         guard FileManager.default.isExecutableFile(atPath:python.path),FileManager.default.fileExists(atPath:script.path) else{throw StudioError.invalid("Configure Python and worker")}

@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/macos-android-feature-parity.yml'
       - '.github/scripts/AndroidMacParityMain.swift'
+      - '.github/scripts/AndroidMacReplacementMain.swift'
+      - '.github/scripts/prepare-build11-stage4-linux.py'
       - 'macos/Sources/StudioCore/**'
       - 'macos/Sources/MusicStudioPro/**'
       - 'macos/Tests/StudioCoreTests/AndroidFeatureParityTests.swift'
@@ -14,7 +16,7 @@ permissions:
 jobs:
   portable:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Compile actual browser, tempo and project state logic
@@ -25,6 +27,16 @@ jobs:
           "$RUNNER_TEMP/parity" | tee evidence/browser.txt
           grep -q 'ANDROID_MAC_PARITY_BROWSER PASS' evidence/browser.txt
           grep -q 'ANDROID_MAC_PARITY_TEMPO_STATE PASS' evidence/browser.txt
+      - name: Test actual replacement and final mix transactions with Linux PCM adapter
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libssl-dev
+          python3 .github/scripts/prepare-build11-stage4-linux.py "$RUNNER_TEMP/parity-swift"
+          cp .github/scripts/AndroidMacReplacementMain.swift "$RUNNER_TEMP/parity-swift/main.swift"
+          swiftc -I "$RUNNER_TEMP/parity-swift/COpenSSL" "$RUNNER_TEMP/parity-swift/"*.swift -o "$RUNNER_TEMP/replacement-parity"
+          "$RUNNER_TEMP/replacement-parity" | tee evidence/replacement.txt
+          grep -q 'ANDROID_MAC_REPLACEMENT_PARITY PASS' evidence/replacement.txt
       - name: Parse all Mac Swift sources (not native type checking)
         run: |
           set -euo pipefail

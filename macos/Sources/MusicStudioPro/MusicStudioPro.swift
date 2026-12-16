@@ -40,6 +40,10 @@ import StudioCore
     @State private var replacements:[String:ReplacementRecord]=[:]
     @State private var pendingPreview:ReplacementRecord?
     @State private var groupPreviews:[String:ReplacementRecord]=[:]
+    @State private var needsReplacementRender:Set<String>=[]
+    @State private var replacementUndo:[ReplacementState]=[]
+    @State private var replacementRedo:[ReplacementState]=[]
+    @State private var replacementStateUnavailable=false
     @State private var groupSelected:Set<String>=[]
     @State private var originalGroupSelected:Set<String>=[]
     @State private var midiSelected:Set<String>=[]
@@ -98,6 +102,7 @@ import StudioCore
             let a = try AudioInfo(url: url)
             stopGroup();player?.stop(); player = try AVAudioPlayer(contentsOf: url)
             groupSelected=[];originalGroupSelected=[];midiSelected=[];groupPreviews=[:];groupChoices=[:]
+            needsReplacementRender=[];replacementUndo=[];replacementRedo=[];replacementStateUnavailable=false
             current = p
             bpm=p.inspection?.bpm ?? 120;midiKey=p.inspection?.key ?? ""
             lastProjectID=p.id.uuidString
@@ -110,8 +115,8 @@ import StudioCore
             do {if let stems=stems{pendingMIDIBatch=try MIDIBatchStore.load(root,active:stems.active)}}catch{recoveryWarnings.append("Saved MIDI batch: "+error.localizedDescription)}
             do {analyses=try AnalysisStore.load(project:root,stems:stems)}
             catch {recoveryWarnings.append("MIDI / identification: "+error.localizedDescription)}
-            do {replacements=try ReplacementStore.load(project:root,stems:stems,analyses:analyses)}
-            catch {recoveryWarnings.append("Replacement: "+error.localizedDescription)}
+            do {applyReplacementState(try ReplacementStore.loadState(project:root,stems:stems,analyses:analyses))}
+            catch {replacementStateUnavailable=true;recoveryWarnings.append("Replacement: "+error.localizedDescription)}
             do {bestHistories=try BestInstrumentStore.load(project:root,stems:stems,analyses:analyses)}
             catch {recoveryWarnings.append("Best-instrument history: "+error.localizedDescription)}
             do {mixExcluded=try FinalMixStore.excluded(project:root,stems:stems)}
@@ -125,7 +130,7 @@ import StudioCore
             if let saved=p.editingState {
                 let valid=Set(stems?.active.values.map{$0} ?? [])
                 let midi=Set(analyses.compactMap{$0.value.midiPath==nil ? nil:$0.key})
-                let restored=saved.validated(active:valid,midi:midi,confirmed:Set(replacements.keys),previews:[],targets:Set(AIJob.targets))
+                let restored=saved.validated(active:valid,midi:midi,confirmed:Set(replacements.keys),previews:Set(groupPreviews.keys),targets:Set(AIJob.targets))
                 bpm=restored.bpm;midiKey=restored.key;chosenTargets=restored.selectedTargets;drumsep=restored.useDrum
                 originalGroupSelected=restored.originalGroup;midiSelected=restored.midiSelection
                 groupSelected=restored.midiGroup;groupChoices=restored.groupChoices
@@ -289,6 +294,7 @@ import StudioCore
                         try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token,runtimeProfile:selectedProfile,drumEngine:"mdx23c",mdxModel:selectedMDX)
                     }.value
                     originalGroupSelected.formIntersection(Set(result.active.values));groupSelected.formIntersection(Set(result.active.values));midiSelected.formIntersection(Set(result.active.values));groupPreviews=groupPreviews.filter{result.active.values.contains($0.key)};groupChoices=groupChoices.filter{result.active.values.contains($0.key)}
+                    replacementUndo=[];replacementRedo=[];needsReplacementRender.formIntersection(result.active.values)
                     stems=result;mixExcluded.formIntersection(Set(result.active.values));finalMix=nil;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};bestHistories=bestHistories.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
                 } catch is CancellationError {status="Cancelled. Previous project stems preserved."}
                 catch {status=error.localizedDescription}
@@ -340,7 +346,7 @@ import StudioCore
                         }.value
                         done+=1
                         if mode == .midi {
-                            finalMix=nil;groupPreviews.removeValue(forKey:source);groupChoices.removeValue(forKey:source)
+                            finalMix=nil;groupPreviews.removeValue(forKey:source);groupChoices.removeValue(forKey:source);needsReplacementRender.remove(source);replacementUndo=[];replacementRedo=[]
                         }
                         replacements=replacements.filter{analyses[$0.key]?.midiPath==$0.value.midi}
                         bestHistories=bestHistories.filter{analyses[$0.key]?.midiPath==$0.value.midi}
@@ -369,9 +375,41 @@ import StudioCore
         } catch {status=error.localizedDescription}
     }
     private var replacementConfigured:Bool {engineConfigured && !helperPath.isEmpty && FileManager.default.isExecutableFile(atPath:helperPath)}
+    private func applyReplacementState(_ state:ReplacementState){
+        replacements=state.confirmed;groupPreviews=state.drafts;needsReplacementRender=state.needsRender
+        replacementStateUnavailable=false
+    }
+    private func rememberReplacement(_ previous:ReplacementState){
+        replacementUndo.append(previous)
+        if replacementUndo.count>100{replacementUndo.removeFirst()}
+        replacementRedo=[]
+    }
+    private func stageReplacement(_ record:ReplacementRecord,root:URL)throws{
+        let previous=try ReplacementStore.currentState(project:root)
+        let next=try ReplacementStore.stageDraft(record,project:root)
+        rememberReplacement(previous);applyReplacementState(next)
+        groupChoices.removeValue(forKey:record.source);finalMix=nil
+    }
+    private func changeReplacementHistory(undo:Bool){
+        guard !busy,let p=current else{return}
+        guard let saved=(undo ? replacementUndo.last:replacementRedo.last) else{return}
+        do{
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let previous=try ReplacementStore.currentState(project:root)
+            let next=try ReplacementStore.restoreHistory(saved,project:root)
+            if undo{replacementUndo.removeLast();replacementRedo.append(previous)}
+            else{replacementRedo.removeLast();replacementUndo.append(previous)}
+            stopGroup();player?.stop();applyReplacementState(next);groupChoices=[:];pendingPreview=nil;finalMix=nil
+            status="Selection restored. Render and confirm replacements again before final mix."
+        }catch{status=error.localizedDescription}
+    }
+    private func renderSavedDraft(_ record:ReplacementRecord){
+        startReplacement(record.source)
+        replacementWork(render:true,libraryItem:LibraryPreset(font:record.font,preset:record.preset))
+    }
     private func startReplacement(_ source:String) {
         stopGroup();bestMode=false;bestStem=nil;bestExhausted=false
-        replacementSource=source;pendingPreview=nil;presets=[];selectedPreset=nil;presetSearch="";libraryPresets=[];librarySelection=nil;libraryCategory="All";globalBrowser=false
+        replacementSource=source;pendingPreview=needsReplacementRender.contains(source) ? nil:groupPreviews[source];presets=[];selectedPreset=nil;presetSearch="";libraryPresets=[];librarySelection=nil;libraryCategory="All";globalBrowser=false
         chosenFontPath=current?.lastPreset?.soundFont ?? ""
         choosingReplacement=true
     }
@@ -409,10 +447,10 @@ import StudioCore
                     let result=try await Task.detached(priority:.userInitiated) {
                         try BestInstrumentStore.next(project:root,job:job,source:source,stem:name,reset:reset,fontRoot:fontRoot,assets:assets,apk:apk,helper:helper,python:python,script:script,token:token)
                     }.value
-                    bestHistories=result.histories;pendingPreview=result.preview
+                    bestHistories=result.histories;pendingPreview=nil
                     bestExhausted=result.preview==nil || (result.histories[source]?.history.exhausted ?? false)
                     if let preview=result.preview {
-                        groupPreviews[source]=preview;groupChoices.removeValue(forKey:source)
+                        try stageReplacement(preview,root:root);pendingPreview=preview
                         status="Matched: "+preview.preset.name+". Confirm to use it."
                         playReplacement(preview)
                     } else {status="No more available ranked presets. Start again to rebuild the shortlist."}
@@ -465,7 +503,7 @@ import StudioCore
     private var filteredLibraryPresets:[LibraryPreset] {
         LibraryBrowser.filter(libraryPresets,query:presetSearch,category:libraryCategory=="All" ? nil : libraryCategory,order:libraryOrder)
     }
-    private func replacementWork(render:Bool,libraryItem:LibraryPreset?=nil,autoplay:Bool=false) {
+    private func replacementWork(render:Bool,libraryItem:LibraryPreset?=nil,autoplay:Bool=false,auditionOnly:Bool=false) {
         let bankPath=libraryItem?.font ?? chosenFontPath
         guard !busy,let p=current,let source=replacementSource,!bankPath.isEmpty,availableFonts.contains(where:{$0.path==bankPath}) else{return}
         do {
@@ -496,8 +534,14 @@ import StudioCore
                         let result=try await Task.detached(priority:.userInitiated) {
                             try ReplacementStore.preview(project:root,job:job,source:source,midi:midi,font:font,fontRoot:fontRoot,assets:assets,apk:apk,preset:preset,helper:helper,python:python,script:script,token:token)
                         }.value
-                        pendingPreview=result;groupPreviews[source]=result;groupChoices.removeValue(forKey:source);status="Preview ready. Confirm to use it, or keep original."
-                        if autoplay{playReplacement(result)}
+                        if auditionOnly {
+                            status="Audition only — replacement selection unchanged."
+                            playReplacement(result)
+                        }else{
+                            try stageReplacement(result,root:root);pendingPreview=result
+                            status="Preview ready. Confirm to use it, or keep original."
+                            if autoplay{playReplacement(result)}
+                        }
                     } else if !render {
                         let result=try await Task.detached(priority:.userInitiated) {
                             try ReplacementStore.catalog(project:root,job:job,font:font,fontRoot:fontRoot,assets:assets,apk:apk,python:python,script:script,token:token)
@@ -540,8 +584,11 @@ import StudioCore
         do {
             guard !busy,var p=current,let record=pendingPreview else{return}
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
-            stopGroup();replacements=try ReplacementStore.confirm(record,project:root);finalMix=nil
-            groupPreviews.removeValue(forKey:record.source);groupChoices.removeValue(forKey:record.source)
+            let previous=try ReplacementStore.currentState(project:root)
+            guard previous.drafts[record.source]==record,!previous.needsRender.contains(record.source) else{throw StudioError.invalid("Render the current replacement before confirming")}
+            stopGroup();_ = try ReplacementStore.confirm(record,project:root)
+            rememberReplacement(previous);applyReplacementState(try ReplacementStore.currentState(project:root));finalMix=nil
+            groupChoices.removeValue(forKey:record.source)
             pendingPreview=nil;choosingReplacement=false;status="Replacement confirmed."
             p.lastPreset=PresetSelection(soundFont:record.font,bank:record.preset.bank,program:record.preset.program);p.modified=Date()
             current=p;try projectStore().save(p);refresh()
@@ -551,8 +598,10 @@ import StudioCore
         do {
             guard !busy,let p=current else{return}
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
-            stopGroup();replacements=try ReplacementStore.keepOriginal(source,project:root);finalMix=nil
-            groupPreviews.removeValue(forKey:source);groupChoices.removeValue(forKey:source)
+            let previous=try ReplacementStore.currentState(project:root)
+            stopGroup();_ = try ReplacementStore.keepOriginal(source,project:root)
+            rememberReplacement(previous);applyReplacementState(try ReplacementStore.currentState(project:root));finalMix=nil
+            groupChoices.removeValue(forKey:source)
             player?.stop();pendingPreview=nil;choosingReplacement=false;status="Original stem retained."
         } catch {status=error.localizedDescription}
     }
@@ -595,7 +644,7 @@ import StudioCore
                             Text(item.icon+" "+item.preset.name+" · "+item.category)
                             Spacer()
                             Text(URL(fileURLWithPath:item.font).lastPathComponent).font(.caption)
-                            Button("Audition"){librarySelection=item;replacementWork(render:true,libraryItem:item,autoplay:true)}.buttonStyle(.borderless)
+                            Button("Audition"){replacementWork(render:true,libraryItem:item,autoplay:true,auditionOnly:true)}.buttonStyle(.borderless)
                         }.tag(item).onAppear {
                             let shown=min(libraryVisible,rows.count)
                             if index<shown {libraryVisible=LibraryBrowser.nextVisibleCount(total:rows.count,shown:shown,lastVisible:index)}
@@ -728,20 +777,25 @@ import StudioCore
         if let result=stems {
             Divider()
             Text("Final Audio Mix").font(.title2.bold())
-            Text("Include only selected active stems. Confirmed replacements take precedence over original audio.").font(.caption)
+            Text("Confirm every replacement or keep original before final mix. Listening is optional.").font(.caption)
+            HStack{
+                Button("Undo selection"){changeReplacementHistory(undo:true)}.disabled(busy || replacementUndo.isEmpty)
+                Button("Redo selection"){changeReplacementHistory(undo:false)}.disabled(busy || replacementRedo.isEmpty)
+            }
+            if !groupPreviews.isEmpty || replacementStateUnavailable {Text("Resolve all unconfirmed replacements before rendering or exporting.").foregroundStyle(.orange).font(.caption)}
             HStack {
                 Button("Include All"){setMixExcluded([])}
                 Button("Exclude All"){setMixExcluded(Set(result.active.values))}
                 Spacer()
                 Text(String(result.active.values.filter{!mixExcluded.contains($0)}.count)+" tracks included").font(.caption)
             }
-            Button("Render Final Mix"){renderFinalMix()}.disabled(result.active.values.allSatisfy{mixExcluded.contains($0)})
+            Button("Render Final Mix"){renderFinalMix()}.disabled(busy || replacementStateUnavailable || !groupPreviews.isEmpty || result.active.values.allSatisfy{mixExcluded.contains($0)})
             if let mix=finalMix {
                 Text(String(format:"%.1f seconds · stereo PCM16 · 44.1 kHz · peak scale %.3f",Double(mix.frames)/44100,mix.scale)).font(.caption)
                 HStack {
                     Button("Play Final Mix"){playFinalMix()}
                     Button("Pause"){pausePlayback()}
-                    Button("Export Final WAV…"){exportFinalMix()}
+                    Button("Export Final WAV…"){exportFinalMix()}.disabled(busy || replacementStateUnavailable || !groupPreviews.isEmpty)
                 }
             } else {Text("Render after changing tracks or confirmed replacements.").font(.caption).foregroundStyle(.secondary)}
         }
@@ -889,6 +943,19 @@ import StudioCore
                     }
                 }
             }
+            if let draft=groupPreviews[path] {
+                HStack{
+                    Text("Not confirmed: "+draft.preset.name)
+                    Button("Play Preview"){playReplacement(draft)}
+                    Button("A/B"){compareReplacement(draft)}
+                    if needsReplacementRender.contains(path) {
+                        Button("Render Again"){renderSavedDraft(draft)}.disabled(busy || !replacementConfigured)
+                    }else{
+                        Button("Confirm"){replacementSource=path;pendingPreview=draft;confirmReplacement()}.disabled(busy)
+                    }
+                    Button("Keep Original"){keepOriginal(path)}.disabled(busy)
+                }.font(.caption)
+            }
             if let r=replacements[path] {
                 HStack {Text("Confirmed: "+r.preset.name);Button("Play Replacement"){playReplacement(r)};Button("A/B"){compareReplacement(r)};Button("Keep Original"){keepOriginal(path)}}.font(.caption)
             }
@@ -903,6 +970,7 @@ import StudioCore
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             let result=try AIJob.resetRefinement(project:root,parent:parent)
             let valid=Set(result.active.values)
+            replacementUndo=[];replacementRedo=[];needsReplacementRender.formIntersection(valid)
             stems=result;analyses=analyses.filter{valid.contains($0.key)}
             replacements=replacements.filter{valid.contains($0.key)}
             bestHistories=bestHistories.filter{valid.contains($0.key)}
