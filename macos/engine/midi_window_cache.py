@@ -1,7 +1,7 @@
 """Atomic per-window Basic Pitch output cache, scoped to an explicit saved batch.
 No pickle; no reuse for a different source/model/algorithm or input window.
 """
-import hashlib,json,os,tempfile,uuid
+import hashlib,json,os,tempfile,uuid,zipfile
 from pathlib import Path
 import numpy as np
 from roformer import require,sha
@@ -37,7 +37,7 @@ class WindowCache:
                     actual=hashlib.sha256(b"".join(x.tobytes() for x in result)).hexdigest()
                     require(actual==z["output_sha"].item(),"Checkpoint output checksum mismatch")
                 self.reused+=1;return result
-            except (ValueError,OSError,KeyError,EOFError,TypeError):
+            except (ValueError,OSError,KeyError,EOFError,TypeError,zipfile.BadZipFile):
                 # Never trust damaged cached outputs; recompute this window only.
                 pass
         result=validate(compute())

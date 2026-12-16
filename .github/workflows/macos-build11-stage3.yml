@@ -1,0 +1,74 @@
+name: Mac Build 11 stage 3 production MDX23C and inference checkpoint acceptance
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-build11-stage3.yml', '.github/scripts/mac-build11-stage3.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned runtime and parse changed sources
+        run: |
+          set -euo pipefail
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          python -m compileall -q macos/engine
+          find macos/Sources -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdx23c-5stem-conversion-evidence
+          run-id: '49754323006'
+          github-token: ${{ github.token }}
+          path: conversion-evidence
+      - name: Restore exact verified FP32 model and five MIDI assets
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os,sys,json,zipfile,shutil
+          from pathlib import Path
+          sys.path.insert(0,"macos/engine")
+          from specialist_runtime_suite import drive
+          from restore_parity_inputs import download,extract
+          from desktop_job import APK_SHA
+          from transcription import MODELS,verify_assets
+          from mdx_model_store import verify_model,NAME
+          from mdx23c_five import MODEL_SHA
+          matches=list(Path("conversion-evidence").rglob("candidate-drive.json"))
+          assert len(matches)==1
+          m=json.loads(matches[0].read_text())
+          assert m["run"]==49754323006 and m["variant"]=="fp32" and m["model_sha256"]==MODEL_SHA
+          assert m["sha256"]=="6cfd871a6f2d542f8fe76556032413f7488ef409e9ec17e6845e7531dab7effa"
+          root=Path(os.environ["RUNNER_TEMP"])/"stage3";root.mkdir()
+          archive=root/"candidate.zip";api=drive()
+          download(api,m["id"],archive,m["sha256"])
+          with zipfile.ZipFile(archive) as z:
+              with z.open(NAME) as src,(root/NAME).open("xb") as dst:shutil.copyfileobj(src,dst)
+          verify_model(root/NAME);archive.unlink()
+          apk=root/"original.apk"
+          download(api,"1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi",apk,APK_SHA)
+          with zipfile.ZipFile(apk) as z:extract(z,"assets/models/",MODELS,root/"assets/models")
+          verify_assets(root/"assets/models",apk)
+          print("Exact model and MIDI assets verified",flush=True)
+          PY
+      - name: Actual production routing and real MIDI pause resume
+        run: |
+          set -o pipefail
+          mkdir -p evidence
+          python .github/scripts/mac-build11-stage3.py "$RUNNER_TEMP/stage3" | tee evidence/stage3.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build11-stage3-portable-evidence
+          path: evidence/
+          if-no-files-found: warn
