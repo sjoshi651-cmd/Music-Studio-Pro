@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/macos-android-feature-parity.yml'
       - '.github/scripts/AndroidMacParityMain.swift'
-      - 'macos/Sources/StudioCore/LibraryPreset.swift'
+      - 'macos/Sources/StudioCore/**'
       - 'macos/Sources/MusicStudioPro/**'
       - 'macos/Tests/StudioCoreTests/AndroidFeatureParityTests.swift'
   workflow_dispatch:
@@ -17,13 +17,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Compile actual browser logic and test Android-equivalent behavior
+      - name: Compile actual browser, tempo and project state logic
         run: |
           set -euo pipefail
           mkdir -p evidence
-          swiftc macos/Sources/StudioCore/LibraryPreset.swift .github/scripts/AndroidMacParityMain.swift -o "$RUNNER_TEMP/parity"
+          swiftc -O macos/Sources/StudioCore/LibraryPreset.swift macos/Sources/StudioCore/MusicTempoAnalysis.swift macos/Sources/StudioCore/ProjectEditingState.swift macos/Sources/StudioCore/GroupChoicePolicy.swift .github/scripts/AndroidMacParityMain.swift -o "$RUNNER_TEMP/parity"
           "$RUNNER_TEMP/parity" | tee evidence/browser.txt
           grep -q 'ANDROID_MAC_PARITY_BROWSER PASS' evidence/browser.txt
+          grep -q 'ANDROID_MAC_PARITY_TEMPO_STATE PASS' evidence/browser.txt
       - name: Parse all Mac Swift sources (not native type checking)
         run: |
           set -euo pipefail

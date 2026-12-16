@@ -15,6 +15,8 @@ public struct SongProject: Codable, Identifiable, Equatable {
     public var modified: Date
     public var lastPreset: PresetSelection?
     public var replacementHistory: [String: [PresetSelection]]
+    public var inspection:MusicEstimate? = nil
+    public var editingState:ProjectEditingState? = nil
 }
 
 public struct PresetSelection: Codable, Equatable, Hashable {

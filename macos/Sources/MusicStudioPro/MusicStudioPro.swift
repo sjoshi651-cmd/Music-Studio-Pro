@@ -99,6 +99,7 @@ import StudioCore
             stopGroup();player?.stop(); player = try AVAudioPlayer(contentsOf: url)
             groupSelected=[];originalGroupSelected=[];midiSelected=[];groupPreviews=[:];groupChoices=[:]
             current = p
+            bpm=p.inspection?.bpm ?? 120;midiKey=p.inspection?.key ?? ""
             lastProjectID=p.id.uuidString
             recoveryWarnings=[];targetSearch=""
             stems=nil;analyses=[:];replacements=[:];bestHistories=[:];mixExcluded=[];finalMix=nil;pendingPreview=nil;replacementSource=nil;bestStem=nil;bestMode=false;bestExhausted=false;chosenTargets=[];drumsep=false
@@ -121,9 +122,45 @@ import StudioCore
                files.contains(where:{$0.lastPathComponent.contains(".damaged-")}) {
                 recoveryWarnings.append("A damaged metadata index was preserved; a previous valid snapshot may have been restored. Check saved results before continuing.")
             }
+            if let saved=p.editingState {
+                let valid=Set(stems?.active.values.map{$0} ?? [])
+                let midi=Set(analyses.compactMap{$0.value.midiPath==nil ? nil:$0.key})
+                let restored=saved.validated(active:valid,midi:midi,confirmed:Set(replacements.keys),previews:[],targets:Set(AIJob.targets))
+                bpm=restored.bpm;midiKey=restored.key;chosenTargets=restored.selectedTargets;drumsep=restored.useDrum
+                originalGroupSelected=restored.originalGroup;midiSelected=restored.midiSelection
+                groupSelected=restored.midiGroup;groupChoices=restored.groupChoices
+            }
             info = String(format: "%.1f s · %.0f Hz · %d channels", a.seconds,a.sampleRate,a.channels)
             status = recoveryWarnings.isEmpty ? "Project opened: "+p.name : "Project opened with recovery notices: "+p.name
         } catch { status = error.localizedDescription }
+    }
+    private func editingSnapshot()->ProjectEditingState {
+        ProjectEditingState(bpm:bpm,key:midiKey,selectedTargets:chosenTargets,useDrum:drumsep,
+            originalGroup:originalGroupSelected,midiSelection:midiSelected,midiGroup:groupSelected,groupChoices:groupChoices)
+    }
+    private func inspectAudio(){
+        guard !busy,let p=current else{return}
+        do{
+            let url=try projectStore().audioURL(p)
+            let token=JobCancellation(flag:url.deletingLastPathComponent().appendingPathComponent("inspect-"+UUID().uuidString+".cancel"))
+            busy=true;jobToken=token;cancelling=false;status="Inspecting audio for BPM and key…"
+            Task {
+                defer{busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                do{
+                    let result=try await Task.detached(priority:.userInitiated){
+                        try AudioInspection.inspect(url,cancelled:{token.isCancelled})
+                    }.value
+                    guard !token.isCancelled,current?.id==p.id else{return}
+                    var next=p
+                    next.inspection=result;bpm=result.bpm ?? 120;midiKey=result.key ?? ""
+                    next.editingState=editingSnapshot();next.modified=Date()
+                    try projectStore().save(next);current=next;refresh()
+                    let tempo=result.bpm.map{String(format:"%.1f",$0)} ?? "uncertain"
+                    status="Estimated BPM: "+tempo+" · Estimated key: "+(result.key ?? "uncertain")
+                }catch is CancellationError{status="Audio inspection cancelled."}
+                catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
     }
     private func importSong() {
         guard let source = pick("Choose an audio file").first else { return }
@@ -890,7 +927,7 @@ import StudioCore
                 Stepper(String(format:"%.0f BPM",bpm),value:$bpm,in:20...300,step:1)
                 TextField("Optional key (C major)",text:$midiKey)
             }
-            Text("Tempo and key are user-entered metadata, not detected automatically.").font(.caption)
+            Text("Inspect Audio detects tempo and key offline; you can override the estimates for MIDI.").font(.caption)
             if !analysisConfigured {Text("Choose the original release APK in AI Engines to enable MIDI and identification.").foregroundStyle(.secondary)}
             HStack {
                 Button("Select All Original Stems"){stopGroup();originalGroupSelected=Set(result.active.values)}
@@ -1018,23 +1055,25 @@ import StudioCore
                     if tab == "Studio" {
                         if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
                         HStack {
-                            Button("Import Audio",action:importSong)
+                            Button("Import Audio",action:importSong).disabled(busy)
+                            Button("Inspect Audio (BPM / Key)",action:inspectAudio).disabled(busy || current==nil)
                             Button("Save Project") {
                                 guard var p=current else {return}
-                                do { p.modified=Date();try projectStore().save(p);current=p;refresh();status="Project saved." }
+                                do { p.modified=Date();p.editingState=editingSnapshot();try projectStore().save(p);current=p;refresh();status="Project saved." }
                                 catch {status=error.localizedDescription}
-                            }.disabled(current == nil)
+                            }.disabled(current == nil || busy)
                             Button("Play") { resumePlayback() }.disabled(player == nil)
                             Button("Pause") { pausePlayback() }.disabled(player == nil)
                         }
                         if let p=current {
                             Text(p.name).font(.title2)
                             Text(info).foregroundStyle(.secondary)
+                            if let inspection=p.inspection {Text("Estimated BPM: "+(inspection.bpm.map{String(format:"%.1f",$0)} ?? "uncertain")+" · Key: "+(inspection.key ?? "uncertain")).font(.caption)}
                         }
                         Text("Load Project").font(.headline)
                         TextField("Search saved projects",text:$projectSearch)
                         ForEach(projects.filter{projectSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(projectSearch)}) { p in
-                            Button {load(p)} label:{Label(p.name,systemImage:current?.id==p.id ? "checkmark.circle.fill":"folder")}.buttonStyle(.link)
+                            Button {load(p)} label:{Label(p.name,systemImage:current?.id==p.id ? "checkmark.circle.fill":"folder")}.buttonStyle(.link).disabled(busy)
                         }
                         if !recoveryWarnings.isEmpty {
                             DisclosureGroup("Recovery notices ("+String(recoveryWarnings.count)+")") {

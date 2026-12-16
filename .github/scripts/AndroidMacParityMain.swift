@@ -9,7 +9,7 @@ public struct InstrumentPreset:Hashable {
 }
 @main struct ParityRunner {
     static func main() {
-        precondition(InstrumentLabels.knownCategories.count == 65 || InstrumentLabels.knownCategories.count >= 60)
+        precondition(InstrumentLabels.knownCategories.count == 68)
         precondition(InstrumentLabels.category("Reed Organ")=="Harmonium")
         precondition(InstrumentLabels.category("Sarangi")=="Sarangi")
         precondition(InstrumentLabels.category("Santoor")=="Santoor")
@@ -30,5 +30,31 @@ public struct InstrumentPreset:Hashable {
         precondition(LibraryBrowser.nextVisibleCount(total:95,shown:30,lastVisible:25)==60)
         precondition(LibraryBrowser.nextVisibleCount(total:95,shown:90,lastVisible:89)==95)
         print("ANDROID_MAC_PARITY_BROWSER PASS; categories=\(InstrumentLabels.knownCategories.count), sorts=\(LibraryOrder.allCases.count)")
+        let rate=22050
+        for bpm in [60,75,90,120,150,180,195] {
+            let analysis=MusicTempoAnalysis(),period=60.0/Double(bpm)
+            for start in stride(from:0,to:rate*16,by:4096){
+                let count=min(4096,rate*16-start)
+                let pcm=(0..<count).map{i -> Float in
+                    let t=Double(start+i)/Double(rate)
+                    let chord=0.23*sin(2*Double.pi*261.6256*t)+0.12*sin(2*Double.pi*329.6276*t)+0.15*sin(2*Double.pi*391.9954*t)
+                    return Float(chord*(0.25+0.75*exp(-t.truncatingRemainder(dividingBy:period)*25)))
+                }
+                analysis.accept(pcm,sampleRate:rate,channels:1)
+            }
+            let result=analysis.finish()
+            precondition(result.bpm != nil && abs(result.bpm!-Double(bpm))<=4,"Tempo mismatch at \(bpm): \(String(describing:result.bpm))")
+            if bpm==120{precondition(result.key=="C major")}
+            print("Tempo \(bpm): \(result.bpm!)")
+        }
+        let silence=MusicTempoAnalysis()
+        silence.accept([Float](repeating:0,count:rate*3),sampleRate:rate,channels:1)
+        precondition(silence.finish().bpm==nil && silence.finish().key==nil)
+        let state=ProjectEditingState(bpm:123,key:"C major",selectedTargets:["wind","unknown"],useDrum:true,originalGroup:["a","old"],midiSelection:["a","b"],midiGroup:["a","old"],groupChoices:["a":.confirmed,"b":.preview])
+        let decoded=try! JSONDecoder().decode(ProjectEditingState.self,from:JSONEncoder().encode(state))
+        precondition(decoded==state)
+        let validated=decoded.validated(active:["a","b"],midi:["a","b"],confirmed:["a"],previews:[],targets:["wind"])
+        precondition(validated.selectedTargets==["wind"] && validated.originalGroup==["a"] && validated.midiGroup==["a"] && validated.groupChoices==["a":.confirmed])
+        print("ANDROID_MAC_PARITY_TEMPO_STATE PASS")
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum GroupAudioChoice:String, Hashable {
+public enum GroupAudioChoice:String, Hashable, Codable {
     case original, confirmed, preview
 }
 
