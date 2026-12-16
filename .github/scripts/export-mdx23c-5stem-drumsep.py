@@ -97,6 +97,77 @@ def fp16_storage(source, dest):
     onnx.save_model(graph,str(dest))
     return converted
 
+def load_verified_checkpoint(source, out):
+    """Recover only container incompatibilities, never invent or modify tensor bytes."""
+    import shutil
+    import zipfile
+    report = dict(source_sha256=sha(source), archive_entries=0, verified_entries=0,
+                  archive_status="pending", load_status="pending")
+    evidence = out/"checkpoint-integrity.json"
+    def publish():
+        evidence.write_text(json.dumps(report,indent=2))
+        print("Checkpoint integrity:",json.dumps(report),flush=True)
+    try:
+        with zipfile.ZipFile(source) as z:
+            entries=z.infolist()
+            report["archive_entries"]=len(entries)
+            names=[i.filename for i in entries]
+            assert entries and len(names)==len(set(names)), "Empty or duplicate archive entries"
+            assert all(not i.is_dir() and not i.filename.startswith("/") and
+                       not any(part in ("","..",".") for part in i.filename.split("/")) and
+                       not (i.flag_bits & 1) for i in entries), "Unexpected archive entry"
+            assert sum(i.file_size for i in entries)<=1024**3, "Unexpected expanded size"
+            for entry in entries:
+                report["checking_entry"]=entry.filename
+                # Reading to EOF checks local header and CRC against central directory.
+                with z.open(entry) as f:
+                    while f.read(1024*1024): pass
+                report["verified_entries"]+=1
+            report.pop("checking_entry",None)
+        report["archive_status"]="all entries readable and CRC verified"
+        publish()
+    except Exception as e:
+        report["archive_status"]="failed"
+        report["error"]=str(e)
+        publish()
+        raise RuntimeError("Original checkpoint archive integrity failed; obtain an intact checkpoint. No tensor bytes reconstructed.") from e
+    try:
+        state=torch.load(source,map_location="cpu",weights_only=True)
+        report["load_status"]="original loaded"
+        publish()
+        return state
+    except RuntimeError as e:
+        if "PytorchStreamReader failed reading file" not in str(e):
+            report["load_status"]="failed"
+            report["error"]=str(e)
+            publish()
+            raise
+        report["original_load_error"]=str(e)
+    # Only container framing may change. Preserve and verify every original member's bytes.
+    repaired=source.with_name("verified-repacked.ckpt")
+    try:
+        with zipfile.ZipFile(source) as src, zipfile.ZipFile(repaired,"w",compression=zipfile.ZIP_STORED,allowZip64=True) as dst:
+            for info in src.infolist():
+                with src.open(info) as f, dst.open(info.filename,"w",force_zip64=True) as g:
+                    shutil.copyfileobj(f,g,length=1024*1024)
+        with zipfile.ZipFile(source) as src, zipfile.ZipFile(repaired) as dst:
+            assert src.namelist()==dst.namelist()
+            for info in src.infolist():
+                with src.open(info) as f, dst.open(info.filename) as g:
+                    assert hashlib.file_digest(f,"sha256").digest()==hashlib.file_digest(g,"sha256").digest(), info.filename
+        report["repacked_sha256"]=sha(repaired)
+        state=torch.load(repaired,map_location="cpu",weights_only=True)
+        report["load_status"]="repacked container loaded; all member SHA-256 identical"
+        publish()
+        return state
+    except Exception as e:
+        report["load_status"]="failed"
+        report["error"]=str(e)
+        publish()
+        raise
+    finally:
+        repaired.unlink(missing_ok=True)
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--checkpoint",type=pathlib.Path,required=True)
@@ -125,9 +196,11 @@ def main():
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
     net=TFC_TDF_net(config,torch.device("cpu")).eval()
-    checkpoint=torch.load(args.checkpoint,map_location="cpu",weights_only=True)
+    checkpoint=load_verified_checkpoint(args.checkpoint,args.out)
     if "state_dict" in checkpoint: checkpoint=checkpoint["state_dict"]
     elif "model_state_dict" in checkpoint: checkpoint=checkpoint["model_state_dict"]
+    assert isinstance(checkpoint,dict) and checkpoint, "Checkpoint has no state dictionary"
+    assert all(isinstance(v,torch.Tensor) and (not (v.is_floating_point() or v.is_complex()) or torch.isfinite(v).all().item()) for v in checkpoint.values()), "Invalid tensor data"
     net.load_state_dict(checkpoint,strict=True)
     del checkpoint
     gc.collect()
