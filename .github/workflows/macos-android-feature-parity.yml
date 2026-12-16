@@ -7,6 +7,8 @@ on:
       - '.github/scripts/AndroidMacParityMain.swift'
       - '.github/scripts/AndroidMacReplacementMain.swift'
       - '.github/scripts/prepare-build11-stage4-linux.py'
+      - 'macos/engine/desktop_transcription.py'
+      - 'macos/engine/test_desktop_transcription.py'
       - 'macos/Sources/StudioCore/**'
       - 'macos/Sources/MusicStudioPro/**'
       - 'macos/Tests/StudioCoreTests/AndroidFeatureParityTests.swift'
@@ -23,10 +25,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          swiftc -O macos/Sources/StudioCore/LibraryPreset.swift macos/Sources/StudioCore/MusicTempoAnalysis.swift macos/Sources/StudioCore/ProjectEditingState.swift macos/Sources/StudioCore/GroupChoicePolicy.swift .github/scripts/AndroidMacParityMain.swift -o "$RUNNER_TEMP/parity"
+          swiftc -O macos/Sources/StudioCore/LibraryPreset.swift macos/Sources/StudioCore/MusicTempoAnalysis.swift macos/Sources/StudioCore/ProjectEditingState.swift macos/Sources/StudioCore/GroupChoicePolicy.swift macos/Sources/StudioCore/DetectedInstrumentPolicy.swift .github/scripts/AndroidMacParityMain.swift -o "$RUNNER_TEMP/parity"
           "$RUNNER_TEMP/parity" | tee evidence/browser.txt
           grep -q 'ANDROID_MAC_PARITY_BROWSER PASS' evidence/browser.txt
           grep -q 'ANDROID_MAC_PARITY_TEMPO_STATE PASS' evidence/browser.txt
+          grep -q 'ANDROID_MAC_DETECTION_ROUTING PASS' evidence/browser.txt
       - name: Test actual replacement and final mix transactions with Linux PCM adapter
         run: |
           set -euo pipefail
@@ -37,6 +40,14 @@ jobs:
           swiftc -I "$RUNNER_TEMP/parity-swift/COpenSSL" "$RUNNER_TEMP/parity-swift/"*.swift -o "$RUNNER_TEMP/replacement-parity"
           "$RUNNER_TEMP/replacement-parity" | tee evidence/replacement.txt
           grep -q 'ANDROID_MAC_REPLACEMENT_PARITY PASS' evidence/replacement.txt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Original-song identification protocol tests (mock classifier)
+        run: |
+          set -euo pipefail
+          python -m pip install -r macos/engine/requirements.txt
+          (cd macos/engine && python -m unittest -v test_desktop_transcription) 2>&1 | tee evidence/identification-protocol.txt
       - name: Parse all Mac Swift sources (not native type checking)
         run: |
           set -euo pipefail

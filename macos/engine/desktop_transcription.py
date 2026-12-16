@@ -17,7 +17,11 @@ def run(config,job):
     relative=Path(config["source"])
     require(not relative.is_absolute() and ".." not in relative.parts,"Invalid source")
     source=(project/relative).resolve(strict=True)
-    require(source.is_relative_to(project/"AIJobs") and source.is_file() and source.suffix==".wav","Invalid stem source")
+    mode=config["mode"]
+    if mode=="identify-original":
+        require(source==job/"input.wav" and source.is_file(),"Invalid original analysis source")
+    else:
+        require(source.is_relative_to(project/"AIJobs") and source.is_file() and source.suffix==".wav","Invalid stem source")
     def cancelled():return (job/"cancel").exists()
     def check():
         if cancelled():raise InterruptedError("Cancelled")
@@ -30,7 +34,6 @@ def run(config,job):
     check();progress("Verifying original models",0,0)
     assets=verify_assets(Path(config["assets"])/"models",Path(config["original_apk"]))
     check()
-    mode=config["mode"]
     if mode=="midi":
         checkpoint=None
         if config.get("midi_batch_id"):
@@ -41,7 +44,7 @@ def run(config,job):
         check()
         write_midi(notes,job/"stem.mid",config["bpm"],config.get("key"))
         payload={"noteCount":len(notes),"bpm":config["bpm"],"key":config.get("key") or ""}
-    elif mode=="identify":
+    elif mode in ("identify","identify-original"):
         hits,models=identify(source,assets,cancelled,progress)
         payload={"hits":hits,"models":models}
     else:raise ValueError("Unknown analysis mode")

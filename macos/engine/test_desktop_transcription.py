@@ -27,3 +27,21 @@ class DesktopTests(unittest.TestCase):
                 with self.assertRaises(InterruptedError):worker.run(config,job)
                 config["source"]="../outside.wav"
                 with self.assertRaises(ValueError):worker.run(config,job)
+
+    def test_original_identification_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td).resolve()
+            job=p/"AnalysisJobs/original";job.mkdir(parents=True)
+            source=job/"input.wav";source.touch()
+            config={"project":str(p),"source":str(source.relative_to(p)),"assets":str(p),"original_apk":"fixture.apk","mode":"identify-original"}
+            with patch.object(worker.platform,"machine",return_value="arm64"),patch.object(worker.sys,"version_info",(3,11)),patch.object(worker,"verify_assets",return_value={}),patch.object(worker,"identify",return_value=([],{"test":{}})) as classifier:
+                worker.run(config,job)
+                self.assertEqual(classifier.call_args.args[0],source)
+                self.assertEqual(json.loads((job/"result.json").read_text()),{"hits":[],"models":{"test":{}}})
+                other=p/"AnalysisJobs/other/input.wav";other.parent.mkdir();other.touch()
+                config["source"]=str(other.relative_to(p))
+                with self.assertRaises(ValueError):worker.run(config,job)
+                config["source"]=str(source.relative_to(p));config["mode"]="midi"
+                with self.assertRaises(ValueError):worker.run(config,job)
+                config["mode"]="identify-original";(job/"cancel").touch()
+                with self.assertRaises(InterruptedError):worker.run(config,job)

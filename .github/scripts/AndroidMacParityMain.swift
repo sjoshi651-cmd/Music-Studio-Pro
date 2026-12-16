@@ -56,5 +56,23 @@ public struct InstrumentPreset:Hashable {
         let validated=decoded.validated(active:["a","b"],midi:["a","b"],confirmed:["a"],previews:[],targets:["wind"])
         precondition(validated.selectedTargets==["wind"] && validated.originalGroup==["a"] && validated.midiGroup==["a"] && validated.groupChoices==["a":.confirmed])
         print("ANDROID_MAC_PARITY_TEMPO_STATE PASS")
+        let targets=DetectedInstrumentPolicy.otherTargets.union(["guitar","vocal","bass","drums","piano"])
+        precondition(DetectedInstrumentPolicy.otherTargets.count==39)
+        precondition(DetectedInstrumentPolicy.resolve("Hi Hat",targets:targets)=="hh")
+        precondition(DetectedInstrumentPolicy.resolve("Singing",targets:targets)=="vocal")
+        precondition(DetectedInstrumentPolicy.resolve("Fiddle",targets:targets)=="violin")
+        precondition(DetectedInstrumentPolicy.resolve("Unknown Noise",targets:targets)==nil)
+        let selected=DetectedInstrumentPolicy.selectOther(explicit:["wind"],labels:["Flute","Violin","Bass","Ride Cymbal"],targets:targets){candidate in
+            !(candidate.contains("wind") && candidate.contains("flute"))
+        }
+        precondition(selected==["wind","violin"])
+        let base=["other":"mixed","vocals":"voice","piano":"piano"]
+        let active=["cymbals":"combined","violin":"violin","other_residual":"residual"]
+        precondition(DetectedInstrumentPolicy.audition("ride",basePaths:base,active:active)?.combined==true)
+        precondition(DetectedInstrumentPolicy.audition("violin",basePaths:base,active:active)?.path=="violin")
+        precondition(DetectedInstrumentPolicy.audition("vocal",basePaths:base,active:active)?.path=="voice")
+        precondition(DetectedInstrumentPolicy.audition("flute",basePaths:base,active:active)==nil)
+        precondition(DetectedInstrumentPolicy.audition("other",basePaths:base,active:active)==nil)
+        print("ANDROID_MAC_DETECTION_ROUTING PASS")
     }
 }

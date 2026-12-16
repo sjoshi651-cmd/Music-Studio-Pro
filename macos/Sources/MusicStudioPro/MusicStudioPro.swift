@@ -36,6 +36,7 @@ import StudioCore
     @State private var analyses:[String:StemAnalysis]=[:]
     @State private var bpm=120.0
     @State private var midiKey=""
+    @State private var detectedLabels:Set<String>=[]
     @AppStorage("synthesisHelperPath") private var helperPath=""
     @State private var replacements:[String:ReplacementRecord]=[:]
     @State private var pendingPreview:ReplacementRecord?
@@ -104,6 +105,7 @@ import StudioCore
             groupSelected=[];originalGroupSelected=[];midiSelected=[];groupPreviews=[:];groupChoices=[:]
             needsReplacementRender=[];replacementUndo=[];replacementRedo=[];replacementStateUnavailable=false
             current = p
+            detectedLabels=[]
             bpm=p.inspection?.bpm ?? 120;midiKey=p.inspection?.key ?? ""
             lastProjectID=p.id.uuidString
             recoveryWarnings=[];targetSearch=""
@@ -134,14 +136,17 @@ import StudioCore
                 bpm=restored.bpm;midiKey=restored.key;chosenTargets=restored.selectedTargets;drumsep=restored.useDrum
                 originalGroupSelected=restored.originalGroup;midiSelected=restored.midiSelection
                 groupSelected=restored.midiGroup;groupChoices=restored.groupChoices
+                detectedLabels=(restored.detectedLabels ?? []).intersection(p.originalIdentification?.hits.map{$0.label} ?? [])
             }
             info = String(format: "%.1f s · %.0f Hz · %d channels", a.seconds,a.sampleRate,a.channels)
             status = recoveryWarnings.isEmpty ? "Project opened: "+p.name : "Project opened with recovery notices: "+p.name
         } catch { status = error.localizedDescription }
     }
     private func editingSnapshot()->ProjectEditingState {
-        ProjectEditingState(bpm:bpm,key:midiKey,selectedTargets:chosenTargets,useDrum:drumsep,
+        var snapshot=ProjectEditingState(bpm:bpm,key:midiKey,selectedTargets:chosenTargets,useDrum:drumsep,
             originalGroup:originalGroupSelected,midiSelection:midiSelected,midiGroup:groupSelected,groupChoices:groupChoices)
+        snapshot.detectedLabels=detectedLabels
+        return snapshot
     }
     private func inspectAudio(){
         guard !busy,let p=current else{return}
@@ -166,6 +171,64 @@ import StudioCore
                 catch{status=error.localizedDescription}
             }
         }catch{status=error.localizedDescription}
+    }
+    private func identifyOriginal(){
+        guard !busy,let p=current,analysisConfigured else{return}
+        do{
+            let source=try projectStore().audioURL(p),root=source.deletingLastPathComponent()
+            let job=try AnalysisStore.makeDirectory(project:root)
+            let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/desktop_transcription.py") else{throw StudioError.invalid("Missing analysis worker")}
+            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK
+            stopGroup();player?.stop();busy=true;jobToken=token;cancelling=false;jobProgress=nil
+            status="Identifying instruments in original audio offline…"
+            Task{
+                let poll=Task{@MainActor in
+                    while !Task.isCancelled{
+                        if let data=try? Data(contentsOf:job.appendingPathComponent("progress.json")),let update=try? JSONDecoder().decode(AIProgress.self,from:data){jobProgress=update}
+                        try? await Task.sleep(nanoseconds:250_000_000)
+                    }
+                }
+                defer{poll.cancel();busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                do{
+                    let result=try await Task.detached(priority:.userInitiated){
+                        try OriginalIdentification.run(project:root,source:source,job:job,python:python,script:script,assets:assets,apk:apk,token:token)
+                    }.value
+                    guard !token.isCancelled,current?.id==p.id else{return}
+                    var next=p;next.originalIdentification=result
+                    detectedLabels.formIntersection(result.hits.map{$0.label})
+                    next.editingState=editingSnapshot();next.modified=Date()
+                    try projectStore().save(next);current=next;refresh()
+                    status=result.hits.isEmpty ? "No confident instrument candidates." : "Select detected instruments for Other separation. Scores are model estimates."
+                }catch is CancellationError{status="Original identification cancelled."}
+                catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+    private func auditionDetected(_ label:String){
+        guard !busy,let result=stems else{status="Separate the six main stems first.";return}
+        guard let target=DetectedInstrumentPolicy.resolve(label,targets:Set(AIJob.targets)) else{status="No individual separation model for "+label;return}
+        guard let item=DetectedInstrumentPolicy.audition(target,basePaths:result.base,active:result.active) else{status="Complete the corresponding specialist or Drums separation first.";return}
+        playStem(item.path)
+        if item.combined{status="Playing combined Cymbals (Ride/Crash)"}
+    }
+    @ViewBuilder private var originalIdentificationControls:some View{
+        Button("Identify Original Song Instruments",action:identifyOriginal).disabled(busy || current==nil || !analysisConfigured)
+        if let result=current?.originalIdentification{
+            let grouped=Dictionary(grouping:result.hits,by:{$0.label})
+            Text("Detected instrument candidates").font(.headline)
+            ForEach(grouped.keys.sorted(),id:\.self){label in
+                HStack{
+                    Toggle(InstrumentLabels.icon(InstrumentLabels.category(label))+" "+label,isOn:Binding(get:{detectedLabels.contains(label)},set:{on in
+                        if on{detectedLabels.insert(label)}else{detectedLabels.remove(label)}
+                    })).toggleStyle(.checkbox)
+                    Text((grouped[label] ?? []).map{$0.model+": "+String(Int($0.score*100))+"%"}.joined(separator:" / ")).font(.caption)
+                    Spacer()
+                    Button("Play"){auditionDetected(label)}.disabled(busy || stems==nil)
+                }.disabled(busy)
+            }
+            Text("Scores are estimates, not exact instrument recognition. Only available separated stems can be auditioned.").font(.caption)
+        }
     }
     private func importSong() {
         guard let source = pick("Choose an audio file").first else { return }
@@ -240,7 +303,12 @@ import StudioCore
         return !pythonPath.isEmpty && FileManager.default.isExecutableFile(atPath:pythonPath) &&
                !assetsPath.isEmpty && FileManager.default.fileExists(atPath:assetsPath,isDirectory:&directory) && directory.boolValue
     }
-    private var specialistProblem:String? {StudioWorkflow.refinementProblem(chosenTargets,drumsep:drumsep)}
+    private var effectiveTargets:Set<String>{
+        DetectedInstrumentPolicy.selectOther(explicit:chosenTargets,labels:detectedLabels,targets:Set(AIJob.targets)){candidate in
+            StudioWorkflow.refinementProblem(candidate,drumsep:drumsep)==nil
+        }
+    }
+    private var specialistProblem:String? {StudioWorkflow.refinementProblem(effectiveTargets,drumsep:drumsep)}
     private var originalAPKAvailable:Bool {
         !originalAPK.isEmpty && FileManager.default.isReadableFile(atPath:originalAPK)
     }
@@ -261,7 +329,7 @@ import StudioCore
         guard !busy,let p=current,engineConfigured else{return}
         guard pendingMIDIBatch==nil else{status="Resume or discard saved MIDI batch before changing stems.";return}
         let previous=refinement ? stems:nil
-        let targets=refinement ? chosenTargets.sorted():[]
+        let targets=refinement ? effectiveTargets.sorted():[]
         let drums=refinement && drumsep
         if refinement && (previous==nil || (targets.isEmpty && !drums)) {return}
         if refinement,let problem=specialistProblem {status=problem;return}
@@ -1019,10 +1087,11 @@ import StudioCore
                     .disabled(busy || !RefinementOwnership.refined("drums",active:result.active))
             }
             Text("Refine from the original six stems").font(.headline)
+            Text("Effective specialist targets: "+effectiveTargets.sorted().joined(separator:", ")).font(.caption)
             Toggle("MDX23C 5-Stem (Kick, Snare, Toms, Hi-Hat, Cymbals combined Ride/Crash)",isOn:$drumsep)
             DisclosureGroup("Choose specialist models ("+String(chosenTargets.count)+")") {
                 TextField("Search instruments or groups",text:$targetSearch)
-                Button("Clear selection"){chosenTargets=[];drumsep=false}
+                Button("Clear selection"){chosenTargets=[];detectedLabels=[];drumsep=false}
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:170))],alignment:.leading) {
                     ForEach(AIJob.targets.filter{targetSearch.isEmpty || $0.localizedCaseInsensitiveContains(targetSearch)},id:\.self) {target in
                         Toggle(target,isOn:Binding(get:{chosenTargets.contains(target)},set:{on in
@@ -1033,7 +1102,7 @@ import StudioCore
             }
             if let problem=specialistProblem {Text(problem).font(.caption).foregroundStyle(.orange)}
             Button("Refine Selected Stems") {startAI(refinement:true)}
-                .disabled(!engineConfigured || (chosenTargets.isEmpty && !drumsep) || specialistProblem != nil || (!chosenTargets.isEmpty && !originalAPKAvailable))
+                .disabled(!engineConfigured || (effectiveTargets.isEmpty && !drumsep) || specialistProblem != nil || (!effectiveTargets.isEmpty && !originalAPKAvailable))
             Text("Refinement replaces the active list only on success; original stems remain. Wind is parity-tested; other specialist models still need runtime testing.").font(.caption).foregroundStyle(.secondary)
         }
         finalMixControls
@@ -1138,6 +1207,7 @@ import StudioCore
                             Text(info).foregroundStyle(.secondary)
                             if let inspection=p.inspection {Text("Estimated BPM: "+(inspection.bpm.map{String(format:"%.1f",$0)} ?? "uncertain")+" · Key: "+(inspection.key ?? "uncertain")).font(.caption)}
                         }
+                        originalIdentificationControls
                         Text("Load Project").font(.headline)
                         TextField("Search saved projects",text:$projectSearch)
                         ForEach(projects.filter{projectSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(projectSearch)}) { p in

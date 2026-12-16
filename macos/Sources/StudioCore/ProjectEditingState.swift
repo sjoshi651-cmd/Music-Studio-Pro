@@ -10,6 +10,7 @@ public struct ProjectEditingState:Codable,Equatable {
     public var midiSelection:Set<String>
     public var midiGroup:Set<String>
     public var groupChoices:[String:GroupAudioChoice]
+    public var detectedLabels:Set<String>? = nil
     public init(bpm:Double,key:String,selectedTargets:Set<String>,useDrum:Bool,originalGroup:Set<String>,midiSelection:Set<String>,midiGroup:Set<String>,groupChoices:[String:GroupAudioChoice]){
         self.bpm=bpm;self.key=key;self.selectedTargets=selectedTargets;self.useDrum=useDrum
         self.originalGroup=originalGroup;self.midiSelection=midiSelection;self.midiGroup=midiGroup;self.groupChoices=groupChoices
