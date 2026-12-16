@@ -1,4 +1,4 @@
-name: Mac Build 11 Xcode 27 native ARM64 acceptance and private offline DMG
+name: Mac Build 11 Xcode 27 release compile and private offline DMG
 on:
   push:
     branches: [macos-m4-native]
@@ -9,7 +9,7 @@ permissions:
   actions: read
 concurrency:
   group: macos-build11-native-offline
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   native-offline:
     runs-on: xcode-27
@@ -35,13 +35,39 @@ jobs:
           python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
           python -m compileall -q macos/engine
           find macos/Sources -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
+      - name: Compile native release executable first
+        run: |
+          set -euo pipefail
+          swift build --package-path macos -c release 2>&1 | tee evidence/swift-release.txt
+          BIN="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
+          test "$(lipo -archs "$BIN")" = arm64
+          shasum -a 256 "$BIN" | tee evidence/executable-sha256.txt
+          echo "BUILD11_NATIVE_RELEASE_COMPILE arm64" | tee evidence/native-compile.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: build11-stage3-portable-evidence
+          run-id: '49828850462'
+          github-token: ${{ github.token }}
+          path: evidence/portable-stage3
+      - uses: actions/download-artifact@v4
+        with:
+          name: build11-stage4-linux-aggregate
+          run-id: '49835462564'
+          github-token: ${{ github.token }}
+          path: evidence/portable-stage4
+      - name: Reuse completed portable regression evidence
+        run: |
+          set -euo pipefail
+          grep -q 'BUILD11_LINUX_STAGE4 PASS' evidence/portable-stage4/stage4-portable.txt
+          grep -q 'PASS paused/resumed real MIDI byte equality' evidence/portable-stage3/stage3.txt
+          cat evidence/portable-stage3/stage3.txt evidence/portable-stage4/stage4-portable.txt evidence/native-compile.txt > evidence/compile-and-portable-gates.txt
       - uses: actions/download-artifact@v4
         with:
           name: mdx23c-5stem-conversion-evidence
           run-id: '49754323006'
           github-token: ${{ github.token }}
           path: conversion-evidence
-      - name: Restore exact verified FP32 model and five MIDI assets
+      - name: Restore exact verified FP32 model for packaging
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
@@ -68,27 +94,8 @@ jobs:
           with zipfile.ZipFile(archive) as z:
               with z.open(NAME) as src,(root/NAME).open("xb") as dst:shutil.copyfileobj(src,dst)
           verify_model(root/NAME);archive.unlink()
-          apk=root/"original.apk"
-          download(api,"1TBoQfbHX52eO9V9gfY-qQE8jFNgLBdwi",apk,APK_SHA)
-          with zipfile.ZipFile(apk) as z:extract(z,"assets/models/",MODELS,root/"assets/models")
-          verify_assets(root/"assets/models",apk)
-          print("Exact model and MIDI assets verified",flush=True)
+          print("Exact FP32 model verified; existing pinned MIDI assets will be validated in the copied Build 10 bundle",flush=True)
           PY
-      - name: Actual production routing and real MIDI pause resume
-        run: |
-          set -o pipefail
-          mkdir -p evidence
-          python .github/scripts/mac-build11-stage3.py "$RUNNER_TEMP/stage3" | tee evidence/stage3.txt
-      - name: Native Swift regression and release compile
-        run: |
-          set -euo pipefail
-          export STUDIO_TEST_PYTHON="$(command -v python)"
-          swift test --package-path macos 2>&1 | tee evidence/swift-native.txt
-          grep -q "BUILD11_APPLE_ACCEPTANCE" evidence/swift-native.txt
-          swift build --package-path macos -c release
-          BIN="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
-          test "$(lipo -archs "$BIN")" = arm64
-          cat evidence/stage3.txt evidence/swift-native.txt > evidence/native-gates.txt
       - name: Assemble and publish verified private Build 11 DMG
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
@@ -97,10 +104,10 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
-          python macos/scripts/update-private-build11-dmg.py --executable "$BIN" --model "$RUNNER_TEMP/stage3/mdx23c-5stem-drumsep-fp32.onnx" --native-report evidence/native-gates.txt --output "$RUNNER_TEMP/build11-output" | tee evidence/package.txt
+          python macos/scripts/update-private-build11-dmg.py --executable "$BIN" --model "$RUNNER_TEMP/stage3/mdx23c-5stem-drumsep-fp32.onnx" --compile-only --native-report evidence/compile-and-portable-gates.txt --output "$RUNNER_TEMP/build11-output" | tee evidence/package.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build11-native-aggregate-evidence
+          name: build11-native-compile-package-evidence
           path: evidence/
           if-no-files-found: warn

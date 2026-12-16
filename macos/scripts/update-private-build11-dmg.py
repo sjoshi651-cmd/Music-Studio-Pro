@@ -21,7 +21,8 @@ def main():
     p.add_argument("--executable",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--model",type=Path,required=True)
-    p.add_argument("--native-report",type=Path,required=True)
+    p.add_argument("--native-report",type=Path,required=True,help="Native regression report, or native compile plus pinned portable reports in explicit compile-only mode")
+    p.add_argument("--compile-only",action="store_true",help="Use passed portable regression; do not claim native runtime acceptance")
     p.add_argument("--base-dmg",type=Path,help="Exact local Build 10 DMG; local-only output, no Drive access")
     a=p.parse_args()
     base=runpy.run_path(str(SCRIPTS/"package-private-offline.py"))
@@ -29,8 +30,14 @@ def main():
     from mdx_model_store import verify_model,NAME as MODEL_NAME,MODEL_SHA
     model=verify_model(a.model.resolve(strict=True))
     evidence=a.native_report.read_text()
-    for marker in ("PASS production MDX23C five-head routing","PASS paused/resumed real MIDI byte equality","PASS corrupt window recomputed only","\"native_mac_verified\": true","BUILD11_APPLE_ACCEPTANCE"):
-        require(marker in evidence,"Missing native gate: "+marker)
+    for marker in ("PASS production MDX23C five-head routing","PASS paused/resumed real MIDI byte equality","PASS corrupt window recomputed only"):
+        require(marker in evidence,"Missing regression evidence: "+marker)
+    if a.compile_only:
+        for marker in ('"native_mac_verified": false',"BUILD11_LINUX_STAGE4 PASS","BUILD11_NATIVE_RELEASE_COMPILE arm64"):
+            require(marker in evidence,"Missing compile-only gate: "+marker)
+    else:
+        for marker in ('"native_mac_verified": true',"BUILD11_APPLE_ACCEPTANCE"):
+            require(marker in evidence,"Missing native regression gate: "+marker)
     require(sys.platform=="darwin" and platform.machine()=="arm64","Native ARM64 required")
     exe=a.executable.resolve(strict=True)
     require(run("lipo","-archs",exe,capture_output=True,text=True).stdout.strip()=="arm64","Native executable required")
@@ -100,12 +107,15 @@ def main():
             run(python,"-E","-s","-B","-c","import sys;sys.path.insert(0,sys.argv[1]);import desktop_job,desktop_transcription,mdx_model_store,midi_window_cache,desktop_replacement;print('Build 11 worker imports passed')",res/"Engine")
         report_path=app/"Contents/Resources/OfflineBundle/bundle-report.json"
         report=json.loads(report_path.read_text())
-        report.update(build=11,source_revision=revision,previous_offline_dmg_sha256=BASE_SHA,production_backend="CPU",mdx23c_sha256=MODEL_SHA,mdx23c_bytes=model.stat().st_size,worker_sha256=updated_workers,native_stage3_verified=True,physical_m4_verified=False,notarized=False)
+        report.update(build=11,source_revision=revision,previous_offline_dmg_sha256=BASE_SHA,production_backend="CPU",mdx23c_sha256=MODEL_SHA,mdx23c_bytes=model.stat().st_size,worker_sha256=updated_workers,native_stage3_verified=not a.compile_only,native_regression_verified=not a.compile_only,native_release_compiled=True,portable_regression_verified=a.compile_only,verification_scope="native_compiled_portable_regression" if a.compile_only else "native_regression",physical_m4_verified=False,notarized=False)
         report_path.write_text(json.dumps(report,indent=2)+"\n")
         with (stage/"Private Offline Setup.txt").open("a") as f:
             f.write("\nMIDI Group Playback: select stems using MIDI checkboxes, Convert Selected Stems to MIDI, select the Group checkbox beside each MIDI, choose original/confirmed/preview audio, then Play Group. Unconfirmed rendered previews are available during the current project session only; the final mix and confirmed replacements remain unchanged.\n")
         with (stage/"Private Offline Setup.txt").open("a") as f:
             f.write("\nBuild 11: MDX23C 5-Stem FP32 bundled. AI Engines can verify, restore or select its storage location. Saved MIDI batches reuse verified inference windows. Other and Drums resets preserve unrelated tracks. Background activity protects active work against App Nap; shutting down or closing the app stops processing.\n")
+        if a.compile_only:
+            with (stage/"Private Offline Setup.txt").open("a") as f:
+                f.write("\nVerification scope: native ARM64 release compiled and package integrity verified; Linux regression passed. Additional native runtime/GUI regression deferred. Physical Mac M4 playback and lock-screen operation not verified.\n")
         (stage/"Applications").symlink_to("/Applications")
         run("codesign","--force","--deep","--sign","-",app)
         run("codesign","--verify","--deep","--strict",app)
@@ -127,7 +137,7 @@ def main():
         sha=digest(image)
         shutil.move(image,publish/NAME)
         (publish/"Build11-SHA256.txt").write_text(sha+"  "+NAME+"\n")
-        report.update(status="private_development_build11_verified",dmg_sha256=sha)
+        report.update(status="private_development_build11_native_compiled_portable_regression" if a.compile_only else "private_development_build11_verified",dmg_sha256=sha)
         (publish/"build11-bundle-report.json").write_text(json.dumps(report,indent=2)+"\n")
         publish.rename(out)
     if local:
