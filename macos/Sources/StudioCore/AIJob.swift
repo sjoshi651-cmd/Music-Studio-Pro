@@ -71,6 +71,26 @@ public enum AIJob {
         }
     }
 
+    /// Non-destructive reset: copy original PCM to a new identity so stale MIDI
+    /// and replacement records cannot be revived when the parent returns.
+    public static func resetRefinement(project:URL,parent:String) throws -> StemResult {
+        guard ["other","drums"].contains(parent),let previous=try load(project:project),
+              RefinementOwnership.refined(parent,active:previous.active),
+              let original=previous.base[parent] else{throw StudioError.invalid("No completed refinement to reset")}
+        let folder=try makeDirectory(project:project)
+        var published=false
+        defer{if !published{try? FileManager.default.removeItem(at:folder)}}
+        let target=folder.appendingPathComponent(parent+".wav")
+        try FileManager.default.copyItem(at:try safeFile(original,in:project),to:target)
+        let fresh="AIJobs/"+folder.lastPathComponent+"/"+parent+".wav"
+        let result=StemResult(base:previous.base,active:RefinementOwnership.reset(parent,active:previous.active,freshOriginal:fresh))
+        try validate(result,project:project)
+        guard try load(project:project)==previous else{throw StudioError.invalid("Active stems changed during reset")}
+        try RecoverableIndex.write(JSONEncoder().encode(result),to:project.appendingPathComponent("ai-result.json"))
+        published=true
+        return result
+    }
+
     public static func makeDirectory(project:URL) throws -> URL {
         let job=project.appendingPathComponent("AIJobs").appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:job,withIntermediateDirectories:true)
@@ -122,6 +142,7 @@ public enum AIJob {
         if let previous=previous {
             try validate(previous,project:project)
             config["base"]=previous.base
+            config["active"]=previous.active
         } else {
             _=try CanonicalAudio.convert(source,to:job.appendingPathComponent("input.wav"),cancelled:{token.isCancelled})
         }

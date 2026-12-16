@@ -10,6 +10,8 @@ from roformer import Engine, SW_STEMS, require, sha, separate
 from specialist import SpecialistEngine, read_catalog_from_verified_zip, validate_targets
 from drumsep import DrumEngine
 from refinement import refine
+from refinement_ownership import merge_active
+from specialist import parent_for
 from runtime_profile import profile
 
 APK_SHA="4434a4de433ca86117aa16ef1645b2d4d800c4a0a1beed4eecf39cb7083735e3"
@@ -79,6 +81,13 @@ def run(config,job):
         plan=refine({n:contained(p) for n,p in base.items()},targets,open_specialist,job/"refined",
                     open_drum if drums else None,cancelled,report)
         active={n:rel(p) for n,p in plan.active.items()}
+        if "active" in config:
+            previous=config["active"]
+            require(isinstance(previous,dict) and previous,"Invalid active tracks")
+            for path in previous.values():contained(path)
+            parents={parent_for(t) for t in targets}
+            if drums:parents.add("drums")
+            active=merge_active(previous,active,parents)
     else:raise ValueError("Unknown job mode")
     check()
     atomic_json(job/"result.json",{"base":base,"active":active})

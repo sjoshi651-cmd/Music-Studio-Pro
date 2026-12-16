@@ -62,6 +62,8 @@ import StudioCore
     @State private var targetSearch=""
     @State private var recoveryWarnings:[String]=[]
     @State private var confirmReseparation=false
+    @State private var resetParent:String?
+    @State private var confirmResetParent=false
 
     private func projectStore() throws -> ProjectStore {
         try ProjectStore(root: StudioPaths.root().appendingPathComponent("Projects"))
@@ -664,6 +666,23 @@ import StudioCore
             Divider()
         }
     }
+    private func resetRefinement(_ parent:String) {
+        guard !busy,let p=current else{return}
+        stopGroup();player?.stop()
+        do {
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let result=try AIJob.resetRefinement(project:root,parent:parent)
+            let valid=Set(result.active.values)
+            stems=result;analyses=analyses.filter{valid.contains($0.key)}
+            replacements=replacements.filter{valid.contains($0.key)}
+            bestHistories=bestHistories.filter{valid.contains($0.key)}
+            groupPreviews=groupPreviews.filter{valid.contains($0.key)}
+            groupChoices=groupChoices.filter{valid.contains($0.key)}
+            groupSelected.formIntersection(valid);midiSelected.formIntersection(valid)
+            mixExcluded.formIntersection(valid);finalMix=nil;pendingPreview=nil
+            status=parent.capitalized+" separation reset; original restored, other tracks retained."
+        } catch {status=error.localizedDescription}
+    }
     @ViewBuilder private var separationControls:some View {
         if !engineConfigured {
             Text("Set up the native ARM64 Python environment and verified assets under AI Engines.").foregroundStyle(.secondary)
@@ -688,6 +707,12 @@ import StudioCore
                 ForEach(result.base.keys.sorted(),id:\.self) {name in
                     Button("Play "+name) {if let path=result.base[name] {playStem(path)}}
                 }
+            }
+            HStack {
+                Button("Undo / Reset Other Separation"){resetParent="other";confirmResetParent=true}
+                    .disabled(busy || !RefinementOwnership.refined("other",active:result.active))
+                Button("Undo / Reset Drums Separation"){resetParent="drums";confirmResetParent=true}
+                    .disabled(busy || !RefinementOwnership.refined("drums",active:result.active))
             }
             Text("Refine from the original six stems").font(.headline)
             Toggle("DrumSep (kick, snare, cymbals, toms)",isOn:$drumsep)
@@ -744,6 +769,7 @@ import StudioCore
                     Text("v1.1.7 · Apple Silicon · Development preview").foregroundStyle(.secondary)
                     Divider()
                     if tab == "Studio" {
+                        if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
                         HStack {
                             Button("Import Audio",action:importSong)
                             Button("Save Project") {
@@ -815,6 +841,10 @@ import StudioCore
             Button("Separate Again"){startAI(refinement:false)}
             Button("Cancel",role:.cancel){}
         } message:{Text("Successful separation replaces the active stem list. Existing audio files remain; MIDI, replacements and mixes tied to older stems may no longer be active.")}
+        .confirmationDialog("Reset selected separation?",isPresented:$confirmResetParent,titleVisibility:.visible) {
+            Button("Reset separation",role:.destructive){if let parent=resetParent{resetRefinement(parent)};resetParent=nil}
+            Button("Cancel",role:.cancel){resetParent=nil}
+        } message:{Text("Only the selected parent returns to original audio. Unaffected MIDI and replacements stay available.")}
         .task(id:groupDirectory) {
             guard let directory=groupDirectory else{return}
             while !Task.isCancelled && groupDirectory==directory {

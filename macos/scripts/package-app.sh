@@ -26,7 +26,7 @@ STAGE="$WORK/stage"
 APP="$STAGE/Music Studio Pro.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Engine" "$MOUNT"
 cp "$BIN" "$APP/Contents/MacOS/MusicStudioPro"
-for f in roformer.py specialist.py specialist_install.py drumsep.py refinement.py desktop_job.py transcription.py desktop_transcription.py transcribe_cli.py soundfont.py desktop_replacement.py best_instrument.py runtime_profile.py benchmark_profiles.py coreml_evaluation.py coreml_diagnostic_policy.py offline_readiness.py requirements.txt; do
+for f in roformer.py specialist.py specialist_install.py drumsep.py mdx23c_five.py refinement.py refinement_ownership.py desktop_job.py transcription.py desktop_transcription.py transcribe_cli.py soundfont.py desktop_replacement.py best_instrument.py runtime_profile.py benchmark_profiles.py coreml_evaluation.py coreml_diagnostic_policy.py coreml_cache_policy.py offline_readiness.py requirements.txt; do
   cp "engine/$f" "$APP/Contents/Resources/Engine/$f"
 done
 cp scripts/restore_verified_assets.py scripts/offline_runtime.py "$APP/Contents/Resources/Engine/"
