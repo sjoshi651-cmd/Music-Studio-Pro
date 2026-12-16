@@ -53,6 +53,11 @@ import StudioCore
     @State private var selectedPreset:InstrumentPreset?
     @State private var choosingReplacement=false
     @State private var presetSearch=""
+    @State private var libraryPresets:[LibraryPreset]=[]
+    @State private var librarySelection:LibraryPreset?
+    @State private var libraryCategory="All"
+    @State private var libraryOrder="Name"
+    @State private var globalBrowser=false
     @State private var bestHistories:[String:BestTrackHistory]=[:]
     @State private var mixExcluded:Set<String>=[]
     @State private var finalMix:FinalMixRecord?
@@ -131,9 +136,42 @@ import StudioCore
             busy = false
         }
     }
+    private func importName(_ title:String,defaultName:String)->String? {
+        let alert=NSAlert();alert.messageText=title
+        let input=NSTextField(string:defaultName);input.frame=NSRect(x:0,y:0,width:300,height:24)
+        alert.accessoryView=input;alert.addButton(withTitle:"Import");alert.addButton(withTitle:"Cancel")
+        return alert.runModal()==.alertFirstButtonReturn ? input.stringValue:nil
+    }
+    private func installFontFolder() {
+        let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false
+        guard panel.runModal()==.OK,let folder=panel.url,
+              let label=importName("Name the imported SoundFont folder",defaultName:folder.lastPathComponent) else{return}
+        busy=true;status="Importing SF2 folder…"
+        Task {
+            defer{busy=false;refresh()}
+            do {
+                status=try await Task.detached(priority:.userInitiated) {
+                    let store=try SoundFontStore(root:StudioPaths.root().appendingPathComponent("SoundFonts"))
+                    let root=folder.resolvingSymlinksInPath()
+                    guard let files=FileManager.default.enumerator(at:root,includingPropertiesForKeys:[.isSymbolicLinkKey,.isRegularFileKey],options:[.skipsHiddenFiles]) else{throw StudioError.invalid("Cannot read folder")}
+                    var installed=0;var failed=0
+                    for case let file as URL in files {
+                        let v=try file.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey])
+                        if v.isSymbolicLink==true {files.skipDescendants();continue}
+                        guard v.isRegularFile==true,file.pathExtension.lowercased()=="sf2",file.path.hasPrefix(root.path+"/") else{continue}
+                        let relative=String(file.path.dropFirst(root.path.count+1)).split(separator:"/").dropLast().map(String.init)
+                        do{_ = try store.install(file,subfolders:[label]+relative);installed+=1}catch{failed+=1}
+                    }
+                    return "Folder imported: "+String(installed)+" installed, "+String(failed)+" failed."
+                }.value
+            } catch {status=error.localizedDescription}
+        }
+    }
     private func installFonts() {
         let urls = pick("Choose SF2 SoundFonts (up to 1.5 GB each)",multiple:true)
         guard !urls.isEmpty else { return }
+        let rename:String?
+        if urls.count==1 {guard let label=importName("Rename SoundFont",defaultName:urls[0].deletingPathExtension().lastPathComponent) else{return};rename=label}else{rename=nil}
         busy = true; status = "Installing SoundFonts…"
         Task {
             do {
@@ -141,7 +179,7 @@ import StudioCore
                     let store = try SoundFontStore(root: StudioPaths.root().appendingPathComponent("SoundFonts"))
                     var ok=0; var failed:[String]=[]
                     for url in urls {
-                        do { _ = try store.install(url); ok += 1 }
+                        do { _ = try store.install(url,name:rename); ok += 1 }
                         catch { failed.append(url.lastPathComponent+": "+error.localizedDescription) }
                     }
                     return "Installed \(ok)/\(urls.count)" + (failed.isEmpty ? "" : "\n"+failed.joined(separator:"\n"))
@@ -292,7 +330,7 @@ import StudioCore
     private var replacementConfigured:Bool {engineConfigured && !helperPath.isEmpty && FileManager.default.isExecutableFile(atPath:helperPath)}
     private func startReplacement(_ source:String) {
         stopGroup();bestMode=false;bestStem=nil;bestExhausted=false
-        replacementSource=source;pendingPreview=nil;presets=[];selectedPreset=nil;presetSearch=""
+        replacementSource=source;pendingPreview=nil;presets=[];selectedPreset=nil;presetSearch="";libraryPresets=[];librarySelection=nil;libraryCategory="All";globalBrowser=false
         chosenFontPath=current?.lastPreset?.soundFont ?? ""
         choosingReplacement=true
     }
@@ -350,8 +388,48 @@ import StudioCore
         }
         return urls.filter{!$0.lastPathComponent.lowercased().filter{$0.isLetter || $0.isNumber}.contains("sscanindia")}
     }
-    private func replacementWork(render:Bool) {
-        guard !busy,let p=current,let source=replacementSource,!chosenFontPath.isEmpty,availableFonts.contains(where:{$0.path==chosenFontPath}) else{return}
+    private func loadGlobalPresets() {
+        guard !busy,let p=current,engineConfigured else{return}
+        do {
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let fontRoot=try StudioPaths.root().appendingPathComponent("SoundFonts")
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/desktop_replacement.py") else{throw StudioError.invalid("Missing replacement worker")}
+            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK,banks=availableFonts
+            libraryPresets=[];librarySelection=nil;globalBrowser=true;pendingPreview=nil;busy=true;cancelling=false
+            Task {
+                defer{busy=false;jobToken=nil;cancelling=false}
+                var rows:[LibraryPreset]=[];var failures=0
+                for font in banks {
+                    do {
+                        let job=try ReplacementStore.makeDirectory(project:root)
+                        let token=JobCancellation(flag:job.appendingPathComponent("cancel"));jobToken=token
+                        status="Reading "+font.lastPathComponent
+                        let values=try await Task.detached(priority:.userInitiated) {
+                            try ReplacementStore.catalog(project:root,job:job,font:font,fontRoot:fontRoot,assets:assets,apk:apk,python:python,script:script,token:token)
+                        }.value
+                        rows += values.map{LibraryPreset(font:font.path,preset:$0)}
+                    } catch is CancellationError {break}
+                    catch {failures+=1}
+                    if cancelling{break}
+                }
+                libraryPresets=rows
+                if let last=p.lastPreset {librarySelection=rows.first{$0.font==last.soundFont && $0.preset.bank==last.bank && $0.preset.program==last.program}}
+                status="Loaded "+String(rows.count)+" presets; "+String(failures)+" banks unavailable."
+            }
+        } catch {status=error.localizedDescription}
+    }
+    private var filteredLibraryPresets:[LibraryPreset] {
+        let rows=libraryPresets.filter{(libraryCategory=="All" || $0.category==libraryCategory) && (presetSearch.isEmpty || $0.preset.name.localizedCaseInsensitiveContains(presetSearch) || $0.font.localizedCaseInsensitiveContains(presetSearch))}
+        return rows.sorted{a,b in
+            if libraryOrder=="Category",a.category != b.category{return a.category<b.category}
+            if libraryOrder=="Bank",a.font != b.font{return a.font<b.font}
+            if a.preset.name != b.preset.name{return a.preset.name.localizedStandardCompare(b.preset.name)==.orderedAscending}
+            return a.id<b.id
+        }
+    }
+    private func replacementWork(render:Bool,libraryItem:LibraryPreset?=nil,autoplay:Bool=false) {
+        let bankPath=libraryItem?.font ?? chosenFontPath
+        guard !busy,let p=current,let source=replacementSource,!bankPath.isEmpty,availableFonts.contains(where:{$0.path==bankPath}) else{return}
         do {
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             let fontRoot=try StudioPaths.root().appendingPathComponent("SoundFonts")
@@ -359,8 +437,8 @@ import StudioCore
             guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/desktop_replacement.py") else{throw StudioError.invalid("Missing replacement worker")}
             let job=try ReplacementStore.makeDirectory(project:root)
             let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
-            let python=URL(fileURLWithPath:pythonPath),helper=URL(fileURLWithPath:helperPath),assets=URL(fileURLWithPath:assetsPath),font=URL(fileURLWithPath:chosenFontPath),apk=originalAPK
-            let preset=selectedPreset,midi=analyses[source]?.midiPath
+            let python=URL(fileURLWithPath:pythonPath),helper=URL(fileURLWithPath:helperPath),assets=URL(fileURLWithPath:assetsPath),font=URL(fileURLWithPath:bankPath),apk=originalAPK
+            let preset=libraryItem?.preset ?? selectedPreset,midi=analyses[source]?.midiPath
             let last=p.lastPreset
             busy=true;jobToken=token;jobProgress=nil;cancelling=false
             stopGroup();player?.stop();pendingPreview=nil
@@ -381,6 +459,7 @@ import StudioCore
                             try ReplacementStore.preview(project:root,job:job,source:source,midi:midi,font:font,fontRoot:fontRoot,assets:assets,apk:apk,preset:preset,helper:helper,python:python,script:script,token:token)
                         }.value
                         pendingPreview=result;groupPreviews[source]=result;groupChoices.removeValue(forKey:source);status="Preview ready. Confirm to use it, or keep original."
+                        if autoplay{playReplacement(result)}
                     } else if !render {
                         let result=try await Task.detached(priority:.userInitiated) {
                             try ReplacementStore.catalog(project:root,job:job,font:font,fontRoot:fontRoot,assets:assets,apk:apk,python:python,script:script,token:token)
@@ -435,6 +514,34 @@ import StudioCore
                     if bestExhausted {confirmBestReset=true} else {bestWork(reset:false)}
                 }.disabled(busy)
             } else {
+            HStack {
+                Button("Browse All SoundFonts"){loadGlobalPresets()}.disabled(busy || !replacementConfigured)
+                Button("Browse One Bank"){globalBrowser=false;pendingPreview=nil;player?.stop()}.disabled(busy)
+            }
+            if globalBrowser {
+                HStack {
+                    Picker("Instrument",selection:$libraryCategory){
+                        Text("All").tag("All")
+                        ForEach(Set(libraryPresets.map(\.category)).sorted(),id:\.self){Text($0).tag($0)}
+                    }
+                    Picker("Sort",selection:$libraryOrder){ForEach(["Name","Category","Bank"],id:\.self){Text($0).tag($0)}}
+                    TextField("Search all presets",text:$presetSearch)
+                }.disabled(busy)
+                if let last=current?.lastPreset,let item=libraryPresets.first(where:{$0.font==last.soundFont && $0.preset.bank==last.bank && $0.preset.program==last.program}) {
+                    Button("Last Preset: "+item.preset.name){librarySelection=item;replacementWork(render:true,libraryItem:item,autoplay:true)}.disabled(busy)
+                }
+                List(selection:$librarySelection) {
+                    ForEach(filteredLibraryPresets){item in
+                        HStack {
+                            Text(item.category+" · "+item.preset.name)
+                            Spacer()
+                            Text(URL(fileURLWithPath:item.font).lastPathComponent).font(.caption)
+                            Button("Audition"){librarySelection=item;replacementWork(render:true,libraryItem:item,autoplay:true)}.buttonStyle(.borderless)
+                        }.tag(item)
+                    }
+                }.frame(minHeight:240).disabled(busy)
+                .onChange(of:librarySelection){_,_ in if !busy{pendingPreview=nil;player?.stop()}}
+            } else {
             Picker("SoundFont",selection:$chosenFontPath) {
                 Text("Select a bank").tag("")
                 ForEach(availableFonts,id:\.path){font in Text(font.lastPathComponent).tag(font.path)}
@@ -449,8 +556,10 @@ import StudioCore
             }.disabled(busy).frame(minHeight:220)
             .onChange(of:selectedPreset){_,_ in pendingPreview=nil;player?.stop()}
             }
+            }
+            if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
             HStack {
-                if !bestMode {Button("Render Preview"){replacementWork(render:true)}.disabled(busy || selectedPreset==nil || !replacementConfigured)}
+                if !bestMode {Button("Render Preview"){replacementWork(render:true,libraryItem:globalBrowser ? librarySelection:nil)}.disabled(busy || (globalBrowser ? librarySelection==nil:selectedPreset==nil) || !replacementConfigured)}
                 if let preview=pendingPreview {
                     Button("Play Preview"){playReplacement(preview)}.disabled(busy)
                     Button("Confirm"){confirmReplacement()}.disabled(busy)
@@ -844,6 +953,7 @@ import StudioCore
                     } else if tab == "Instrument Library" {
                         HStack {
                             Button("Install SoundFont",action:installFonts)
+                            Button("Install SF2 Folder",action:installFontFolder)
                             Button("Select All") { selectedFonts=Set(fonts.map(\.id)) }
                             Button("Clear All") { selectedFonts=[] }
                             Button("Uninstall Selected (\(selectedFonts.count))") { confirmRemoval=true }.disabled(selectedFonts.isEmpty)

@@ -120,15 +120,31 @@ public final class SoundFontStore {
         guard size >= 12, size <= maxBytes else { throw StudioError.invalid("SoundFont must be between 12 bytes and 1.5 GB") }
     }
     public func list() throws -> [InstalledSoundFont] {
-        try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            .compactMap { url in
+        guard let entries=fm.enumerator(at:root,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey],options:[.skipsHiddenFiles]) else{throw StudioError.invalid("Cannot enumerate SoundFonts")}
+        return entries.compactMap { item -> InstalledSoundFont? in
+                guard let url=item as? URL else{return nil}
+                if (try? url.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink)==true{entries.skipDescendants();return nil}
                 guard url.pathExtension.lowercased() == "sf2",
                     let v = try? url.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
                     v.isRegularFile == true, v.isSymbolicLink != true, let size = v.fileSize, size >= 12 else { return nil }
                 return InstalledSoundFont(url: url, bytes: UInt64(size))
             }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
-    public func install(_ source: URL, cancelled: () -> Bool = { false }) throws -> InstalledSoundFont {
+    private static func safeName(_ value:String)throws->String {
+        let name=value.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty,name != ".",name != "..",!name.hasPrefix("."),!name.contains("/"),!name.contains("\\"),!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)}) else{throw StudioError.invalid("Invalid SoundFont name")}
+        return String(name.prefix(100))
+    }
+    public func install(_ source: URL, name requested:String?=nil, subfolders:[String]=[], cancelled: () -> Bool = { false }) throws -> InstalledSoundFont {
+        var destination=root
+        for component in subfolders {
+            destination=destination.appendingPathComponent(try Self.safeName(component),isDirectory:true)
+            if !fm.fileExists(atPath:destination.path){try fm.createDirectory(at:destination,withIntermediateDirectories:false)}
+            let attributes=try destination.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+            guard attributes.isDirectory==true,attributes.isSymbolicLink != true,destination.resolvingSymlinksInPath().path.hasPrefix(root.path+"/") else{throw StudioError.invalid("Invalid library subfolder")}
+        }
+        let sourceValues=try source.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+        guard sourceValues.isRegularFile==true,sourceValues.isSymbolicLink != true else{throw StudioError.invalid("Choose regular SF2 file")}
         guard source.pathExtension.lowercased() == "sf2" else { throw StudioError.invalid("Choose an SF2 SoundFont") }
         let size = UInt64(max(0, try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0))
         try Self.validateSize(size)
@@ -168,9 +184,11 @@ public final class SoundFontStore {
             known.insert(digest)
             try JSONEncoder().encode(known.sorted()).write(to:registry,options:.atomic)
         }
-        let prefix = (reserved || known.contains(digest)) && !normalized.contains("sscanindia") ? "sscanindia-" : ""
-        let name = prefix + String(original.prefix(100)) + "-" + String(UUID().uuidString.prefix(8)) + ".sf2"
-        let target = root.appendingPathComponent(String(name))
+        let label=try Self.safeName(requested ?? original)
+        let named=label.lowercased().filter{$0.isLetter || $0.isNumber}
+        let prefix = (reserved || known.contains(digest)) && !named.contains("sscanindia") ? "sscanindia-" : ""
+        let name = prefix + label + "-" + String(UUID().uuidString.prefix(8)) + ".sf2"
+        let target = destination.appendingPathComponent(name)
         try fm.moveItem(at: part, to: target)
         return InstalledSoundFont(url: target, bytes: total)
     }

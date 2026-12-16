@@ -3,3 +3,6 @@ Checkpoint Drive ID 1TPmHnTBNLqR7OhPUaHw59ShjqxuSO1Rr, 437648758 bytes, SHA-256 
 
 ## Stage 2A
 Original-stem group and saved MIDI batch source changes. Pause saves completed track identity and resumes unfinished tracks; current incomplete track restarts, not window-level resume. Native testing pending.
+
+## Stage 2B
+Combined SF2 preset browser with lazy SwiftUI list, categories, emoji, name/bank/category sort, last preset access and audition; recursive named folder import and reserved-identity-aware nested library worker support. Native type checking, performance and audio acceptance pending. No claim of exact Android visual reproduction.

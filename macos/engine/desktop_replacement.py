@@ -37,7 +37,7 @@ def run(config,job):
         return
     sf=Path(config["font"]).resolve(strict=True)
     # Bundled fonts are permitted only from the pinned APK and verified manifest.
-    if sf.parent!=root:
+    if not sf.is_relative_to(root):
         assets=Path(config["assets"]).resolve(strict=True)
         require(sf.parent==assets/"soundfonts" and sf.suffix.lower()==".sf2","SoundFont outside allowed library")
         apk=Path(config["original_apk"]).resolve(strict=True)
@@ -47,9 +47,9 @@ def run(config,job):
     require(sf.suffix.lower()==".sf2","Choose an SF2 bank")
     check();report("Reading SoundFont presets")
     # Learn named/metadata reserved identities from installed banks before listing any standard presets.
-    for bank in sorted(root.glob("*.sf2")):
+    for bank in sorted(root.rglob("*")):
         check()
-        if bank.is_symlink() or not bank.is_file():continue
+        if bank.is_symlink() or not bank.is_file() or bank.suffix.lower()!=".sf2" or not bank.resolve().is_relative_to(root):continue
         try:registry.presets(bank,cancelled)
         except (ValueError,OSError):continue
     presets=registry.presets(sf,cancelled)
@@ -79,7 +79,7 @@ def best(config,job,project,root,registry,local,check,report):
     flag=job/"cancel"
     candidates=[]
     # Scan all installed identities before exposing any candidate, including renamed copies.
-    installed=[p for p in sorted(root.glob("*.sf2")) if p.is_file() and not p.is_symlink()]
+    installed=[p for p in sorted(root.rglob("*")) if p.suffix.lower()==".sf2" and p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root)]
     report("Scanning SoundFonts")
     for p in installed:
         check()

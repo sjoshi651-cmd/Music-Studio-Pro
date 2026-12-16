@@ -1,0 +1,25 @@
+name: Mac Build 11 stage 2 source and portable acceptance
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-build11-stage2.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check changed Swift and Python syntax
+        run: |
+          set -euo pipefail
+          find macos/Sources -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
+          python3 -m compileall -q macos/engine
+      - name: Verify independent reset, preset category and MIDI batch remaining logic
+        run: |
+          set -euo pipefail
+          cp .github/scripts/Build11PortableMain.swift "$RUNNER_TEMP/main.swift"
+          swiftc macos/Sources/StudioCore/RefinementOwnership.swift macos/Sources/StudioCore/StemAnalysis.swift macos/Sources/StudioCore/MIDIBatchCheckpoint.swift macos/Sources/StudioCore/Recovery.swift macos/Sources/StudioCore/LibraryPreset.swift "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/verify"
+          "$RUNNER_TEMP/verify"
