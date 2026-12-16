@@ -1,6 +1,9 @@
 import Foundation
 public enum StudioError:Error{case invalid(String)}
-public struct StemResult {let active:[String:String]}
+public struct StemResult: Codable, Equatable {
+    public let base:[String:String]
+    public let active:[String:String]
+}
 public final class JobCancellation {var isCancelled:Bool{false}}
 public enum AIJob {
     static let targets:[String]=[]
