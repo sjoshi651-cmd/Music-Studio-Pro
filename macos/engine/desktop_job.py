@@ -9,6 +9,8 @@ import zipfile
 from roformer import Engine, SW_STEMS, require, sha, separate
 from specialist import SpecialistEngine, read_catalog_from_verified_zip, validate_targets
 from drumsep import DrumEngine
+from mdx23c_five import FiveStemEngine, separate as separate_five
+from mdx_model_store import verify_model
 from refinement import refine
 from refinement_ownership import merge_active
 from specialist import parent_for
@@ -74,12 +76,21 @@ def run(config,job):
             check()
             report("Loading "+target,0,0,0)
             return SpecialistEngine(assets/"specialists"/target,catalog,target,profile=runtime)
+        drum_engine=config.get("drum_engine","legacy")
+        require(drum_engine in ("legacy","mdx23c"),"Unknown drum engine")
         def open_drum():
             check()
-            report("Loading DrumSep",0,0,0)
+            if drum_engine=="mdx23c":
+                report("Loading verified MDX23C five-stem FP32",0,0,0)
+                model=Path(config.get("mdx_model") or assets/"models/mdx23c-5stem-drumsep-fp32.onnx")
+                verify_model(model)
+                return FiveStemEngine(model)
+            report("Loading explicitly selected legacy DrumSep",0,0,0)
             return DrumEngine(assets/"models/drumsep_v2.onnx")
         plan=refine({n:contained(p) for n,p in base.items()},targets,open_specialist,job/"refined",
-                    open_drum if drums else None,cancelled,report)
+                    open_drum if drums else None,cancelled,report,
+                    drum_separate=separate_five if drum_engine=="mdx23c" else separate,
+                    drum_count=5 if drum_engine=="mdx23c" else 4)
         active={n:rel(p) for n,p in plan.active.items()}
         if "active" in config:
             previous=config["active"]

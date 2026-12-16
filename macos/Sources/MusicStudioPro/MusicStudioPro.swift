@@ -24,6 +24,7 @@ import StudioCore
     @AppStorage("aiPythonPath") private var pythonPath=""
     @AppStorage("aiCPUProfile") private var cpuProfile="baseline"
     @AppStorage("aiAssetsPath") private var assetsPath=""
+    @AppStorage("mdxModelPath") private var mdxModelPath=""
     @AppStorage("aiOriginalAPK") private var originalAPK=""
     @State private var stems:StemResult?
     @State private var chosenTargets: Set<String> = []
@@ -229,6 +230,7 @@ import StudioCore
             let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
             let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK
             let selectedProfile=cpuProfile=="tuned" ? "tuned":"baseline"
+            let selectedMDX=mdxModelPath
             jobToken=token;jobProgress=nil;cancelling=false;busy=true
             stopGroup();player?.stop()
             status=refinement ? "Preparing refinement…" : "Converting audio to stereo 44.1 kHz…"
@@ -245,7 +247,7 @@ import StudioCore
                 defer {poll.cancel();busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
                 do {
                     let result=try await Task.detached(priority:.userInitiated) {
-                        try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token,runtimeProfile:selectedProfile)
+                        try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token,runtimeProfile:selectedProfile,drumEngine:"mdx23c",mdxModel:selectedMDX)
                     }.value
                     originalGroupSelected.formIntersection(Set(result.active.values));groupSelected.formIntersection(Set(result.active.values));midiSelected.formIntersection(Set(result.active.values));groupPreviews=groupPreviews.filter{result.active.values.contains($0.key)};groupChoices=groupChoices.filter{result.active.values.contains($0.key)}
                     stems=result;mixExcluded.formIntersection(Set(result.active.values));finalMix=nil;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};bestHistories=bestHistories.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
@@ -274,7 +276,7 @@ import StudioCore
                     try MIDIBatchStore.save(batch,root:root);pendingMIDIBatch=batch
                 }
             }
-            let batchSources=work,batchTempo=tempo,batchKey=key
+            let batchSources=work,batchTempo=tempo,batchKey=key,batchID=pendingMIDIBatch?.id?.uuidString.lowercased()
             stopGroup();player?.stop();busy=true;cancelling=false;jobProgress=nil
             Task {
                 defer {busy=false;jobToken=nil;jobProgress=nil;cancelling=false;activeMIDISource=nil}
@@ -295,7 +297,7 @@ import StudioCore
                         }
                         defer {poll.cancel()}
                         analyses=try await Task.detached(priority:.userInitiated) {
-                            try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:batchTempo,key:batchKey,token:token)
+                            try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:batchTempo,key:batchKey,token:token,midiBatchID:batchID)
                         }.value
                         done+=1
                         if mode == .midi {
@@ -865,7 +867,7 @@ import StudioCore
                     .disabled(busy || !RefinementOwnership.refined("drums",active:result.active))
             }
             Text("Refine from the original six stems").font(.headline)
-            Toggle("DrumSep (kick, snare, cymbals, toms)",isOn:$drumsep)
+            Toggle("MDX23C 5-Stem (Kick, Snare, Toms, Hi-Hat, Cymbals combined Ride/Crash)",isOn:$drumsep)
             DisclosureGroup("Choose specialist models ("+String(chosenTargets.count)+")") {
                 TextField("Search instruments or groups",text:$targetSearch)
                 Button("Clear selection"){chosenTargets=[];drumsep=false}
@@ -884,6 +886,45 @@ import StudioCore
         }
         finalMixControls
     }
+    private var bundledMDX:URL? {
+        let url=Bundle.main.resourceURL?.appendingPathComponent("OfflineBundle/VerifiedAssets/models/"+MDXModelStore.filename)
+        if let url=url,FileManager.default.isReadableFile(atPath:url.path){return url}
+        return nil
+    }
+    private func manageMDX(_ action:String) {
+        guard !busy else{return}
+        let source:URL
+        if action=="restore" {
+            guard let bundled=bundledMDX else{status="Verified bundled MDX23C unavailable in this build.";return}
+            source=bundled
+        }else if action=="verify" {
+            source=mdxModelPath.isEmpty ? URL(fileURLWithPath:assetsPath).appendingPathComponent("models/"+MDXModelStore.filename):URL(fileURLWithPath:mdxModelPath)
+        }else{
+            guard let chosen=pick("Choose verified MDX23C FP32 ONNX model").first else{return}
+            source=chosen
+        }
+        var folder:URL?
+        if action=="copy" {
+            let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false
+            guard panel.runModal()==.OK,let chosen=panel.url else{return}
+            folder=chosen
+        }else if action=="restore" {
+            do{folder=try StudioPaths.root().appendingPathComponent("Models")}catch{status=error.localizedDescription;return}
+        }
+        let dest=folder
+        busy=true;status="Verifying MDX23C model…"
+        Task {
+            defer{busy=false}
+            do {
+                let verified=try await Task.detached(priority:.userInitiated) {
+                    if let folder=dest{return try MDXModelStore.restore(source:source,folder:folder)}
+                    try MDXModelStore.verify(source);return source
+                }.value
+                if action != "verify"{mdxModelPath=verified.path}
+                status="MDX23C FP32 verified: "+verified.path
+            }catch{status=error.localizedDescription}
+        }
+    }
     @ViewBuilder private var engineSetup:some View {
         Text("Offline development runtime").font(.title2)
         Label(engineConfigured ? "Runtime paths available (model integrity checked at execution)" : "Runtime paths missing or invalid",systemImage:engineConfigured ? "checkmark.circle":"exclamationmark.triangle").foregroundStyle(engineConfigured ? Color.green:Color.orange)
@@ -894,7 +935,16 @@ import StudioCore
         Text(assetsPath.isEmpty ? "Not configured":assetsPath).textSelection(.enabled).font(.caption)
         Button("Choose pinned original release APK (specialists, MIDI, identification)") {if let u=pick("Choose exact original-release.apk").first {originalAPK=u.path}}
         Text(originalAPK.isEmpty ? "Not configured":originalAPK).textSelection(.enabled).font(.caption)
-        Text("Expected folders: models/sw, models/drumsep_v2.onnx, specialists/<target>/model-manifest.json and <target>-production.onnx. The worker checks pinned checksums before inference.")
+        Text("MDX23C five-stem FP32 · 437.70 MB · checksum required").font(.headline)
+        Text(mdxModelPath.isEmpty ? "Using configured assets/models/"+MDXModelStore.filename:mdxModelPath).textSelection(.enabled).font(.caption)
+        HStack {
+            Button("Restore Bundled MDX23C"){manageMDX("restore")}.disabled(bundledMDX==nil)
+            Button("Choose Verified Model"){manageMDX("choose")}
+            Button("Copy Model to Storage"){manageMDX("copy")}
+            Button("Verify Model"){manageMDX("verify")}
+            Button("Use Default Assets"){mdxModelPath=""}
+        }
+        Text("Expected folders: models/sw, models/"+MDXModelStore.filename+", specialists/<target>/model-manifest.json and <target>-production.onnx. No fallback to the older drum model.")
         Button("Choose native FluidSynth helper"){if let u=pick("Choose compiled studio-synth executable").first{helperPath=u.path}}
         TextField("Full path to studio-synth",text:$helperPath).textFieldStyle(.roundedBorder)
         Text("The development helper needs native Homebrew FluidSynth installed. See bundled Engine README.").font(.caption)
@@ -902,7 +952,7 @@ import StudioCore
             Text("Verified baseline").tag("baseline")
             Text("Memory-bounded tuning (experimental)").tag("tuned")
         }.disabled(busy)
-        Text("Tuned profile uses bounded FFT batches and RAM-based thread limits for SW and specialist separation. Real-model parity and physical M4 speed are pending. DrumSep and Core ML defaults are unchanged.").font(.caption).foregroundStyle(.secondary)
+        Text("Tuned profile uses bounded FFT batches and RAM-based thread limits for SW and specialist separation. Real-model parity and physical M4 speed are pending. MDX23C uses verified FP32 CPU; Core ML remains experimental.").font(.caption).foregroundStyle(.secondary)
     }
 
     var body: some View {

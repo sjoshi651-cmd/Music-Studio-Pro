@@ -1,5 +1,5 @@
 """Full-context five-head MDX23C FP32 candidate, native-compatible NumPy/ORT.
-No production activation before reference and Mac runtime gates.
+CPU candidate qualified on Linux; native release gates remain mandatory.
 """
 from pathlib import Path
 from contextlib import ExitStack

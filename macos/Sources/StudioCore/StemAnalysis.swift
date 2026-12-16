@@ -81,7 +81,7 @@ public enum AnalysisStore {
         return job
     }
     public static func run(project:URL,job:URL,source:String,mode:AnalysisMode,python:URL,script:URL,
-                           assets:URL,apk:String,bpm:Double,key:String,token:JobCancellation) throws -> [String:StemAnalysis] {
+                           assets:URL,apk:String,bpm:Double,key:String,token:JobCancellation,midiBatchID:String?=nil) throws -> [String:StemAnalysis] {
         let fm=FileManager.default
         var success=false
         defer {if !success {try? fm.removeItem(at:job)}}
@@ -90,7 +90,8 @@ public enum AnalysisStore {
               bpm.isFinite,(20...300).contains(bpm) else{throw StudioError.invalid("Configure runtime, original APK and active stem")}
         if token.isCancelled{throw CancellationError()}
         var records=try load(project:project,stems:stems)
-        let config:[String:Any]=["project":project.path,"source":source,"mode":mode.rawValue,"assets":assets.path,"original_apk":apk,"bpm":bpm,"key":key]
+        var config:[String:Any]=["project":project.path,"source":source,"mode":mode.rawValue,"assets":assets.path,"original_apk":apk,"bpm":bpm,"key":key]
+        if mode == .midi,let id=midiBatchID {config["midi_batch_id"]=id}
         let configURL=job.appendingPathComponent("job.json")
         try JSONSerialization.data(withJSONObject:config).write(to:configURL,options:.atomic)
         try AIJob.executeWorker(python:python,script:script,config:configURL,job:job,token:token)

@@ -6,7 +6,8 @@ import sys
 import time
 from desktop_job import atomic_json
 from transcription import verify_assets,transcribe,identify,write_midi
-from roformer import require
+from roformer import require,sha
+from midi_window_cache import WindowCache
 
 def run(config,job):
     require(platform.machine()=="arm64" and sys.version_info[:2]==(3,11),"Use native ARM64 Python 3.11")
@@ -31,7 +32,12 @@ def run(config,job):
     check()
     mode=config["mode"]
     if mode=="midi":
-        notes=transcribe(source,assets["nmp.onnx"],cancelled,progress)
+        checkpoint=None
+        if config.get("midi_batch_id"):
+            # Bind cache to actual transcriber source hash to invalidate on algorithm changes.
+            checkpoint=WindowCache(project,config["midi_batch_id"],source,assets["nmp.onnx"],sha(Path(__file__).with_name("transcription.py")))
+        notes=transcribe(source,assets["nmp.onnx"],cancelled,progress,checkpoint)
+        if checkpoint is not None:print("MIDI_WINDOW_CACHE reused=%d inferred=%d"%(checkpoint.reused,checkpoint.inferred),flush=True)
         check()
         write_midi(notes,job/"stem.mid",config["bpm"],config.get("key"))
         payload={"noteCount":len(notes),"bpm":config["bpm"],"key":config.get("key") or ""}

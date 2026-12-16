@@ -112,7 +112,7 @@ def session(model):
     options.enable_cpu_mem_arena=False
     return ort.InferenceSession(str(model),sess_options=options,providers=["CPUExecutionProvider"])
 
-def transcribe(path,model,cancelled=lambda:False,progress=lambda *a:None):
+def transcribe(path,model,cancelled=lambda:False,progress=lambda *a:None,checkpoint=None):
     sess=session(model)
     inputs=sess.get_inputs()
     require(len(inputs)==1 and inputs[0].type=="tensor(float)","Wrong Basic Pitch input")
@@ -120,13 +120,15 @@ def transcribe(path,model,cancelled=lambda:False,progress=lambda *a:None):
     require(set(names)=={x.name for x in sess.get_outputs()},"Wrong Basic Pitch outputs")
     window=np.zeros(WINDOW,dtype=np.float32)
     used=OVERLAP*HOP//2
-    samples=frame=0
+    samples=frame=window_index=0
     decoder=NoteDecoder()
     with wave.open(str(path),"rb") as f:total=(f.getnframes()*RATE+f.getframerate()-1)//f.getframerate()
     def infer(final):
-        nonlocal frame
+        nonlocal frame,window_index
         if cancelled():raise InterruptedError("Cancelled")
-        c,n,o=sess.run(names,{inputs[0].name:window.reshape(1,WINDOW,1)})
+        def compute():return sess.run(names,{inputs[0].name:window.reshape(1,WINDOW,1)})
+        c,n,o=checkpoint.get(window_index,window,compute) if checkpoint is not None else compute()
+        window_index+=1
         require(all(x.shape==(1,ROWS,width) and np.isfinite(x).all() for x,width in ((c,264),(n,88),(o,88))),"Bad Basic Pitch probabilities")
         for i in range(OVERLAP//2,ROWS-OVERLAP//2):
             if final and frame*HOP>=samples:break

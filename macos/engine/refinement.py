@@ -50,7 +50,7 @@ class Plan:
     active: dict
     preserved: dict
 
-def refine(base,targets,open_specialist,output,open_drum=None,cancelled=lambda:False,progress=lambda target,done,total,eta:None):
+def refine(base,targets,open_specialist,output,open_drum=None,cancelled=lambda:False,progress=lambda target,done,total,eta:None,*,drum_separate=separate,drum_count=4):
     """Factories open one verified model at a time; no models are retained between targets."""
     require(set(base)==set(SW_STEMS) and len({p.resolve() for p in base.values()})==6,"Invalid base stems")
     validate_targets(targets,open_drum is not None)
@@ -63,7 +63,8 @@ def refine(base,targets,open_specialist,output,open_drum=None,cancelled=lambda:F
     for target in targets:grouped.setdefault(parent_for(target),[]).append(target)
     if open_drum is not None:grouped["drums"]=[]
     # Reserve a lower bound for every child and parent residual before opening models.
-    outputs=len(targets)+(4 if open_drum is not None else 0)+len(grouped)
+    require(drum_count in (4,5),"Invalid drum head count")
+    outputs=len(targets)+(drum_count if open_drum is not None else 0)+len(grouped)
     require(shutil.disk_usage(output.parent).free>=outputs*(44+4*lengths[0])+16*1024*1024,"Insufficient disk space for refinement")
     output.mkdir()
     active=dict(base)
@@ -75,7 +76,8 @@ def refine(base,targets,open_specialist,output,open_drum=None,cancelled=lambda:F
                 engine=open_drum()
                 folder=output/"drumsep"
                 try:
-                    separate(engine,base[parent],folder,cancelled,lambda d,t,e:progress("drumsep",d,t,e))
+                    require(len(engine.stems)==drum_count,"Unexpected drum head count")
+                    drum_separate(engine,base[parent],folder,cancelled,lambda d,t,e:progress("drumsep",d,t,e))
                     children.update({n:folder/(n+".wav") for n in engine.stems})
                 finally:del engine
             else:
