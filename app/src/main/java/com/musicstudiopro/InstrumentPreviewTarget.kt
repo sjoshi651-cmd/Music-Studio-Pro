@@ -17,7 +17,7 @@ internal object InstrumentPreviewTarget {
         val normalized = label.lowercase(java.util.Locale.ROOT).trim().replace(Regex("[ _]+"), "-")
         val key = aliases[normalized] ?: normalized
         return when {
-            key == "cymbals" || key in Mdx23cDrumEngine.names -> key
+            key in FiveStemDrumEngine.names || key in Mdx23cDrumEngine.names -> key
             key == "bowed-strings" -> "bowed_strings"
             key in AdvancedStemPipeline.allTargets -> key
             else -> null
@@ -31,6 +31,8 @@ internal object InstrumentPreviewTarget {
         val parent = baseName(target)
         return when {
             refined in names -> refined
+            // Combined cymbals are not an isolated ride or crash. Do not label them as such.
+            target in setOf("ride","crash") && "cymbals" in names -> "cymbals"
             parent != null && parent in names -> parent
             else -> null
         }

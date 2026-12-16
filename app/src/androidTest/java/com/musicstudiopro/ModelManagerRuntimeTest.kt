@@ -19,7 +19,7 @@ class ModelManagerRuntimeTest {
         val file=File.createTempFile("invalid-model",".onnx",context.cacheDir)
         try {
             file.writeText("not a model")
-            assertTrue(runCatching { ModelManager.verifyDigest(file,Mdx23cDrumEngine.SHA) }.isFailure)
+            assertTrue(runCatching { ModelManager.verifyDigest(file,FiveStemDrumEngine.SHA) }.isFailure)
         } finally { file.delete() }
     }
 }

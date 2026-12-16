@@ -105,7 +105,9 @@ class MainActivity : AppCompatActivity() {
         val key = label.lowercase(java.util.Locale.ROOT).trim().replace(Regex("[ _]+"), "-")
         val aliases = mapOf("drum" to "drums", "drum-kit" to "drums", "bass-guitar" to "bass",
             "snare-drum" to "snare", "bass-drum" to "kick", "cymbal" to "cymbals", "hi-hat" to "hh", "hihat" to "hh", "ride-cymbal" to "ride", "crash-cymbal" to "crash", "synthesizer" to "synth")
-        return names.firstOrNull { it.replace('_','-') == (aliases[key] ?: key) }
+        val target=aliases[key] ?: key
+        return names.firstOrNull { it.replace('_','-') == target }
+            ?: "cymbals".takeIf { target in setOf("ride","crash") && it in names }
     }
     private fun renderGroup(inputs: List<File>, cancelled: () -> Boolean): File {
         val dir = File(cacheDir, "group-pcm-" + java.util.UUID.randomUUID())
@@ -540,7 +542,7 @@ class MainActivity : AppCompatActivity() {
             status.text="Verifying DrumSep model..."
             try {
                 val result=withContext(Dispatchers.IO) { runCatching { ModelManager(this@MainActivity).importDrum(uri) } }
-                status.text=result.fold({"MDX23C DrumSep installed and verified; six offline drum stems."},{it.message ?: "DrumSep installation failed"})
+                status.text=result.fold({"MDX23C DrumSep installed and verified; five offline drum stems."},{it.message ?: "DrumSep installation failed"})
             } finally { advancedBusy=false }
         }
     }
@@ -730,7 +732,7 @@ class MainActivity : AppCompatActivity() {
                 val installed=ModelManager(this@MainActivity).drumInstalled.isFile
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Three-stage offline models")
-                    .setMessage("BS-RoFormer SW (6) and MDX23C DrumSep (6): bundled in verified release.\nAudited specialists: 53 retained.\nMDX23C cache: "+if(installed) "installed" else "required")
+                    .setMessage("BS-RoFormer SW (6) and MDX23C DrumSep (5): bundled in verified release.\nAudited specialists: 53 retained.\nMDX23C cache: "+if(installed) "installed" else "required")
                     .setPositiveButton("Import MDX23C ONNX") { _,_ -> drumPicker.launch(arrayOf("*/*")) }
                     .setNegativeButton("Close",null).show()
             }
@@ -933,7 +935,7 @@ class MainActivity : AppCompatActivity() {
                 "2. Inspect audio: check BPM and key.",
                 "3. Identify instruments: wait for detection. Confidence scores are estimates.",
                 "4. Separate Stems Offline runs only BS-RoFormer SW and displays six usable stems.",
-                "Continue to Other Separation (optional): selected audited specialists process only the original Other stem. Continue to Drums Separation (optional): MDX23C DrumSep processes only the original Drums stem into Kick, Snare, Toms, Hi-Hat, Ride and Crash. Either may be skipped or run first.",
+                "Continue to Other Separation (optional): selected audited specialists process only the original Other stem. Continue to Drums Separation (optional): MDX23C DrumSep processes only the original Drums stem into Kick, Snare, Toms, Hi-Hat and Cymbals (combined Ride/Crash). Either may be skipped or run first.",
                 "SW and MDX23C DrumSep are bundled. Download specialist models only if you want optional Other refinement. You can mix, convert MIDI, replace and export without either refinement.",
                 "Overlapping groups and individual targets cannot be selected together. Refined children and a residual replace their parent in the mix.",
                 "Instrument Library: import or download SF2 soundpacks.",
@@ -1804,9 +1806,10 @@ class MainActivity : AppCompatActivity() {
                     val baseName=InstrumentPreviewTarget.baseName(target)
                     val file=when {
                         target in output.drums -> output.drums.getValue(target)
+                        target in setOf("ride","crash") && "cymbals" in output.drums -> output.drums.getValue("cymbals")
                         baseName!=null && baseName in output.base -> output.base.getValue(baseName)
                         target in output.other -> output.other.getValue(target)
-                        target in Mdx23cDrumEngine.names || target=="cymbals" -> error("Use Continue to Drums Separation (Optional) to create this stem.")
+                        target in FiveStemDrumEngine.names || target in Mdx23cDrumEngine.names -> error("Use Continue to Drums Separation (Optional) to create this stem.")
                         target in RoformerOnlyPipeline.otherTargets -> error("Use Continue to Other Separation (Optional) with this specialist selected.")
                         else -> error("No individual estimate for $label")
                     }
@@ -1831,7 +1834,7 @@ class MainActivity : AppCompatActivity() {
                         if (autoStart) {
                             runCatching { it.start() }.onSuccess {
                                 button.text = "Stop"
-                                status.text = "Playing isolated "+InstrumentLabels.label(label)
+                                status.text = if(target in setOf("ride","crash") && "cymbals" in result.output.drums && target !in result.output.drums) "Playing combined Cymbals (Ride/Crash)" else "Playing isolated "+InstrumentLabels.label(label)
                             }.onFailure { releasePlayback(); status.text = "Instrument playback failed" }
                         } else releasePlayback()
                     }

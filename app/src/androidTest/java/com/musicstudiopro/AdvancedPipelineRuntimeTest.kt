@@ -73,11 +73,11 @@ class AdvancedPipelineRuntimeTest {
             check(pipeline.otherUsing(result,File(root,"unused-other"),setOf("wind"),progress=progress,candidateSpecialists=candidate)==result)
             check(stages.isEmpty())
             val base=result.base
-            check(result.valid() && result.other.keys==setOf("wind") && result.drums.keys==Mdx23cDrumEngine.names.toSet())
-            check(result.active.keys==setOf("bass","vocals","guitar","piano","kick","snare","toms","hh","ride","crash","drums_residual","wind","other_residual"))
+            check(result.valid() && result.other.keys==setOf("wind") && result.drums.keys==FiveStemDrumEngine.names.toSet())
+            check(result.active.keys==setOf("bass","vocals","guitar","piano","kick","snare","toms","hh","cymbals","drums_residual","wind","other_residual"))
             check(result.active.values.all{it.length()==44L+frames*4})
             for(name in listOf("bass","vocals","guitar","piano"))check(result.active[name]==base[name])
-            for((parent,children) in mapOf("drums" to listOf("kick","snare","toms","hh","ride","crash","drums_residual"),"other" to listOf("wind","other_residual"))){
+            for((parent,children) in mapOf("drums" to listOf("kick","snare","toms","hh","cymbals","drums_residual"),"other" to listOf("wind","other_residual"))){
                 val original=DataInputStream(base.getValue(parent).inputStream().buffered())
                 val streams=children.map{DataInputStream(result.active.getValue(it).inputStream().buffered())}
                 try{

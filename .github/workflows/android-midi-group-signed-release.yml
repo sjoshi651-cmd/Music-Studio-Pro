@@ -13,7 +13,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 220
 
     steps:
       - name: Checkout source code
@@ -211,10 +211,10 @@ jobs:
       - name: Restore pinned conversion evidence metadata
         uses: actions/download-artifact@v4
         with:
-          name: mdx23c-conversion-evidence
-          path: mdx23c-evidence
+          name: mdx23c-5stem-conversion-evidence
+          path: mdx23c-5stem-evidence
           github-token: ${{ github.token }}
-          run-id: "49568145114"
+          run-id: "49754323006"
 
       - name: Restore verified MDX23C candidate and independent golden arrays
         env:
@@ -227,10 +227,10 @@ jobs:
           from google.oauth2.credentials import Credentials
           from googleapiclient.discovery import build
           from googleapiclient.http import MediaIoBaseDownload
-          meta=json.loads(pathlib.Path("mdx23c-evidence/candidate-drive.json").read_text())
-          assert meta["run"]==49568145114 and meta["variant"]=="fp16_weights" and meta["android_verified"] is False
-          assert meta["sha256"]=="c0bd74944b7eddc8148148a228957fa942a8085ff8cac6c4782821cd65f5b4ac"
-          assert meta["model_sha256"]=="f5b4296e48e06885efb2693e9e2de98d1d85643819985c20e9553f3fedd188e4"
+          meta=json.loads(pathlib.Path("mdx23c-5stem-evidence/candidate-drive.json").read_text())
+          assert meta["run"]==49754323006 and meta["variant"]=="fp32" and meta["android_verified"] is False
+          assert meta["sha256"]=="6cfd871a6f2d542f8fe76556032413f7488ef409e9ec17e6845e7531dab7effa"
+          assert meta["model_sha256"]=="05b3c473f5d2fcf25da1ab871b6edf1443bd02fe845bb0dcd543860b66810034"
           creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=["https://www.googleapis.com/auth/drive.file"])
           drive=build("drive","v3",credentials=creds,cache_discovery=False)
           p=pathlib.Path(os.environ["RUNNER_TEMP"])/"mdx.zip"
@@ -243,21 +243,21 @@ jobs:
           assert p.stat().st_size==meta["bytes"] and sha(p)==meta["sha256"]
           assets=pathlib.Path("app/src/main/assets")
           models=assets/"models";models.mkdir(parents=True,exist_ok=True)
-          reference=assets/"mdx23c-reference";reference.mkdir()
-          model=models/"mdx23c-drumsep-fp16-weights.onnx"
+          reference=assets/"mdx23c-5stem-reference";reference.mkdir()
+          model=models/"mdx23c-5stem-drumsep-fp32.onnx"
           with zipfile.ZipFile(p) as z:
-              assert set(z.namelist())=={model.name,"fixture-fp16_weights.npz","conversion-report.json"}
+              assert set(z.namelist())=={model.name,"fixture-fp32.npz","conversion-report.json","config-preset.json"}
               with z.open(model.name) as src,model.open("wb") as dst:
                   import shutil
                   shutil.copyfileobj(src,dst)
-              with z.open("fixture-fp16_weights.npz") as src:
+              with z.open("fixture-fp32.npz") as src:
                   import io
                   with np.load(io.BytesIO(src.read()),allow_pickle=False) as arrays:
-                      for key,shape in {"wave":(1,2,130560),"spectral":(1,4,1024,256),"reference_wave":(1,6,2,130560),"onnx_spectral":(1,6,4,1024,256)}.items():
+                      for key,shape in {"wave":(1,2,523776),"spectral":(1,4,1024,1024),"reference_wave":(1,5,2,523776),"onnx_spectral":(1,5,4,1024,1024)}.items():
                           a=arrays[key]
                           assert a.shape==shape and np.isfinite(a).all()
                           a.astype("<f4").tofile(reference/(key+".f32"))
-          assert model.stat().st_size==219136553 and sha(model)==meta["model_sha256"]
+          assert model.stat().st_size==437696663 and sha(model)==meta["model_sha256"]
           manifest=assets/"asset-sha256.json"
           m=json.loads(manifest.read_text()) if manifest.exists() else {}
           old=models/"drumsep_v2.onnx"
@@ -323,7 +323,7 @@ jobs:
               observed.extend(report["observed"])
           assert sorted(observed)==sorted(inventory)
           assert all("com.musicstudiopro.SeparationResetRegressionTest#"+name in observed for name in ["independentlyResetBothRefinementsAndPreserveFiles","retainedReplacementApprovalsDoNotRestoreRemovedTracks"])
-          assert all("com.musicstudiopro.Mdx23cCandidateRuntimeTest#"+name in observed for name in ["goldenSpectralAndSixHeadWaveformParity","fourWayOverlapPreservesLengthAndSignal","realCandidateReplacesOnlyDrumsAndReconstructsResidual"])
+          assert all("com.musicstudiopro.Mdx23cCandidateRuntimeTest#"+name in observed for name in ["goldenSpectralAndFiveHeadWaveformParity","fourWayOverlapPreservesLengthAndSignal","realCandidateReplacesOnlyDrumsAndReconstructsResidual","cancellationPreservesParentAndRemovesCandidateDirectory"])
           assert "com.musicstudiopro.ModelManagerRuntimeTest#rejectInvalidModelImport" in observed
           assert "com.musicstudiopro.soundpacks.PresetBrowserRegressionTest#searchAllBanksSortAndBrowseWithoutLosingCustomPresets" in observed
           assert "com.musicstudiopro.soundpacks.PresetBrowserRegressionTest#namedFileAndFolderImportsPreserveSourceAndReservedIdentity" in observed
@@ -360,7 +360,7 @@ jobs:
                   assert hashlib.file_digest(f,"sha256").hexdigest()==digest,name
           assert json.loads((assets/"private-model-catalog.json").read_text())["source_run"]==47995503438
           PY
-          rm -rf app/src/main/assets/sw-reference app/src/main/assets/roformer-test app/src/main/assets/mdx23c-reference
+          rm -rf app/src/main/assets/sw-reference app/src/main/assets/roformer-test app/src/main/assets/mdx23c-5stem-reference
           gradle --stop
           rm -rf app/build app/.cxx
 
@@ -434,10 +434,12 @@ jobs:
               assert not any('demucs' in n.lower() or n.startswith(('assets/sw-reference/','assets/roformer-test/')) for n in names)
               assert 'assets/multi-roformer-approved.json' in names
               assert 'assets/models/sw/sw-production.onnx' in names
-              assert 'assets/models/mdx23c-drumsep-fp16-weights.onnx' in names
+              assert 'assets/models/mdx23c-5stem-drumsep-fp32.onnx' in names
               assert 'assets/models/drumsep_v2.onnx' not in names
-              assert not any(n.startswith('assets/mdx23c-reference/') for n in names)
-              assert json.loads(z.read('assets/asset-sha256.json'))['models/mdx23c-drumsep-fp16-weights.onnx']=='f5b4296e48e06885efb2693e9e2de98d1d85643819985c20e9553f3fedd188e4'
+              assert 'assets/models/mdx23c-drumsep-fp16-weights.onnx' not in names
+              assert 'models/mdx23c-drumsep-fp16-weights.onnx' not in json.loads(z.read('assets/asset-sha256.json'))
+              assert not any(n.startswith('assets/mdx23c-5stem-reference/') for n in names)
+              assert json.loads(z.read('assets/asset-sha256.json'))['models/mdx23c-5stem-drumsep-fp32.onnx']=='05b3c473f5d2fcf25da1ab871b6edf1443bd02fe845bb0dcd543860b66810034'
               import json,hashlib
               manifest=z.read('assets/models/sw/manifest.json')
               approval=json.loads(z.read('assets/multi-roformer-approved.json'))
@@ -468,7 +470,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.1.7-Android-MDX23C-6-Stem-Separation-Reset-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.1.7-Android-MDX23C-5-Stem-Separation-Reset-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:

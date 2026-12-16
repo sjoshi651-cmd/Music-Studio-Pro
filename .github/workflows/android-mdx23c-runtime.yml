@@ -1,12 +1,6 @@
 name: Android MDX23C six-stem candidate runtime verification
 on:
-  push:
-    branches: [v117-android-midi-group]
-    paths:
-      - '.github/workflows/android-mdx23c-runtime.yml'
-      - 'app/src/main/java/com/musicstudiopro/Mdx23c*.kt'
-      - 'app/src/main/java/com/musicstudiopro/RoformerOnlyPipeline.kt'
-      - 'app/src/androidTest/java/com/musicstudiopro/Mdx23cCandidateRuntimeTest.kt'
+  # Retired six-stem workflow; historical runs remain available.
   workflow_dispatch:
 concurrency:
   group: android-mdx23c-runtime-${{ github.ref }}
@@ -16,6 +10,7 @@ permissions:
   actions: read
 jobs:
   recheck:
+    if: ${{ github.ref != 'refs/heads/v117-android-midi-group' }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:

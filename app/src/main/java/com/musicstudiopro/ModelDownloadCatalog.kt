@@ -7,7 +7,7 @@ import android.content.Context
  */
 object ModelDownloadCatalog {
     data class Entry(val id:String,val title:String,val sha:String,val limit:Long)
-    val entries=listOf(Entry("drum","MDX23C DrumSep (6 stems)",Mdx23cDrumEngine.SHA,Mdx23cDrumEngine.BYTES))
+    val entries=listOf(Entry("drum","MDX23C DrumSep (5 stems)",FiveStemDrumEngine.SHA,FiveStemDrumEngine.BYTES))
     class Paused:java.io.IOException("Model restore paused; retry from bundled asset")
     @Synchronized fun install(context:Context,entry:Entry,cancelled:()->Boolean,progress:(Long,Long)->Unit){
         require(entry in entries)

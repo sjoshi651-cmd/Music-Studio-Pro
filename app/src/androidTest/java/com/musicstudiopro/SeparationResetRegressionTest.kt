@@ -48,11 +48,13 @@ class SeparationResetRegressionTest {
             assertTrue(runCatching{original.resetRefinement("bass")}.isFailure)
             assertTrue(active.values.all{it.isFile})
             assertTrue(original.valid())
-            val fresh=files("rerun-drums",Mdx23cDrumEngine.names)
+            val fresh=files("rerun-drums",FiveStemDrumEngine.names)
             val rerunResidual=files("rerun-residual",listOf("drums_residual")).getValue("drums_residual")
             val rerun=resetDrums.copy(drums=fresh,active=StemRefinement.replace(resetDrums.active,"drums",fresh,rerunResidual).active)
             assertTrue(rerun.valid())
             assertTrue(fresh.all{(id,file)->file!=drums[id]})
+            assertEquals(FiveStemDrumEngine.names.toSet(),rerun.drums.keys)
+            assertFalse("ride" in rerun.active || "crash" in rerun.active)
         }finally{root.deleteRecursively()}
     }
     @Test fun retainedReplacementApprovalsDoNotRestoreRemovedTracks(){

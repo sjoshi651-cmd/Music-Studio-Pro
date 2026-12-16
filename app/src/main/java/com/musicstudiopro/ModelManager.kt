@@ -41,39 +41,39 @@ class ModelManager(private val context:Context) {
         }
         return valid
     }
-    val drumInstalled:File get()=locate("mdx23c-drumsep-fp16-weights.onnx")
+    val drumInstalled:File get()=locate("mdx23c-5stem-drumsep-fp32.onnx")
     @Synchronized fun bundledDrum(cancelled:()->Boolean={false}):File {
-        val filename="mdx23c-drumsep-fp16-weights.onnx"
+        val filename="mdx23c-5stem-drumsep-fp32.onnx"
         val directory=destination()
         check(directory.isDirectory || directory.mkdirs())
-        val model=BundledAssetCache.get(context,Mdx23cDrumEngine.ASSET,File(directory,filename),cancelled)
-        require(model.length()==Mdx23cDrumEngine.BYTES)
-        verifyDigest(model,Mdx23cDrumEngine.SHA)
+        val model=BundledAssetCache.get(context,FiveStemDrumEngine.ASSET,File(directory,filename),cancelled)
+        require(model.length()==FiveStemDrumEngine.BYTES)
+        verifyDigest(model,FiveStemDrumEngine.SHA)
         return model
     }
     @Synchronized fun importDrum(uri:Uri):File = context.contentResolver.openInputStream(uri)!!.use { installDrum(it) }
     @Synchronized fun installDrum(input:InputStream):File {
         val directory=destination();check(directory.isDirectory || directory.mkdirs())
-        val target=File(directory,"mdx23c-drumsep-fp16-weights.onnx")
-        require(directory.usableSpace>=Mdx23cDrumEngine.BYTES)
+        val target=File(directory,"mdx23c-5stem-drumsep-fp32.onnx")
+        require(directory.usableSpace>=FiveStemDrumEngine.BYTES)
         val tmp=File.createTempFile("drumsep-", ".tmp",directory)
         try {
             tmp.outputStream().buffered().use { out ->
                 val buffer=ByteArray(65536)
                 var total=0L
-                while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=Mdx23cDrumEngine.BYTES);out.write(buffer,0,n)}
-                require(total==Mdx23cDrumEngine.BYTES)
+                while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=FiveStemDrumEngine.BYTES);out.write(buffer,0,n)}
+                require(total==FiveStemDrumEngine.BYTES)
             }
-            verifyDigest(tmp,Mdx23cDrumEngine.SHA)
-            Mdx23cDrumEngine().withSession(tmp){_,_->Unit}
-            verifiedOrQuarantine("mdx23c-drumsep-fp16-weights.onnx",Mdx23cDrumEngine.SHA)?.let { return it }
+            verifyDigest(tmp,FiveStemDrumEngine.SHA)
+            FiveStemDrumEngine().withSession(tmp){_,_->Unit}
+            verifiedOrQuarantine("mdx23c-5stem-drumsep-fp32.onnx",FiveStemDrumEngine.SHA)?.let { return it }
             check(tmp.renameTo(target))
             return target
         } finally {tmp.delete()}
     }
     @Synchronized fun copyDrumToSelectedStorage():File {
         val source=drumInstalled
-        val sha=Mdx23cDrumEngine.SHA
+        val sha=FiveStemDrumEngine.SHA
         require(source.isFile) {"Model unavailable"}
         verifyDigest(source,sha)
         val directory=destination()

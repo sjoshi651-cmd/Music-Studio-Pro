@@ -16,6 +16,8 @@ class InstrumentPreviewTargetTest {
         assertEquals("crash", InstrumentPreviewTarget.resolve("Crash cymbal"))
         assertEquals("ride", InstrumentPreviewTarget.existingName("ride",setOf("ride","hh","crash")))
         assertEquals("cymbals", InstrumentPreviewTarget.resolve("Cymbal"))
+        assertEquals("cymbals", InstrumentPreviewTarget.existingName("ride",setOf("cymbals","hh")))
+        assertEquals("cymbals", InstrumentPreviewTarget.existingName("crash",setOf("cymbals","hh")))
         assertEquals("bowed_strings", InstrumentPreviewTarget.resolve("Bowed strings"))
         assertNull(InstrumentPreviewTarget.resolve("Musical instrument"))
         assertNull(InstrumentPreviewTarget.resolve("Tabla"))

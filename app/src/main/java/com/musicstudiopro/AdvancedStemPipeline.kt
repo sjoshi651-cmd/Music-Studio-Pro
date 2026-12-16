@@ -46,7 +46,7 @@ class AdvancedStemPipeline {
         try {
             var active=LinkedHashMap(base)
             if(drumModel!=null){
-                val children=Mdx23cDrumEngine().separate(drumModel,base.getValue("drums"),File(directory,"drums"),cancelled){a,b->progress("drums",a,b)}
+                val children=FiveStemDrumEngine().separate(drumModel,base.getValue("drums"),File(directory,"drums"),cancelled){a,b->progress("drums",a,b)}
                 val residual=File(directory,"drums_residual.wav")
                 StemRefinement.residual(base.getValue("drums"),children.values.toList(),residual,cancelled)
                 active=LinkedHashMap(StemRefinement.replace(active,"drums",children,residual).active)

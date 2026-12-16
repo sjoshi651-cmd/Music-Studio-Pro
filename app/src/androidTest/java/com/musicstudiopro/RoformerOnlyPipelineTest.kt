@@ -25,7 +25,7 @@ class RoformerOnlyPipelineTest {
             }
             val base=files("base",MultiRoformerEngine.swNames)
             val other=files("other",listOf("violin","flute"))
-            val drums=files("drum",Mdx23cDrumEngine.names)
+            val drums=files("drum",FiveStemDrumEngine.names)
             val residuals=files("residual",listOf("other_residual","drums_residual"))
             val active=base.filterKeys { it!="other" && it!="drums" }+other+drums+residuals
             assertTrue(RoformerOnlyPipeline.Output(1,base,emptyMap(),emptyMap(),base).valid())
@@ -36,11 +36,22 @@ class RoformerOnlyPipelineTest {
             assertFalse(RoformerOnlyPipeline.Output(1,base,emptyMap(),emptyMap(),base-"other").valid())
             val result=RoformerOnlyPipeline.Output(1,base,other,drums,active)
             assertTrue(result.valid())
-            assertEquals(14,active.size)
+            assertEquals(13,active.size)
             assertFalse("other" in active)
             assertFalse("drums" in active)
             assertFalse(result.copy(active=active+("drums" to base.getValue("drums"))).valid())
             assertFalse(result.copy(active=active+("other" to base.getValue("other"))).valid())
+            for((index,legacyNames) in listOf(DrumSepEngine.names,Mdx23cDrumEngine.names).withIndex()){
+                val legacy=files("legacy-"+index,legacyNames)
+                val old=RoformerOnlyPipeline.Output(1,base,other,legacy,
+                    base.filterKeys{it!="other" && it!="drums"}+other+legacy+residuals)
+                assertTrue(old.valid())
+                val reset=old.resetRefinement("drums")
+                assertTrue(reset.valid())
+                assertEquals(base["drums"],reset.active["drums"])
+                assertEquals(other,reset.other)
+                assertTrue(legacy.values.all{it.isFile})
+            }
             drums.getValue("kick").delete()
             assertFalse(result.valid())
         } finally { root.deleteRecursively() }

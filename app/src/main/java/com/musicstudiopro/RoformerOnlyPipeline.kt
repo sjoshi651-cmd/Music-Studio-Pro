@@ -57,7 +57,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         }
         fun valid():Boolean {
             if(frames<=0 || base.keys!=MultiRoformerEngine.swNames.toSet() ||
-                (drums.isNotEmpty() && drums.keys!=DrumSepEngine.names.toSet() && drums.keys!=Mdx23cDrumEngine.names.toSet())) return false
+                (drums.isNotEmpty() && drums.keys!=DrumSepEngine.names.toSet() && drums.keys!=Mdx23cDrumEngine.names.toSet() && drums.keys!=FiveStemDrumEngine.names.toSet())) return false
             if(!runCatching { validateOtherTargets(other.keys) }.isSuccess) return false
             val expected=base.toMutableMap()
             if(other.isNotEmpty()) {
@@ -182,7 +182,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         return refineDrumsMdx23c(previous,dir,drum,cancelled,progress)
     }
 
-    /** Verified six-head engine; explicit model argument is internal, never a UI fallback. */
+    /** Verified five-head engine; explicit model argument is internal, never a UI fallback. */
     internal fun refineDrumsMdx23c(previous:Output,dir:File,model:File,cancelled:()->Boolean={false},
         progress:(String,Long,Long)->Unit={_,_,_->}):Output {
         SwSessionPool.clear()
@@ -191,7 +191,7 @@ internal class RoformerOnlyPipeline(private val context:Context) {
         try {
             memoryBoundary("MDX23C DrumSep",cancelled)
             progress("3/3 MDX23C — Drums only",0,previous.frames)
-            val drums=Mdx23cDrumEngine().separate(model,previous.base.getValue("drums"),dir,cancelled){a,b->progress("3/3 MDX23C — Drums only",a,b)}
+            val drums=FiveStemDrumEngine().separate(model,previous.base.getValue("drums"),dir,cancelled){a,b->progress("3/3 MDX23C — Drums only",a,b)}
             val residual=File(dir,"drums_residual.wav")
             StemRefinement.residual(previous.base.getValue("drums"),drums.values.toList(),residual,cancelled)
             val active=StemRefinement.replace(previous.active,"drums",drums,residual).active
