@@ -1,0 +1,58 @@
+name: Mac Build 11 Linux stage 4 remaining portable transactions and packaging preflight
+on:
+  push:
+    branches: [macos-m4-native]
+    paths: ['.github/workflows/macos-build11-linux-stage4.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  portable-stage4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare actual Linux FluidSynth and Swift transaction harness
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libfluidsynth-dev libssl-dev pkg-config
+          python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
+          c++ -std=c++17 -O2 macos/native/synth.cpp $(pkg-config --cflags --libs fluidsynth) -o "$RUNNER_TEMP/studio-synth"
+          "$RUNNER_TEMP/studio-synth" --self-test
+          python .github/scripts/prepare-build11-stage4-linux.py "$RUNNER_TEMP/stage4-swift"
+          cp .github/scripts/Build11Stage4LinuxMain.swift "$RUNNER_TEMP/stage4-swift/main.swift"
+          swiftc -I "$RUNNER_TEMP/stage4-swift/COpenSSL" "$RUNNER_TEMP/stage4-swift/"*.swift -o "$RUNNER_TEMP/stage4-verify"
+          python -m py_compile macos/scripts/update-private-build11-dmg.py
+          bash -n macos/scripts/package-app.sh
+          find macos/Sources -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdx23c-5stem-conversion-evidence
+          run-id: '49754323006'
+          github-token: ${{ github.token }}
+          path: conversion-evidence
+      - name: Restore exact private assets and check Drive packaging prerequisites
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          set -o pipefail
+          mkdir -p evidence
+          python .github/scripts/build11-stage4-fixture.py "$RUNNER_TEMP/stage4-assets" "$RUNNER_TEMP/studio-synth" | tee evidence/packaging-preflight.txt
+      - name: Actual Swift transactions and Linux FluidSynth audition
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/stage4-verify" "$RUNNER_TEMP/stage4-assets" "$(command -v python)" "$RUNNER_TEMP/stage4-swift/desktop_replacement_linux.py" "$RUNNER_TEMP/studio-synth" | tee evidence/stage4-portable.txt
+          grep -q 'BUILD11_LINUX_STAGE4 PASS' evidence/stage4-portable.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build11-stage4-linux-aggregate
+          path: evidence/
+          if-no-files-found: warn

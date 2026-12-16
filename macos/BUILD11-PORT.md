@@ -12,3 +12,6 @@ Mac UI explicitly requests five-head MDX23C, never silently falls back; legacy e
 
 ## Stage 4 native release preparation
 Stage 3 Linux workflow 49828850462 passed real production routing, model storage and byte-identical MIDI recovery. Native macos-15 workflow requires same-run native Stage 3 results, Swift XCTest regression and ARM64 release executable before new private Build 11 assembly. Reuses exact Build 10 read-only, adds verified model and current worker scripts, preserves 53 specialists and old assets, verifies staged and mounted DMG before owner-only upload. Physical M4/audio output, real GUI interactions and lock-screen behavior are not proven by hosted CI. Background activity and group ETA source added; no claim of exact ETA for indeterminate operations.
+
+## Stage 4 Linux fallback
+No native runner allocated. Added targeted actual Swift transaction harness for nested SF2 imports, model restore, reset, group/final mix and cache discard; actual Linux FluidSynth with pinned bank. Temporary Linux-only adapters: OpenSSL SHA-256, canonical PCM validation replacing AVAudioFile, architecture guard for replacement worker. Checks Build 10 Drive metadata and quota; does not download or build a DMG. No prior model inference/parity rerun. Native SwiftUI, Apple frameworks, code signing, hdiutil and mounted app remain mandatory native gates.
