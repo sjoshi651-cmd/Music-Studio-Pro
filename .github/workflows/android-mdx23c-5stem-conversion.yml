@@ -54,9 +54,16 @@ jobs:
               print("Checkpoint restored from user Drive")
           except Exception as e:
               checkpoint.unlink(missing_ok=True)
-              raise RuntimeError("Exact user Drive checkpoint unavailable; no substitute is authorized") from e
-          assert checkpoint.stat().st_size==437648758
-          assert sha(checkpoint)=="d96a7ee673899e6ae14a26bfd9679101c691b15269497695fe5c6ee74497cb4e"
+              print("Drive API unavailable:",type(e).__name__,"; checking a same-size public candidate, exact SHA-256 required")
+              # Public candidate has the same reported filename and size; its digest is not assumed.
+              try:
+                  urllib.request.urlretrieve("https://huggingface.co/baicai1145/pymss/resolve/main/music_stems/drum_stems/drumsep_5stems_mdx23c_jarredou.ckpt",checkpoint)
+              except Exception as mirror_error:
+                  checkpoint.unlink(missing_ok=True)
+                  raise RuntimeError("Exact checkpoint inaccessible. Provide a runner-accessible copy of the approved file.") from mirror_error
+          if checkpoint.stat().st_size!=437648758 or sha(checkpoint)!="d96a7ee673899e6ae14a26bfd9679101c691b15269497695fe5c6ee74497cb4e":
+              checkpoint.unlink(missing_ok=True)
+              raise RuntimeError("Checkpoint does not match approved bytes; no substitute is authorized.")
           print("Exact five-stem user checkpoint SHA-256 verified")
           PY
           git clone --no-checkout https://github.com/openmirlab/mdxnet-infer.git "$RUNNER_TEMP/mdx23c/upstream"
