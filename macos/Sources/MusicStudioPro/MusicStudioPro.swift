@@ -39,7 +39,10 @@ import StudioCore
     @State private var pendingPreview:ReplacementRecord?
     @State private var groupPreviews:[String:ReplacementRecord]=[:]
     @State private var groupSelected:Set<String>=[]
+    @State private var originalGroupSelected:Set<String>=[]
     @State private var midiSelected:Set<String>=[]
+    @State private var pendingMIDIBatch:MIDIBatchCheckpoint?
+    @State private var activeMIDISource:String?
     @State private var groupChoices:[String:GroupAudioChoice]=[:]
     @State private var groupDirectory:URL?
     @State private var groupPlaying=false
@@ -86,7 +89,7 @@ import StudioCore
             let url = try projectStore().audioURL(p)
             let a = try AudioInfo(url: url)
             stopGroup();player?.stop(); player = try AVAudioPlayer(contentsOf: url)
-            groupSelected=[];midiSelected=[];groupPreviews=[:];groupChoices=[:]
+            groupSelected=[];originalGroupSelected=[];midiSelected=[];groupPreviews=[:];groupChoices=[:]
             current = p
             lastProjectID=p.id.uuidString
             recoveryWarnings=[];targetSearch=""
@@ -94,6 +97,8 @@ import StudioCore
             let root=url.deletingLastPathComponent()
             do {stems=try AIJob.load(project:root)}
             catch {recoveryWarnings.append("Separation: "+error.localizedDescription)}
+            pendingMIDIBatch=nil;activeMIDISource=nil
+            do {if let stems=stems{pendingMIDIBatch=try MIDIBatchStore.load(root,active:stems.active)}}catch{recoveryWarnings.append("Saved MIDI batch: "+error.localizedDescription)}
             do {analyses=try AnalysisStore.load(project:root,stems:stems)}
             catch {recoveryWarnings.append("MIDI / identification: "+error.localizedDescription)}
             do {replacements=try ReplacementStore.load(project:root,stems:stems,analyses:analyses)}
@@ -171,6 +176,7 @@ import StudioCore
     }
     private func startAI(refinement:Bool) {
         guard !busy,let p=current,engineConfigured else{return}
+        guard pendingMIDIBatch==nil else{status="Resume or discard saved MIDI batch before changing stems.";return}
         let previous=refinement ? stems:nil
         let targets=refinement ? chosenTargets.sorted():[]
         let drums=refinement && drumsep
@@ -203,7 +209,7 @@ import StudioCore
                     let result=try await Task.detached(priority:.userInitiated) {
                         try AIJob.run(source:source,project:root,job:job,python:python,script:script,assets:assets,previous:previous,targets:targets,drumsep:drums,originalAPK:apk,token:token,runtimeProfile:selectedProfile)
                     }.value
-                    groupSelected.formIntersection(Set(result.active.values));midiSelected.formIntersection(Set(result.active.values));groupPreviews=groupPreviews.filter{result.active.values.contains($0.key)};groupChoices=groupChoices.filter{result.active.values.contains($0.key)}
+                    originalGroupSelected.formIntersection(Set(result.active.values));groupSelected.formIntersection(Set(result.active.values));midiSelected.formIntersection(Set(result.active.values));groupPreviews=groupPreviews.filter{result.active.values.contains($0.key)};groupChoices=groupChoices.filter{result.active.values.contains($0.key)}
                     stems=result;mixExcluded.formIntersection(Set(result.active.values));finalMix=nil;analyses=analyses.filter{result.active.values.contains($0.key)};replacements=replacements.filter{result.active.values.contains($0.key)};bestHistories=bestHistories.filter{result.active.values.contains($0.key)};pendingPreview=nil;status="Completed: "+String(result.active.count)+" active stems. Saved to project."
                 } catch is CancellationError {status="Cancelled. Previous project stems preserved."}
                 catch {status=error.localizedDescription}
@@ -212,23 +218,36 @@ import StudioCore
     }
     private var analysisConfigured:Bool {engineConfigured && originalAPKAvailable}
     private func analyze(_ source:String,mode:AnalysisMode) { analyzeSources([source],mode:mode) }
-    private func analyzeSources(_ sources:[String],mode:AnalysisMode) {
+    private func analyzeSources(_ sources:[String],mode:AnalysisMode,resume:Bool=false) {
         guard !busy,let p=current,analysisConfigured,!sources.isEmpty else{return}
         do {
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/desktop_transcription.py"),
                   FileManager.default.fileExists(atPath:script.path) else{throw StudioError.invalid("Missing analysis worker")}
-            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK,tempo=bpm,key=midiKey.trimmingCharacters(in:.whitespacesAndNewlines)
+            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=originalAPK
+            var work=sources,tempo=bpm,key=midiKey.trimmingCharacters(in:.whitespacesAndNewlines)
+            if mode == .midi {
+                guard let active=try AIJob.load(project:root) else{throw StudioError.invalid("Separate audio first")}
+                if let saved=try MIDIBatchStore.load(root,active:active.active) {
+                    guard resume else{throw StudioError.invalid("Resume or discard the saved MIDI batch first")}
+                    tempo=saved.bpm;key=saved.key;work=saved.remaining(current:try AnalysisStore.load(project:root,stems:active));pendingMIDIBatch=saved
+                }else{
+                    let batch=MIDIBatchCheckpoint(active:active.active,sources:sources,bpm:tempo,key:key,initialMIDI:analyses.compactMapValues{$0.midiPath})
+                    try MIDIBatchStore.save(batch,root:root);pendingMIDIBatch=batch
+                }
+            }
+            let batchSources=work,batchTempo=tempo,batchKey=key
             stopGroup();player?.stop();busy=true;cancelling=false;jobProgress=nil
             Task {
-                defer {busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                defer {busy=false;jobToken=nil;jobProgress=nil;cancelling=false;activeMIDISource=nil}
                 var done=0
                 do {
-                    for source in sources {
+                    for source in batchSources {
+                        if mode == .midi{activeMIDISource=source}
                         let job=try AnalysisStore.makeDirectory(project:root)
                         let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
                         jobToken=token;jobProgress=nil
-                        status="Preparing "+mode.rawValue+" "+String(done+1)+"/"+String(sources.count)+"…"
+                        status="Preparing "+mode.rawValue+" "+String(done+1)+"/"+String(batchSources.count)+"…"
                         let poll=Task { @MainActor in
                             while !Task.isCancelled {
                                 if let data=try? Data(contentsOf:job.appendingPathComponent("progress.json")),
@@ -238,7 +257,7 @@ import StudioCore
                         }
                         defer {poll.cancel()}
                         analyses=try await Task.detached(priority:.userInitiated) {
-                            try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:tempo,key:key,token:token)
+                            try AnalysisStore.run(project:root,job:job,source:source,mode:mode,python:python,script:script,assets:assets,apk:apk,bpm:batchTempo,key:batchKey,token:token)
                         }.value
                         done+=1
                         if mode == .midi {
@@ -249,8 +268,9 @@ import StudioCore
                         pendingPreview=nil
                         if token.isCancelled || cancelling {throw CancellationError()}
                     }
-                    status="Analysis complete: "+String(done)+"/"+String(sources.count)+". Results saved to project."
-                } catch is CancellationError {status="Cancelled. "+String(done)+" completed tracks preserved."}
+                    if mode == .midi{try MIDIBatchStore.clear(root);pendingMIDIBatch=nil}
+                    status="Analysis complete: "+String(done)+"/"+String(batchSources.count)+". Results saved to project."
+                } catch is CancellationError {status="Paused or cancelled. "+String(done)+" completed tracks preserved."}
                 catch {status=String(done)+" completed tracks preserved. "+error.localizedDescription}
             }
         } catch {status=error.localizedDescription}
@@ -566,11 +586,18 @@ import StudioCore
             stopGroup();status="Cannot resume group audio."
         }
     }
-    private func playGroup() {
-        guard !busy,let p=current,!groupSelected.isEmpty else{return}
+    private func playGroup(originalOnly:Bool=false) {
+        let selected=originalOnly ? originalGroupSelected:groupSelected
+        guard !busy,let p=current,!selected.isEmpty else{return}
         do {
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
-            let inputs=try MIDIGroupPlayback.inputs(project:root,selected:groupSelected,previews:groupPreviews,choices:groupChoices)
+            let inputs:[URL]
+            if originalOnly {
+                guard let active=try AIJob.load(project:root),selected.isSubset(of:Set(active.active.values)) else{throw StudioError.invalid("Select current original stems")}
+                inputs=try selected.sorted().map{try AIJob.safeFile($0,in:root)}
+            } else {
+                inputs=try MIDIGroupPlayback.inputs(project:root,selected:selected,previews:groupPreviews,choices:groupChoices)
+            }
             stopGroup();player?.stop()
             let dir=FileManager.default.temporaryDirectory.appendingPathComponent("msp-midi-group-"+UUID().uuidString)
             try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
@@ -587,7 +614,7 @@ import StudioCore
                     let next=try AVAudioPlayer(contentsOf:out)
                     guard next.prepareToPlay(),next.play() else{throw StudioError.invalid("Cannot play group audio")}
                     player=next;groupDirectory=dir;groupPlaying=true
-                    status="Playing "+String(inputs.count)+" selected MIDI tracks."
+                    status="Playing "+String(inputs.count)+(originalOnly ? " selected original tracks.":" selected MIDI tracks.")
                 } catch {
                     try? FileManager.default.removeItem(at:dir)
                     status=error is CancellationError ? "Group playback cancelled.":error.localizedDescription
@@ -600,6 +627,12 @@ import StudioCore
     }
     @ViewBuilder private var groupControls:some View {
         let available=Set(analyses.compactMap{entry in entry.value.midiPath == nil ? nil:entry.key})
+        if let saved=pendingMIDIBatch {
+            HStack {
+                Button("Resume Saved MIDI Conversion"){analyzeSources(saved.sources,mode:.midi,resume:true)}.disabled(busy || !analysisConfigured)
+                Button("Discard Saved Batch"){if let p=current,let root=try? projectStore().audioURL(p).deletingLastPathComponent(){do{try MIDIBatchStore.clear(root);pendingMIDIBatch=nil}catch{status=error.localizedDescription}}}
+            }
+        }
         HStack {
             Button("Convert Selected Stems to MIDI"){analyzeSources(midiSelected.sorted(),mode:.midi)}
                 .disabled(!analysisConfigured || midiSelected.isEmpty)
@@ -627,6 +660,7 @@ import StudioCore
                 })){Text(name).font(.headline)}
                 Spacer()
                 Button("Play"){playStem(path)}
+                Toggle("Original Group",isOn:Binding(get:{originalGroupSelected.contains(path)},set:{on in stopGroup();if on{originalGroupSelected.insert(path)}else{originalGroupSelected.remove(path)}})).toggleStyle(.checkbox)
                 Toggle("MIDI",isOn:Binding(get:{midiSelected.contains(path)},set:{on in if on{midiSelected.insert(path)}else{midiSelected.remove(path)}})).toggleStyle(.checkbox)
                 Button("Convert to MIDI"){analyze(path,mode:.midi)}.disabled(!analysisConfigured)
                 Button("Identify Instruments"){analyze(path,mode:.identify)}.disabled(!analysisConfigured)
@@ -668,6 +702,7 @@ import StudioCore
     }
     private func resetRefinement(_ parent:String) {
         guard !busy,let p=current else{return}
+        guard pendingMIDIBatch==nil else{status="Resume or discard saved MIDI batch before resetting.";return}
         stopGroup();player?.stop()
         do {
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
@@ -678,7 +713,7 @@ import StudioCore
             bestHistories=bestHistories.filter{valid.contains($0.key)}
             groupPreviews=groupPreviews.filter{valid.contains($0.key)}
             groupChoices=groupChoices.filter{valid.contains($0.key)}
-            groupSelected.formIntersection(valid);midiSelected.formIntersection(valid)
+            originalGroupSelected.formIntersection(valid);midiSelected.formIntersection(valid)
             mixExcluded.formIntersection(valid);finalMix=nil;pendingPreview=nil
             status=parent.capitalized+" separation reset; original restored, other tracks retained."
         } catch {status=error.localizedDescription}
@@ -699,6 +734,12 @@ import StudioCore
             }
             Text("Tempo and key are user-entered metadata, not detected automatically.").font(.caption)
             if !analysisConfigured {Text("Choose the original release APK in AI Engines to enable MIDI and identification.").foregroundStyle(.secondary)}
+            HStack {
+                Button("Select All Original Stems"){stopGroup();originalGroupSelected=Set(result.active.values)}
+                Button("Clear Original Group"){stopGroup();originalGroupSelected=[]}.disabled(originalGroupSelected.isEmpty)
+                Button("Play Original Group"){playGroup(originalOnly:true)}.disabled(originalGroupSelected.isEmpty)
+                Text(String(originalGroupSelected.count)+" selected")
+            }
             groupControls
             ForEach(result.active.keys.sorted(),id:\.self) {name in
                 if let path=result.active[name] {analysisRow(name:name,path:path)}
@@ -828,7 +869,15 @@ import StudioCore
                         } else {ProgressView().controlSize(.small)}
                     } else if busy {ProgressView().controlSize(.small)}
                     if let token=jobToken {
-                        Button(cancelling ? "Cancelling after current window…" : "Cancel AI Job") {token.cancel();cancelling=true}.disabled(cancelling)
+                        Button(cancelling ? "Cancelling after current window…" : (activeMIDISource != nil ? "Pause MIDI Batch":"Cancel AI Job")) {token.cancel();cancelling=true}.disabled(cancelling)
+                    }
+                    if let source=activeMIDISource,busy {
+                        HStack {
+                            Button("Preview current source"){playStem(source)}
+                            Button("Pause preview"){pausePlayback()}
+                            Button("Resume preview"){resumePlayback()}
+                        }
+                        if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
                     }
                     Text(status).textSelection(.enabled)
                 }.padding(.top,8)
