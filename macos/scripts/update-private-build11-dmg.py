@@ -22,11 +22,10 @@ def main():
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--model",type=Path,required=True)
     p.add_argument("--native-report",type=Path,required=True)
+    p.add_argument("--base-dmg",type=Path,help="Exact local Build 10 DMG; local-only output, no Drive access")
     a=p.parse_args()
     base=runpy.run_path(str(SCRIPTS/"package-private-offline.py"))
-    drive_tools=runpy.run_path(str(SCRIPTS/"private-drive-offline.py"))
     require,run,digest,mount,verify_payload=(base[k] for k in ("require","run","digest","mount","verify_payload"))
-    from restore_parity_inputs import download
     from mdx_model_store import verify_model,NAME as MODEL_NAME,MODEL_SHA
     model=verify_model(a.model.resolve(strict=True))
     evidence=a.native_report.read_text()
@@ -37,17 +36,29 @@ def main():
     require(run("lipo","-archs",exe,capture_output=True,text=True).stdout.strip()=="arm64","Native executable required")
     out=a.output.absolute()
     require(not out.exists() and out.parent.is_dir(),"New output directory required")
-    api=drive_tools["drive"]()
-    folder=drive_tools["private_folder"](api)
-    meta=api.files().get(fileId=BASE_ID,fields="id,size,sha256Checksum,ownedByMe,shared,parents").execute()
-    require(meta.get("ownedByMe") is True and meta.get("shared") is False and folder in meta.get("parents",[]) and meta.get("sha256Checksum")==BASE_SHA,"Original private Drive DMG identity mismatch")
-    require(shutil.disk_usage(out.parent).free>=36*1024**3,"Insufficient runner disk for incremental private DMG")
-    require(drive_tools["capacity"](api)>=int(meta["size"])+1024**3,"Insufficient Drive space")
+    require(shutil.disk_usage(out.parent).free>=36*1024**3,"Insufficient disk for incremental private DMG")
+    local=a.base_dmg is not None
+    if local:
+        local_base=a.base_dmg.resolve(strict=True)
+        require(local_base.is_file() and digest(local_base)==BASE_SHA,"Local Build 10 DMG checksum mismatch")
+    else:
+        from restore_parity_inputs import download
+        drive_tools=runpy.run_path(str(SCRIPTS/"private-drive-offline.py"))
+        api=drive_tools["drive"]()
+        folder=drive_tools["private_folder"](api)
+        meta=api.files().get(fileId=BASE_ID,fields="id,size,sha256Checksum,ownedByMe,shared,parents").execute()
+        require(meta.get("ownedByMe") is True and meta.get("shared") is False and folder in meta.get("parents",[]) and meta.get("sha256Checksum")==BASE_SHA,"Original private Drive DMG identity mismatch")
+        require(drive_tools["capacity"](api)>=int(meta["size"])+1024**3,"Insufficient Drive space")
     revision=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
     with tempfile.TemporaryDirectory(prefix=".msp-build11-",dir=out.parent) as tmp:
-        work=Path(tmp);source=work/"base.dmg"
-        print("Downloading exact verified private Offline DMG",flush=True)
-        download(api,BASE_ID,source,BASE_SHA)
+        work=Path(tmp)
+        if local:
+            source=local_base
+            print("Using exact local verified Build 10 DMG",flush=True)
+        else:
+            source=work/"base.dmg"
+            print("Downloading exact verified private Offline DMG",flush=True)
+            download(api,BASE_ID,source,BASE_SHA)
         stage=work/"stage";stage.mkdir()
         mounted=work/"base";mounted.mkdir()
         mount(source,mounted)
@@ -58,7 +69,7 @@ def main():
             shutil.copyfile(mounted/"Private Offline Setup.txt",stage/"Private Offline Setup.txt")
         finally:
             run("hdiutil","detach",mounted)
-        source.unlink()
+        if not local:source.unlink()
         app=stage/"Music Studio Pro.app"
         target=app/"Contents/MacOS/MusicStudioPro"
         shutil.copyfile(exe,target);target.chmod(0o755)
@@ -119,8 +130,11 @@ def main():
         report.update(status="private_development_build11_verified",dmg_sha256=sha)
         (publish/"build11-bundle-report.json").write_text(json.dumps(report,indent=2)+"\n")
         publish.rename(out)
-    for path in sorted(out.iterdir()):
-        require(drive_tools["private_folder"](api)==folder,"Private destination changed")
-        drive_tools["upload"](api,folder,path)
-    print("BUILD11_PRIVATE_DMG uploaded and SHA256 verified",flush=True)
+    if local:
+        print("BUILD11_PRIVATE_DMG local output created and SHA256 verified; not uploaded",flush=True)
+    else:
+        for path in sorted(out.iterdir()):
+            require(drive_tools["private_folder"](api)==folder,"Private destination changed")
+            drive_tools["upload"](api,folder,path)
+        print("BUILD11_PRIVATE_DMG uploaded and SHA256 verified",flush=True)
 if __name__=="__main__":main()
