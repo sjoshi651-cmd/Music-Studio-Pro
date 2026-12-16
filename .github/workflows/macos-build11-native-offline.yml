@@ -1,4 +1,4 @@
-name: Mac Build 11 native ARM64 acceptance and private offline DMG
+name: Mac Build 11 Xcode 27 native ARM64 acceptance and private offline DMG
 on:
   push:
     branches: [macos-m4-native]
@@ -7,9 +7,12 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: macos-build11-native-offline
+  cancel-in-progress: false
 jobs:
   native-offline:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -23,8 +26,12 @@ jobs:
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = arm64
           sw_vers
-          xcodebuild -version
-          swift --version
+          mkdir -p evidence
+          xcodebuild -version | tee evidence/xcode-version.txt
+          grep -Eq '^Xcode 27(\.|$)' evidence/xcode-version.txt
+          xcrun --sdk macosx --show-sdk-version | tee evidence/macos-sdk.txt
+          swift --version | tee evidence/swift-version.txt
+          sw_vers | tee evidence/macos-version.txt
           python -m pip install -r macos/engine/requirements.txt google-api-python-client google-auth
           python -m compileall -q macos/engine
           find macos/Sources -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
