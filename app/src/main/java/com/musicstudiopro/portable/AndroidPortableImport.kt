@@ -96,7 +96,8 @@ internal object AndroidPortableImport {
         val targetIDs=(0 until targetArray.length()).map{resolveTarget(targetArray.getString(it))}
         val pending=p.optJSONObject("pendingMidi")?.let{b->
             // Completed MIDI is retained; only missing conversions are queued on this device.
-            val targets=hashes(b.getJSONObject("targets")).keys.filter{it !in midi}.associateWith{active.getValue(it)}
+            val initial=hashes(b.getJSONObject("initialMidi"))
+            val targets=hashes(b.getJSONObject("targets")).keys.filter{it !in midi || initial[it]==tracks.getJSONObject(it).optJSONObject("midi")?.optString("blob")}.associateWith{active.getValue(it)}
             if(targets.isEmpty())"" else JSONObject().put("stems",encode(targets)).put("originals",encode(active))
                 .put("bpm",b.getDouble("bpm")).put("key",b.getString("key")).put("source","").toString()
         }.orEmpty()
