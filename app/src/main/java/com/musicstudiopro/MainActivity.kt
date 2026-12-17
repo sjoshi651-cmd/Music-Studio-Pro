@@ -383,6 +383,73 @@ class MainActivity : AppCompatActivity() {
     private fun inferenceBusy() = identificationJob?.isCompleted == false || inspectionJob?.isCompleted == false
     private var startupCleanupRunning = false
     private fun operationBusy() = startupCleanupRunning || separating || advancedBusy || pendingExport != null || inferenceBusy() || groupJob?.isCompleted == false || auditionJob?.isCompleted == false
+    private var projectGoogle:com.musicstudiopro.portable.ProjectGoogleSession?=null
+    private var requestedProjectAccount:String?=null
+    private val projectAccountPrefs by lazy {getSharedPreferences("project-google-account",MODE_PRIVATE)}
+    private val projectAccountPicker=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){r->
+        val email=r.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
+        val type=r.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE)
+        val intended=requestedProjectAccount
+        if(r.resultCode!=android.app.Activity.RESULT_OK || email.isNullOrBlank() || type!="com.google" || intended==null || !email.equals(intended,true)){
+            advancedBusy=false;requestedProjectAccount=null;status.text="Project account selection cancelled or does not match the intended email.";return@registerForActivityResult
+        }
+        try{
+            val request=com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+                .setAccount(android.accounts.Account(email,"com.google"))
+                .setRequestedScopes(com.musicstudiopro.portable.ProjectGoogleSession.scopes.map{com.google.android.gms.common.api.Scope(it)}).build()
+            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(request)
+                .addOnSuccessListener(this){result->
+                    try{
+                        if(result.hasResolution()){
+                            val pending=result.pendingIntent?:error("Missing authorization resolution")
+                            projectGoogleAuthorization.launch(androidx.activity.result.IntentSenderRequest.Builder(pending.intentSender).build())
+                        }else acceptProjectGoogle(result)
+                    }catch(e:Exception){advancedBusy=false;requestedProjectAccount=null;status.text="Project authorization could not start."}
+                }.addOnFailureListener(this){advancedBusy=false;requestedProjectAccount=null;status.text="Google project authorization failed. Check OAuth configuration."}
+        }catch(e:Exception){advancedBusy=false;requestedProjectAccount=null;status.text="Google Play services authorization unavailable."}
+    }
+    private val projectGoogleAuthorization=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){r->
+        if(r.resultCode!=android.app.Activity.RESULT_OK){advancedBusy=false;requestedProjectAccount=null;status.text="Project Google authorization cancelled.";return@registerForActivityResult}
+        try{
+            acceptProjectGoogle(com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(r.data))
+        }catch(e:Exception){advancedBusy=false;requestedProjectAccount=null;status.text="Project Google authorization failed."}
+    }
+    private fun acceptProjectGoogle(result:com.google.android.gms.auth.api.identity.AuthorizationResult){
+        val expected=requestedProjectAccount
+        val token=result.accessToken
+        requestedProjectAccount=null
+        if(expected==null || token.isNullOrBlank()){advancedBusy=false;status.text="No project authorization granted.";return}
+        advancedBusy=true
+        launchTracked("Verify project Google account"){
+            try{
+                val session=withContext(Dispatchers.IO){com.musicstudiopro.portable.ProjectGoogleSession.authorize(token,result.grantedScopes,expected)}
+                projectGoogle=session
+                projectAccountPrefs.edit().putString("preferred_email",session.email).apply()
+                status.text="Project Google account connected: "+session.email+". Project sync is not enabled yet."
+            }catch(e:Exception){projectGoogle=null;status.text="Project account verification failed; check selected email and permissions."}
+            finally{advancedBusy=false}
+        }
+    }
+    private fun showProjectGoogle(){
+        if(operationBusy())return
+        val input=EditText(this).apply{setSingleLine(true);inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;setText(projectAccountPrefs.getString("preferred_email","").orEmpty());hint="Project Google email"}
+        val session=projectGoogle?.takeIf{it.active()}
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Project Google Account")
+            .setMessage((session?.let{"Connected: "+it.email} ?: "Not connected")+"\nChoose the same dedicated account on Android and Mac. This login is separate from model downloads. No projects are uploaded in this version.")
+            .setView(input).setNegativeButton("Cancel",null)
+            .setNeutralButton("Sign out"){_,_->projectGoogle=null;requestedProjectAccount=null;status.text="Project Google account signed out locally."}
+            .setPositiveButton("Choose account"){_,_->
+                val expected=input.text.toString().trim()
+                if(!android.util.Patterns.EMAIL_ADDRESS.matcher(expected).matches()){status.text="Enter the intended project Google email.";return@setPositiveButton}
+                projectGoogle=null;requestedProjectAccount=expected;advancedBusy=true
+                try{
+                    val options=com.google.android.gms.common.AccountPicker.AccountChooserOptions.Builder()
+                        .setAllowableAccountsTypes(listOf("com.google")).setAlwaysShowAccountPicker(true).build()
+                    projectAccountPicker.launch(com.google.android.gms.common.AccountPicker.newChooseAccountIntent(options))
+                }catch(e:Exception){advancedBusy=false;requestedProjectAccount=null;status.text="Google account picker unavailable."}
+            }.show()
+    }
+
     private var driveToken:String?=null
     private val driveAuthorization=registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()){ result ->
         advancedBusy=false
@@ -641,6 +708,7 @@ class MainActivity : AppCompatActivity() {
             addView(Button(this@MainActivity).apply { text = "Export Project"; setOnClickListener { exportPortable() } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
             addView(Button(this@MainActivity).apply { text = "Import Project"; setOnClickListener { if(!operationBusy())portableImportPicker.launch(arrayOf("application/octet-stream","*/*")) } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
         })
+        root.addView(Button(this).apply {text="Project Google Account";setOnClickListener{showProjectGoogle()}})
         root.addView(Button(this).apply {
             text="BS-RoFormer acceleration settings"
             setOnClickListener {
@@ -2017,6 +2085,7 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onLowMemory() { super.onLowMemory();SwSessionPool.clearOnWorker() }
     override fun onDestroy() {
+        projectGoogle=null;requestedProjectAccount=null
         separationCancelled?.set(true)
         playbackHandler.removeCallbacks(playbackTick)
         invalidateGroup()
