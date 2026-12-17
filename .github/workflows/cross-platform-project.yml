@@ -12,9 +12,6 @@ on:
       - 'macos/engine/project_google_login.py'
       - 'macos/engine/project_drive_storage.py'
       - 'macos/Sources/StudioCore/MacLegacyMigration.swift'
-      - 'macos/Sources/StudioCore/MacPortableImport.swift'
-      - 'macos/Sources/StudioCore/StudioStore.swift'
-      - 'macos/Sources/MusicStudioPro/MusicStudioPro.swift'
       - '.github/workflows/cross-platform-project.yml'
   workflow_dispatch:
 permissions:
@@ -136,10 +133,6 @@ jobs:
           "$p/mac-migration" "$p" | tee evidence/mac-migration.txt
           grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/mac-migration.txt
           grep -q 'MAC_PORTABLE_MATERIALIZATION PASS' evidence/mac-migration.txt
-          grep -q 'MAC_CLOUD_KEEP_BOTH PASS' evidence/mac-migration.txt
-          swiftc -frontend -parse macos/Sources/MusicStudioPro/MusicStudioPro.swift
-          swiftc -frontend -parse macos/Sources/StudioCore/StudioStore.swift
-          echo 'MAC_REFRESH_SYNC_SOURCE_PARSE PASS; native UI build deferred' | tee evidence/mac-refresh-source.txt
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt unpack "$p/mac-legacy.msproject" "$p/mac-legacy-import"
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$p/mac-legacy-import/manifest.json" "$p/mac-legacy-verified.json" verify "$p/mac-legacy-import"
       - uses: actions/upload-artifact@v4

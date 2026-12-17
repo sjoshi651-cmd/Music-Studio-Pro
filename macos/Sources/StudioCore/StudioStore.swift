@@ -96,8 +96,8 @@ public final class ProjectStore {
     public func bindCloudOwner(_ id:UUID,subject:String)throws{
         _=try load(id);try ProjectCloudOwner.bind(directory:folder(id),subject:subject)
     }
-    public func importPortable(snapshot:URL,resolveFont:(String,URL?,Int,Int)throws->URL,cloudOwner:String?=nil,copyAsNew:Bool=false,cancelled:()->Bool={false})throws->SongProject {
-        try MacPortableImport.materialize(snapshot:snapshot,projectRoot:root,resolveFont:resolveFont,validateSource:{_ = try AudioInfo(url:$0)},cloudOwner:cloudOwner,copyAsNew:copyAsNew,cancelled:cancelled)
+    public func importPortable(snapshot:URL,resolveFont:(String,URL?,Int,Int)throws->URL,cloudOwner:String?=nil,cancelled:()->Bool={false})throws->SongProject {
+        try MacPortableImport.materialize(snapshot:snapshot,projectRoot:root,resolveFont:resolveFont,validateSource:{_ = try AudioInfo(url:$0)},cloudOwner:cloudOwner,cancelled:cancelled)
     }
     public func list() throws -> [SongProject] {
         try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)

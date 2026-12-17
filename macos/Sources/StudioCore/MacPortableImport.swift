@@ -4,14 +4,14 @@ import Foundation
 /// are generated locally. No imported path is ever executed or used for file access.
 public enum MacPortableImport {
     public static func materialize(snapshot:URL,projectRoot:URL,resolveFont:(String,URL?,Int,Int)throws->URL,
-        validateSource:(URL)throws->Void,cloudOwner:String?=nil,copyAsNew:Bool=false,cancelled:()->Bool={false})throws->SongProject{
+        validateSource:(URL)throws->Void,cloudOwner:String?=nil,cancelled:()->Bool={false})throws->SongProject{
         let fm=FileManager.default
         let manifestURL=snapshot.appendingPathComponent("manifest.json")
         guard let n=try manifestURL.resourceValues(forKeys:[.fileSizeKey]).fileSize,n>0,n<=4*1024*1024 else{throw StudioError.invalid("Invalid portable manifest size")}
         let manifest=try PortableProjectManifest.decode(Data(contentsOf:manifestURL))
         try manifest.verifyAssets(in:snapshot,cancelled:cancelled)
         let p=try JSONSerialization.jsonObject(with:manifest.data) as! [String:Any]
-        let id=copyAsNew ? UUID() : UUID(uuidString:manifest.projectID)!
+        let id=UUID(uuidString:manifest.projectID)!
         let root=projectRoot.resolvingSymlinksInPath().standardizedFileURL,final=root.appendingPathComponent(id.uuidString)
         guard !fm.fileExists(atPath:final.path),(try? final.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) != true else{throw StudioError.invalid("Project already exists; manual import never overwrites")}
         let stage=root.appendingPathComponent(".portable-"+UUID().uuidString)
@@ -73,7 +73,6 @@ public enum MacPortableImport {
         let inspect=p["inspection"] as! [String:Any]
         var project=SongProject(id:id,name:p["name"] as! String,sourceName:name,audioFile:audioFile,
             modified:Date(timeIntervalSince1970:(p["modifiedMs"] as! NSNumber).doubleValue/1000),lastPreset:nil,replacementHistory:[:])
-        if copyAsNew{project.name=String(project.name.prefix(86))+" (cloud copy)"}
         project.inspection=MusicEstimate(bpm:inspect["estimatedBpm"] as? Double,key:inspect["estimatedKey"] as? String,tempoScore:0,keyScore:0)
         project.originalIdentification=try hits(p["hits"])
         if let v=p["lastPreset"] as? [String:Any]{let r=try preset(v);project.lastPreset=PresetSelection(soundFont:r.font,bank:r.preset.bank,program:r.preset.program)}
