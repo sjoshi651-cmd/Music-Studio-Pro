@@ -28,3 +28,17 @@ Android Other and MDX23C Drums actions now use distinct requests, no rerun of co
 
 ## Stage H — local verified specialist model management
 Expose verified local model-pair import and 53-target checksum inventory in AI Engines using the existing pinned catalog and safe installer. No cloud credentials embedded or new Google OAuth client configured. Missing/rejected models remain unapproved. Full Linux engine unittest discovery, graph-policy tests, offline packaging policy and static UI audit added to portable regression. Native compile and hardware verification deferred. Stage G run 49960931972 passed all portable suites. Remaining difference: Android in-app private Drive authorization/resumable model downloads (Mac local verified import and offline setup only), plus full rendered GUI acceptance and all real model runtime checks. Cross-platform project format and account/project sync not implemented here.
+
+## Final non-native audit and aggregate evidence
+| Scope | Current implementation | Evidence / outstanding |
+|---|---|---|
+| Six-stem SW, MDX23C FP32, independent Other/Drums, residual/reset | Present | Portable stage G policy passed; hardware/native inference and all 53 runtime models still not certified |
+| Original/MIDI groups, aligned mix, A/B, seek and loop | Present | Swift transactions and source wiring; actual audio device and SwiftUI remain native |
+| BPM/key, original/per-stem identification, MIDI conversion and checkpointing | Present | Synthetic tempo and mock protocols passed; latest actual pinned Linux classifier/MIDI run requested |
+| SoundFont library, reserved identity, category/sort/browser, replacement approvals, undo/redo | Present | Portable tests; latest aggregate Linux FluidSynth transaction suite requested; GUI needs native |
+| Project metadata and legacy records, selection and draft recovery, export SHA-256 | Present | Portable state and export transactions passed; AVFoundation project import/open and GUI native |
+| Specialist acquisition | Local verified pair import and inventory; prior CLI/private asset preparation retained | Android direct Google Drive OAuth, resumable download queue and in-app download UI not yet ported; not certified parity |
+| Android-specific optimized runtime vs native Apple runtime | Platform-specific implementation intentionally retained | Native M4 hardware and CoreML GPU/Neural Engine testing deferred |
+| Cross-platform interchange and automatic cloud sync | Not started | Separate next phase; existing local formats remain different |
+
+Run latest existing Linux aggregate stage 4 for real FluidSynth and private asset checks. Run Phase3B Linux actual pinned Basic Pitch/PANNs/YAMNet including original-song worker on generated canonical PCM. Keep native foundation and native SW workflow manual; no native release claimed. The remaining direct cloud model download functionality requires a Mac authentication design and account consent separate from local verification. Do not treat this audit as a 100% parity certification.

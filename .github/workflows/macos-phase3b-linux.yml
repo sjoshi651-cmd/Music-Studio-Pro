@@ -60,6 +60,7 @@ jobs:
           export MSP_PHASE3_SCRIPT="$RUNNER_TEMP/phase3b-swift/desktop_transcription_linux.py"
           swift test --package-path "$RUNNER_TEMP/phase3b-swift" 2>&1 | tee evidence/desktop-midi-linux.txt
           grep -q "PHASE3B_DESKTOP single-stem MIDI, identification, reload, cancellation and failed job isolation passed" evidence/desktop-midi-linux.txt
+          grep -q "PHASE0B_ORIGINAL_IDENTIFICATION real pinned classifier inference PASS" evidence/desktop-midi-linux.txt
       - name: Upload aggregate numerical and test evidence only
         if: always()
         uses: actions/upload-artifact@v4

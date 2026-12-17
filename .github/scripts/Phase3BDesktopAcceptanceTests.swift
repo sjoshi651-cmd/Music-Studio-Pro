@@ -69,6 +69,22 @@ final class Phase3BDesktopAcceptanceTests:XCTestCase {
         XCTAssertEqual(identification.models["panns-cnn14-3s.onnx"]?.classes,527)
         XCTAssertEqual(identification.models["yamnet.onnx"]?.classes,521)
         XCTAssertEqual(try AnalysisStore.load(project:root,stems:stems),records)
+        // Exercise the new original-song path with actual pinned classifiers.
+        // Canonical audio is generated directly; AVFoundation decoding remains a native test.
+        let originalRoot=root.appendingPathComponent("OriginalSongFixture")
+        let originalJob=try AnalysisStore.makeDirectory(project:originalRoot)
+        let originalInput=originalJob.appendingPathComponent("input.wav")
+        try wave(originalInput,pitch:440)
+        let config:[String:Any]=["project":originalRoot.path,"source":"AnalysisJobs/"+originalJob.lastPathComponent+"/input.wav","mode":"identify-original","assets":assets.path,"original_apk":apk]
+        let configURL=originalJob.appendingPathComponent("job.json")
+        try JSONSerialization.data(withJSONObject:config).write(to:configURL)
+        try AIJob.executeWorker(python:python,script:script,config:configURL,job:originalJob,token:JobCancellation(flag:originalJob.appendingPathComponent("cancel")))
+        let originalResult=try JSONDecoder().decode(Identification.self,from:Data(contentsOf:originalJob.appendingPathComponent("result.json")))
+        try originalResult.validate()
+        XCTAssertEqual(originalResult.models["panns-cnn14-3s.onnx"]?.classes,527)
+        XCTAssertEqual(originalResult.models["yamnet.onnx"]?.classes,521)
+        XCTAssertFalse(fm.fileExists(atPath:originalRoot.appendingPathComponent("ai-result.json").path))
+        print("PHASE0B_ORIGINAL_IDENTIFICATION real pinned classifier inference PASS; synthetic canonical PCM")
         let analysisIndex=root.appendingPathComponent("stem-analysis.json")
         let before=try digest(analysisIndex)
         XCTAssertThrowsError(try run(a,.midi,true))

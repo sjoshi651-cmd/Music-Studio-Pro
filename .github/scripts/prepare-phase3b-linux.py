@@ -10,7 +10,7 @@ sources=root/"Sources/StudioCore"; sources.mkdir(parents=True)
 tests=root/"Tests/StudioCoreTests"; tests.mkdir(parents=True)
 repo=Path.cwd()
 core=repo/"macos/Sources/StudioCore"
-for name in ("StemAnalysis.swift","Recovery.swift","PCMFinalMixer.swift"):
+for name in ("StemAnalysis.swift","Recovery.swift","PCMFinalMixer.swift","RefinementOwnership.swift"):
     (sources/name).write_text((core/name).read_text())
 ai=(core/"AIJob.swift").read_text().replace("import AVFoundation\n","")
 start=ai.index("    public static func run(source:")

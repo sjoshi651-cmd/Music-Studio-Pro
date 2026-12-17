@@ -1,4 +1,4 @@
-name: Mac Build 11 Linux stage 4 remaining portable transactions and packaging preflight
+name: Mac Build 11 Linux aggregate transactions, FluidSynth and packaging preflight
 on:
   push:
     branches: [macos-m4-native]
