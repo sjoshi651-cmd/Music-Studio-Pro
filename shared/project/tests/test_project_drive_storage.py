@@ -46,13 +46,15 @@ def test(snapshot,workspace):
     f.limit=1;reject(lambda:drive.publish(snapshot));assert not f.commits;f.limit=10**9
     f.reject="revision-v1";reject(lambda:drive.publish(snapshot));assert not drive.revisions() and all(k=="blob-v1" for k in f.commits);f.reject=None
     r=drive.publish(snapshot);assert f.commits[-1]=="revision-v1" and drive.revisions()==[r]
+    catalog=drive.catalog();assert len(catalog)==1 and catalog[0]["name"]==json.loads((snapshot/"manifest.json").read_text())["name"] and catalog[0]["revisionId"]==r["revisionId"]
     n=f.uploads;assert drive.publish(snapshot)==r and f.uploads==n
     dest=workspace/"drive-python-download";drive.download(r["projectId"],r["revisionId"],dest);assert (dest/"manifest.json").read_bytes()==(snapshot/"manifest.json").read_bytes()
-    f.tamper=True;bad=workspace/"drive-python-corrupt";reject(lambda:drive.download(r["projectId"],r["revisionId"],bad));assert not bad.exists();f.tamper=False
+    f.tamper=True;reject(drive.catalog);bad=workspace/"drive-python-corrupt";reject(lambda:drive.download(r["projectId"],r["revisionId"],bad));assert not bad.exists();f.tamper=False
     reject(lambda:drive.download(r["projectId"],r["revisionId"],dest))
     root=next(iter(f.rows.values()));root["shared"]=True;reject(drive.revisions);root["shared"]=False
     evil=Fake();evil.untrusted=True;reject(lambda:d.Drive("fixture@example.com","fixture-token",evil).publish(snapshot))
     reject(lambda:d.Drive("fixture@example.com","fixture-token",Fake(),lambda:True).publish(snapshot))
     b=Fake();b.bad_ack=True;reject(lambda:d.Drive("fixture@example.com","fixture-token",b).publish(snapshot));assert "revision-v1" not in b.commits
+    print("MAC_MANUAL_CLOUD_CATALOG PASS; verified catalog")
     print("MAC_PRIVATE_DRIVE_STORAGE PASS; account, quota, chunk acknowledgement, immutable reuse, manifest-last, integrity, no overwrite")
 if __name__=="__main__":test(Path(sys.argv[1]),Path(sys.argv[2]))

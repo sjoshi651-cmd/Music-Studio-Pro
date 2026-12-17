@@ -60,8 +60,9 @@ let importRoot=workspace.appendingPathComponent("mac-imported-projects")
 try fm.createDirectory(at:importRoot,withIntermediateDirectories:false)
 let imported=try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{digest,_,_,_ in
     try check(try VerifiedExport.sha256(font)==digest,"Font digest mismatch");return font
-},validateSource:{url in try check(try PCMFinalMixer.frames(url)==441,"Invalid source")})
+},validateSource:{url in try check(try PCMFinalMixer.frames(url)==441,"Invalid source")},cloudOwner:"fixture-cloud-account")
 let importedRoot=importRoot.appendingPathComponent(imported.id.uuidString)
+try check(try String(contentsOf:importedRoot.appendingPathComponent("cloud-owner"),encoding:.utf8)=="fixture-cloud-account","Cloud owner lost")
 let importedStems=try AIJob.load(project:importedRoot)!
 let importedRecords=try AnalysisStore.load(project:importedRoot,stems:importedStems)
 let importedPiano=importedStems.active["piano"]!
