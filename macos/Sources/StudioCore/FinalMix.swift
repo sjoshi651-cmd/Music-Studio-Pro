@@ -12,6 +12,7 @@ public struct FinalMixRecord:Codable,Equatable {
     public let frames:Int64
     public let scale:Double
     public var replacementRevision:UUID? = nil
+    public var sha256:String? = nil
 }
 public enum FinalMixStore {
     private static func selectionURL(_ root:URL)->URL{root.appendingPathComponent("mix-excluded.json")}
@@ -50,7 +51,9 @@ public enum FinalMixStore {
         let record=try JSONDecoder().decode(FinalMixRecord.self,from:Data(contentsOf:indexURL(project)))
         let state=try ReplacementStore.currentState(project:project)
         guard state.readyForFinalMix,state.revision==record.replacementRevision,!record.tracks.isEmpty,try snapshot(project:project)==record.tracks else{return nil}
-        _=try audioURL(record,project:project)
+        let audio=try audioURL(record,project:project)
+        guard let expected=record.sha256 else{return nil} // Old mixes must be rendered again, not silently approved.
+        guard try VerifiedExport.sha256(audio)==expected else{throw StudioError.invalid("Approved WAV changed; render again")}
         return record
     }
     public static func makeDirectory(project:URL)throws->URL{
@@ -76,23 +79,16 @@ public enum FinalMixStore {
         let scale=try PCMFinalMixer.render(inputs:urls,output:out,cancelled:{token.isCancelled},progress:progress)
         if token.isCancelled{throw CancellationError()}
         guard try ReplacementStore.currentState(project:project).revision==replacementRevision,try snapshot(project:project)==tracks else{throw StudioError.invalid("Tracks changed during mix")}
-        let record=FinalMixRecord(tracks:tracks,audio:"MixJobs/"+job.lastPathComponent+"/mix.wav",frames:try PCMFinalMixer.frames(out),scale:scale,replacementRevision:replacementRevision)
+        let record=FinalMixRecord(tracks:tracks,audio:"MixJobs/"+job.lastPathComponent+"/mix.wav",frames:try PCMFinalMixer.frames(out),scale:scale,replacementRevision:replacementRevision,sha256:try VerifiedExport.sha256(out,cancelled:{token.isCancelled}))
         _=try audioURL(record,project:project)
         try JSONEncoder().encode(record).write(to:indexURL(project),options:.atomic)
         success=true;return record
     }
-    public static func export(project:URL,destination:URL)throws{
-        guard let record=try load(project:project) else{throw StudioError.invalid("Render the current mix before exporting")}
+    public static func export(project:URL,destination:URL,cancelled:()->Bool={false})throws{
+        guard let record=try load(project:project),let expected=record.sha256 else{throw StudioError.invalid("Render the current mix before exporting")}
         let source=try audioURL(record,project:project)
-        let fm=FileManager.default
-        let target=destination.resolvingSymlinksInPath().standardizedFileURL
-        let root=project.resolvingSymlinksInPath().standardizedFileURL
-        guard !target.path.hasPrefix(root.path+"/"),target.pathExtension.lowercased()=="wav" else{throw StudioError.invalid("Choose a WAV outside the private project")}
-        let temp=target.deletingLastPathComponent().appendingPathComponent("mix-export-"+UUID().uuidString+".part")
-        defer{try? fm.removeItem(at:temp)}
-        try fm.copyItem(at:source,to:temp)
-        guard try PCMFinalMixer.frames(temp)==record.frames else{throw StudioError.invalid("Incomplete WAV copy")}
-        if fm.fileExists(atPath:target.path){_ = try fm.replaceItemAt(target,withItemAt:temp)}
-        else{try fm.moveItem(at:temp,to:target)}
+        try VerifiedExport.copy(source:source,destination:destination,expectedSHA:expected,protectedRoot:project,extension:"wav",cancelled:cancelled){
+            guard try load(project:project)==record else{throw StudioError.invalid("Mix changed during export; render again")}
+        }
     }
 }

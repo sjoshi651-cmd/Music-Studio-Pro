@@ -42,6 +42,7 @@ jobs:
           "$RUNNER_TEMP/replacement-parity" | tee evidence/replacement.txt
           grep -q 'ANDROID_MAC_REPLACEMENT_PARITY PASS' evidence/replacement.txt
           grep -q 'ANDROID_MAC_CHECKPOINT_STORAGE PASS' evidence/replacement.txt
+          grep -q 'ANDROID_MAC_VERIFIED_EXPORT PASS' evidence/replacement.txt
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

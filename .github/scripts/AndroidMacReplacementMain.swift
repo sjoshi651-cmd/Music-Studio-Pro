@@ -92,3 +92,26 @@ try MIDIBatchStore.clear(root)
 try check(try MIDICheckpointStorage.clearOrphans(project:root)==1,"Orphan cleanup failed")
 try check(!fm.fileExists(atPath:checkpoint.path) && fm.fileExists(atPath:other.path) && fm.fileExists(atPath:link.path) && fm.fileExists(atPath:m.path),"Non-cache file deleted")
 print("ANDROID_MAC_CHECKPOINT_STORAGE PASS")
+
+_ = try ReplacementStore.keepOriginal(source,project:root)
+let exportJob=try FinalMixStore.makeDirectory(project:root)
+let approved=try FinalMixStore.render(project:root,job:exportJob,token:JobCancellation(flag:exportJob.appendingPathComponent("cancel")))
+let dest=root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString+".wav")
+defer{try? fm.removeItem(at:dest)}
+try FinalMixStore.export(project:root,destination:dest)
+try check(try VerifiedExport.sha256(dest)==approved.sha256,"Verified export digest mismatch")
+let beforeExport=try Data(contentsOf:dest)
+try reject("Existing destination overwritten"){try FinalMixStore.export(project:root,destination:dest)}
+try check(try Data(contentsOf:dest)==beforeExport,"Destination changed")
+let cancelledDest=root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString+".wav")
+try reject("Cancelled export published"){try FinalMixStore.export(project:root,destination:cancelledDest,cancelled:{true})}
+try check(!fm.fileExists(atPath:cancelledDest.path),"Cancelled file exists")
+try reject("Private source overwritten"){try FinalMixStore.export(project:root,destination:root.appendingPathComponent(source))}
+let approvedURL=try FinalMixStore.audioURL(approved,project:root)
+var tampered=try Data(contentsOf:approvedURL)
+tampered[44] ^= 1
+try tampered.write(to:approvedURL)
+try reject("Same-size WAV tampering not detected"){_ = try FinalMixStore.load(project:root)}
+try reject("Tampered WAV exported"){try FinalMixStore.export(project:root,destination:cancelledDest)}
+try check(!fm.fileExists(atPath:cancelledDest.path),"Tampered output published")
+print("ANDROID_MAC_VERIFIED_EXPORT PASS")

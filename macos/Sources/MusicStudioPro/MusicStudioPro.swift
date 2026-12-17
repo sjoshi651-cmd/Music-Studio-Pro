@@ -451,10 +451,10 @@ import StudioCore
             let file=try AnalysisStore.midiURL(path,project:root)
             let panel=NSSavePanel();panel.nameFieldStringValue=name+".mid"
             guard panel.runModal() == .OK,let destination=panel.url else{return}
-            if destination.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path+"/") {
-                throw StudioError.invalid("Choose a location outside the private project")
+            let studioRoot=try StudioPaths.root()
+            try VerifiedExport.copy(source:file,destination:destination,expectedSHA:VerifiedExport.sha256(file),protectedRoot:studioRoot,extension:"mid"){
+                try AnalysisStore.validateMIDI(file)
             }
-            try Data(contentsOf:file).write(to:destination,options:.atomic)
             status="MIDI exported."
         } catch {status=error.localizedDescription}
     }
@@ -847,13 +847,19 @@ import StudioCore
             let root=try projectStore().audioURL(p).deletingLastPathComponent()
             let panel=NSSavePanel();panel.nameFieldStringValue="Final Mix.wav"
             guard panel.runModal() == .OK,let destination=panel.url else{return}
-            busy=true;status="Exporting WAV…"
+            let studioRoot=try StudioPaths.root().resolvingSymlinksInPath()
+            let target=destination.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(destination.lastPathComponent)
+            guard !target.path.hasPrefix(studioRoot.path+"/") else{throw StudioError.invalid("Choose a new WAV outside the private studio library")}
+            let token=JobCancellation(flag:root.appendingPathComponent(".export-"+UUID().uuidString+".cancel"))
+            jobToken=token;cancelling=false;jobProgress=nil
+            busy=true;status="Exporting and verifying WAV…"
             Task {
-                defer{busy=false}
+                defer{busy=false;jobToken=nil;cancelling=false;jobProgress=nil}
                 do {
-                    try await Task.detached(priority:.userInitiated) {try FinalMixStore.export(project:root,destination:destination)}.value
-                    status="Final WAV exported."
-                } catch {status=error.localizedDescription}
+                    try await Task.detached(priority:.userInitiated) {try FinalMixStore.export(project:root,destination:destination,cancelled:{token.isCancelled})}.value
+                    status="Final WAV exported and checksum verified."
+                } catch is CancellationError {status="Export cancelled. Approved mix retained; export again to retry."}
+                catch {status=error.localizedDescription+" — approved mix retained; retry export to a new file."}
             }
         } catch {status=error.localizedDescription}
     }
@@ -879,7 +885,7 @@ import StudioCore
                 HStack {
                     Button("Play Final Mix"){playFinalMix()}
                     Button("Pause"){pausePlayback()}
-                    Button("Export Final WAV…"){exportFinalMix()}.disabled(busy || replacementStateUnavailable || !groupPreviews.isEmpty)
+                    Button("Export / Retry Final WAV…"){exportFinalMix()}.disabled(busy || replacementStateUnavailable || !groupPreviews.isEmpty)
                 }
             } else {Text("Render after changing tracks or confirmed replacements.").font(.caption).foregroundStyle(.secondary)}
         }
