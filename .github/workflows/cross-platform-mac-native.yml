@@ -22,16 +22,7 @@ jobs:
       - name: Run portable migration fixture against real StudioCore on macOS
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          source=Path("shared/project/tests/MacMigrationMain.swift").read_text()
-          source=source.replace("import Foundation\n","",1)
-          old='let fm=FileManager.default,workspace=URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()'
-          assert source.count(old)==1
-          source=source.replace(old,'let fm=FileManager.default,workspace=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()\ntry fm.createDirectory(at:workspace,withIntermediateDirectories:true)\ndefer { try? fm.removeItem(at:workspace) }')
-          source=source.replace("actual stores with Linux PCM and SHA adapters","actual native stores on Darwin ARM64").replace("native indexes on Linux adapters","native indexes on Darwin ARM64")
-          Path("macos/Tests/StudioCoreTests/CrossPlatformNativeMigrationTests.swift").write_text("import Foundation\nimport XCTest\n@testable import StudioCore\nfinal class CrossPlatformNativeMigrationTests: XCTestCase {\nfunc testNativeMigration() throws {\n"+source+"\n}\n}\n")
-          PY
+          python3 macos/scripts/prepare-native-cross-platform-test.py macos/Tests/StudioCoreTests/CrossPlatformNativeMigrationTests.swift
           swift test --package-path macos --filter CrossPlatformNativeMigrationTests 2>&1 | tee evidence/native-migration.txt
           grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/native-migration.txt
           grep -q 'MAC_PORTABLE_MATERIALIZATION PASS' evidence/native-migration.txt
