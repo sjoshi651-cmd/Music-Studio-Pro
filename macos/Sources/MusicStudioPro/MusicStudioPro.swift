@@ -1361,7 +1361,7 @@ import StudioCore
         let alert=NSAlert();alert.messageText="Back up to private Google Drive?"
         alert.informativeText=selected.name+"\nAccount: "+session.email+"\nAudio, stems, MIDI and referenced SoundFont assets will be uploaded. The project becomes bound to this account. Existing cloud revisions are not overwritten."
         alert.addButton(withTitle:"Back Up");alert.addButton(withTitle:"Cancel")
-        guard alert.runModal()==.alertFirstButtonReturn else{return}
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
         do{
             var p=selected;p.editingState=editingSnapshot();p.modified=Date()
             let store=try projectStore();try store.save(p);current=p
@@ -1415,7 +1415,7 @@ import StudioCore
             let alert=NSAlert();alert.messageText="Restore "+row.name+"?"
             alert.informativeText="Account: "+session.email+"\nCreates a new local project. Install the exact required SoundFonts first."
             alert.addButton(withTitle:"Restore");alert.addButton(withTitle:"Cancel")
-            guard alert.runModal()==.alertFirstButtonReturn else{return}
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
             guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/project_drive_storage.py") else{throw StudioError.invalid("Missing Drive storage worker")}
             let python=URL(fileURLWithPath:pythonPath),studio=try StudioPaths.root(),banks=availableFonts
             let work=FileManager.default.temporaryDirectory.appendingPathComponent("cloud-restore-"+UUID().uuidString)
