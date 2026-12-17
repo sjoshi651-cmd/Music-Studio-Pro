@@ -1,0 +1,71 @@
+name: Common cross-platform project contract (Linux)
+on:
+  push:
+    branches: [cross-platform-android-v117, cross-platform-macos-build11]
+    paths:
+      - 'shared/project/**'
+      - 'app/src/main/java/com/musicstudiopro/portable/**'
+      - 'macos/Sources/StudioCore/PortableProjectManifest.swift'
+      - '.github/workflows/cross-platform-project.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile actual Swift and Kotlin portable codecs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libssl-dev
+          mkdir -p "$RUNNER_TEMP/portable/COpenSSL" evidence
+          printf '%s\n' 'module COpenSSL [system] { header "/usr/include/openssl/sha.h" link "crypto" export * }' > "$RUNNER_TEMP/portable/COpenSSL/module.modulemap"
+          cp shared/project/tests/SwiftMain.swift "$RUNNER_TEMP/portable/main.swift"
+          swiftc -I "$RUNNER_TEMP/portable/COpenSSL" macos/Sources/StudioCore/PortableProjectManifest.swift "$RUNNER_TEMP/portable/main.swift" -o "$RUNNER_TEMP/portable/swift-project"
+          command -v kotlinc
+          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/portable/json.jar"
+          kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/PortableProjectManifest.kt shared/project/tests/KotlinMain.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
+      - name: Both directions round trip, invalid manifests and content integrity
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/portable"
+          python3 shared/project/tests/fixtures.py "$p/fixtures"
+          kotlin_project() { java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$@"; }
+          {
+          for f in "$p"/fixtures/valid-*.json; do
+            "$p/swift-project" "$f" "$p/swift.json" verify "$p/fixtures"
+            kotlin_project "$p/swift.json" "$p/kotlin.json" verify "$p/fixtures"
+            "$p/swift-project" "$p/kotlin.json" "$p/roundtrip.json"
+            python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))==json.load(open(sys.argv[2]))' "$f" "$p/roundtrip.json"
+            kotlin_project "$f" "$p/kotlin.json" verify "$p/fixtures"
+            "$p/swift-project" "$p/kotlin.json" "$p/swift.json" verify "$p/fixtures"
+            python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))==json.load(open(sys.argv[2]))' "$f" "$p/swift.json"
+            echo "PASS both directions $(basename "$f")"
+          done
+          for f in "$p"/fixtures/invalid-*.json; do
+            if "$p/swift-project" "$f"; then echo "Swift accepted invalid $f"; exit 1; fi
+            if kotlin_project "$f"; then echo "Kotlin accepted invalid $f"; exit 1; fi
+            echo "PASS both reject $(basename "$f")"
+          done
+          python3 - "$p/fixtures" <<'PY'
+          import json,sys
+          from pathlib import Path
+          r=Path(sys.argv[1]); p=json.loads((r/"valid-complete.json").read_text()); f=r/"blobs"/p["source"]["blob"]
+          b=bytearray(f.read_bytes()); b[0]^=1; f.write_bytes(b)
+          PY
+          if "$p/swift-project" "$p/fixtures/valid-complete.json" "$p/tampered.json" verify "$p/fixtures"; then exit 1; fi
+          if kotlin_project "$p/fixtures/valid-complete.json" "$p/tampered.json" verify "$p/fixtures"; then exit 1; fi
+          echo 'COMMON_PROJECT_CONTRACT PASS; Swift and Kotlin, both directions, invalid manifests and SHA-256; no native app or cloud verification'
+          } 2>&1 | tee evidence/common-project-contract.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: common-project-contract-evidence
+          path: evidence/
