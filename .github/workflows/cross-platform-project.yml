@@ -31,7 +31,7 @@ jobs:
           swiftc -I "$RUNNER_TEMP/portable/COpenSSL" macos/Sources/StudioCore/PortableProjectManifest.swift "$RUNNER_TEMP/portable/main.swift" -o "$RUNNER_TEMP/portable/swift-project"
           command -v kotlinc
           curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/portable/json.jar"
-          kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/PortableProjectManifest.kt shared/project/tests/KotlinMain.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
+          kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/*.kt shared/project/tests/KotlinMain.kt shared/project/tests/AndroidMigrationTest.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
       - name: Both directions round trip, invalid manifests and content integrity
         run: |
           set -euo pipefail
@@ -39,6 +39,8 @@ jobs:
           python3 shared/project/tests/fixtures.py "$p/fixtures"
           kotlin_project() { java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$@"; }
           {
+          kotlin_project migration "$p"
+          "$p/swift-project" "$p/legacy-snapshot/manifest.json" "$p/migrated.json" verify "$p/legacy-snapshot"
           for f in "$p"/fixtures/valid-*.json; do
             "$p/swift-project" "$f" "$p/swift.json" verify "$p/fixtures"
             kotlin_project "$p/swift.json" "$p/kotlin.json" verify "$p/fixtures"

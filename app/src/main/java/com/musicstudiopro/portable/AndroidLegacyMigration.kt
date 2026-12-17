@@ -51,7 +51,7 @@ class PortableBlobStaging(private val directory:File,private val cancelled:()->B
 internal object AndroidLegacyMigration {
     /** resolveFiles and resolveFont are the app's existing path/integrity and library validators. */
     fun snapshot(id:String, audio:File,state:JSONObject,directory:File,
-        resolveFiles:(JSONArray,String)->Map<String,File>,resolveFont:(String)->File,
+        resolveFiles:(JSONArray,String)->Map<String,File>,resolveFont:(String)->File,resolveTarget:(String)->String,
         cancelled:()->Boolean={false}):PortableProjectManifest {
         val staging=PortableBlobStaging(directory,cancelled)
         fun arr(v:Collection<String>)=JSONArray(v.sorted())
@@ -115,7 +115,7 @@ internal object AndroidLegacyMigration {
             .put("inspection",JSONObject().put("bpm",bpm).put("key",key).put("estimatedBpm",if(state.isNull("bpm"))nullValue else bpm)
                 .put("estimatedKey",if(key.isBlank())nullValue else key).put("report",state.optString("inspection").replace(Regex("[\\p{Cc}]")," ").take(1000)))
             .put("hits",state.getJSONArray("hits")).put("selectedInstruments",arr(strings(state.optJSONArray("instruments"))))
-            .put("selectedTargets",arr(strings(state.optJSONArray("models")))).put("useDrums",state.optBoolean("useDrum"))
+            .put("selectedTargets",arr(strings(state.optJSONArray("models")).map(resolveTarget).toSet())).put("useDrums",state.optBoolean("useDrum"))
             .put("separation",separation?:nullValue).put("tracks",tracks).put("pendingMidi",pending?:nullValue)
             .put("lastPreset",state.optJSONObject("lastPreset")?.let{preset(it)}?:nullValue).put("finalMix",nullValue)
         return staging.publish(manifest)

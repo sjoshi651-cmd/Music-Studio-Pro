@@ -100,9 +100,11 @@ internal class ProjectStore(private val context: Context) {
         try {
             val synthesis=com.musicstudiopro.replacement.InstrumentSynthesis(context)
             val fonts by lazy { synthesis.soundFonts(cancelled).associateBy{it.canonicalPath} }
+            val catalog by lazy { DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use{it.readText()}).associate{it.sha to it.target} }
             return com.musicstudiopro.portable.AndroidLegacyMigration.snapshot(id,saved.audio.canonicalFile,state,destination.canonicalFile,
                 { rows,folder -> decode(rows,folder) },
-                { path -> fonts[File(path).canonicalPath] ?: error("Required SoundFont unavailable: "+File(path).name) },cancelled)
+                { path -> fonts[File(path).canonicalPath] ?: error("Required SoundFont unavailable: "+File(path).name) },
+                { hash -> catalog[hash] ?: error("Unknown saved specialist identity") },cancelled)
         }catch(t:Throwable){destination.deleteRecursively();throw t}
     }
 
