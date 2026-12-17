@@ -1,7 +1,7 @@
-name: Android V1.1.7 MIDI Group full regression and signed APK
+name: Android v1.1.7 cross-platform full regression and signed APK
 on:
   push:
-    branches: [v117-android-midi-group]
+    branches: [cross-platform-android-v117]
     paths: ['.github/workflows/android-midi-group-signed-release.yml']
   workflow_dispatch:
 permissions:
@@ -342,6 +342,7 @@ jobs:
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#lastPresetProjectRoundTripAndPreselection" in observed
           assert "com.musicstudiopro.replacement.BestInstrumentRuntimeTest#historyRoundTripAndConfirmation" in observed
           assert "com.musicstudiopro.replacement.BestInstrumentRuntimeTest#sameMidiAudioRanking" in observed
+          assert "com.musicstudiopro.PortableProjectStoreRuntimeTest#originalAudioArchiveRoundTripAndConflictProtection" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#namedProjectRoundTripAndOriginalCopy" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#incrementalMidiNeverOverwritesExisting" in observed
           assert "com.musicstudiopro.ProjectWorkflowRegressionTest#excludedOriginalTrackDoesNotReachRenderedMix" in observed
@@ -470,7 +471,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.1.7-Android-MDX23C-5-Stem-Separation-Reset-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.1.7-Android-Cross-Platform-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:
@@ -480,6 +481,9 @@ jobs:
           print('Private APK verified:',name,digest)
           print('Release candidate saved to private Drive; source:',os.environ['GITHUB_SHA'])
           print('Private APK link: https://drive.google.com/file/d/'+result['id']+'/view')
+          import json
+          evidence=pathlib.Path('runtime-diagnostics/final-release.json')
+          evidence.write_text(json.dumps({'name':name,'sha256':digest,'bytes':apk.stat().st_size,'commit':os.environ['GITHUB_SHA'],'drive_link':'https://drive.google.com/file/d/'+result['id']+'/view'},indent=2))
           PY
 
       - name: Save runtime test reports to private Drive
@@ -515,3 +519,18 @@ jobs:
           print('Runtime reports saved privately; source:',os.environ['GITHUB_SHA'])
           archive.unlink()
           PY
+
+      - name: Upload release verification metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-platform-android-signed-release-evidence
+          path: |
+            runtime-diagnostics/final-release.json
+            runtime-diagnostics/test-groups.tsv
+            runtime-diagnostics/test-inventory.json
+            runtime-diagnostics/**/coverage.json
+            ${{ runner.temp }}/apk-signature.txt
+            ${{ runner.temp }}/final-apk-sha256.txt
+            ${{ runner.temp }}/final-apk-source-commit.txt
+          if-no-files-found: warn
