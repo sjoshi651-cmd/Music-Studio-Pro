@@ -439,7 +439,7 @@ import StudioCore
             alert.informativeText="Saved inference windows: "+String(inventory.count)+"\\nStorage: "+size+"\\n"+(inventory.pending ? "Resume or discard the pending conversion before cleanup." : "Only this project's orphaned inference windows can be removed. MIDI, stems, audio and models are retained.")
             alert.addButton(withTitle:"Close")
             if !inventory.pending && inventory.count>0{alert.addButton(withTitle:"Clear orphaned checkpoints")}
-            guard alert.runModal()==.alertSecondButtonReturn,!busy,current?.id==p.id else{return}
+            guard alert.runModal() == .alertSecondButtonReturn,!busy,current?.id==p.id else{return}
             let count=try MIDICheckpointStorage.clearOrphans(project:root)
             status="Removed "+String(count)+" orphaned MIDI inference windows."
         }catch{status=error.localizedDescription}
@@ -452,9 +452,9 @@ import StudioCore
             let panel=NSSavePanel();panel.nameFieldStringValue=name+".mid"
             guard panel.runModal() == .OK,let destination=panel.url else{return}
             let studioRoot=try StudioPaths.root()
-            try VerifiedExport.copy(source:file,destination:destination,expectedSHA:VerifiedExport.sha256(file),protectedRoot:studioRoot,extension:"mid"){
+            try VerifiedExport.copy(source:file,destination:destination,expectedSHA:VerifiedExport.sha256(file),protectedRoot:studioRoot,extension:"mid",validate:{
                 try AnalysisStore.validateMIDI(file)
-            }
+            })
             status="MIDI exported."
         } catch {status=error.localizedDescription}
     }
@@ -1199,7 +1199,104 @@ import StudioCore
         Text("Tuned profile uses bounded FFT batches and RAM-based thread limits for SW and specialist separation. Real-model parity and physical M4 speed are pending. MDX23C uses verified FP32 CPU; Core ML remains experimental.").font(.caption).foregroundStyle(.secondary)
     }
 
-    var body: some View {
+    @ViewBuilder private var studioControls:some View {
+        if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
+        HStack {
+            Button("Import Audio",action:importSong).disabled(busy)
+            Button("Inspect Audio (BPM / Key)",action:inspectAudio).disabled(busy || current==nil)
+            Button("Save Project") {
+                guard var p=current else {return}
+                do { p.modified=Date();p.editingState=editingSnapshot();try projectStore().save(p);current=p;refresh();status="Project saved." }
+                catch {status=error.localizedDescription}
+            }.disabled(current == nil || busy)
+            Button("Play") { resumePlayback() }.disabled(player == nil)
+            Button("Pause") { pausePlayback() }.disabled(player == nil)
+        }
+        if let p=current {
+            Text(p.name).font(.title2)
+            Text(info).foregroundStyle(.secondary)
+            if let inspection=p.inspection {Text("Estimated BPM: "+(inspection.bpm.map{String(format:"%.1f",$0)} ?? "uncertain")+" · Key: "+(inspection.key ?? "uncertain")).font(.caption)}
+        }
+        originalIdentificationControls
+        Text("Load Project").font(.headline)
+        TextField("Search saved projects",text:$projectSearch)
+        ForEach(projects.filter{projectSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(projectSearch)}) { p in
+            Button {load(p)} label:{Label(p.name,systemImage:current?.id==p.id ? "checkmark.circle.fill":"folder")}.buttonStyle(.link).disabled(busy)
+        }
+        if !recoveryWarnings.isEmpty {
+            DisclosureGroup("Recovery notices ("+String(recoveryWarnings.count)+")") {
+                ForEach(Array(recoveryWarnings.enumerated()),id:\.offset){entry in Text(entry.element).font(.caption).textSelection(.enabled)}
+                Button("Show project files") {
+                    if let p=current,let url=try? projectStore().audioURL(p) {NSWorkspace.shared.activateFileViewerSelecting([url])}
+                }
+            }.foregroundStyle(.orange)
+        }
+        Divider()
+        Text("AI processing stages").font(.headline)
+        separationControls
+
+    }
+    @ViewBuilder private var libraryControls:some View {
+        HStack {
+            Button("Install SoundFont",action:installFonts)
+            Button("Install SF2 Folder",action:installFontFolder)
+            Button("Select All") { selectedFonts=Set(fonts.map(\.id)) }
+            Button("Clear All") { selectedFonts=[] }
+            Button("Uninstall Selected (\(selectedFonts.count))") { confirmRemoval=true }.disabled(selectedFonts.isEmpty)
+        }
+        Text("Maximum 1.5 GB per SF2 · original imported files are preserved").foregroundStyle(.secondary)
+        ForEach(fonts) { font in
+            Toggle(isOn:Binding(get:{selectedFonts.contains(font.id)},set:{value in
+                if value { selectedFonts.insert(font.id) } else { selectedFonts.remove(font.id) }
+            })) { Text(font.name) }
+        }
+    }
+    private var processingControls:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Divider()
+            if let p=jobProgress {
+                Text(p.stage).font(.headline)
+                if p.total>0 {
+                    ProgressView(value:min(1,max(0,Double(p.done)/Double(p.total))))
+                    Text(String(format:"%.0f%% · Stage ETA %.0f sec",100*Double(p.done)/Double(p.total),max(0,p.eta_seconds)))
+                } else {ProgressView().controlSize(.small)}
+            } else if busy {ProgressView().controlSize(.small);Text("Remaining time estimating…").font(.caption)}
+            if let token=jobToken {
+                Button(cancelling ? "Cancelling after current window…" : (activeMIDISource != nil ? "Pause MIDI Batch":"Cancel AI Job")) {token.cancel();cancelling=true}.disabled(cancelling)
+            }
+            if let source=activeMIDISource,busy {
+                HStack {
+                    Button("Preview current source"){playStem(source)}
+                    Button("Pause preview"){pausePlayback()}
+                    Button("Resume preview"){resumePlayback()}
+                }
+                if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
+            }
+            Text(status).textSelection(.enabled)
+        }.padding(.top,8)
+    }
+    @ViewBuilder private var selectedTabControls:some View {
+        if tab == "Studio" {
+            studioControls
+        } else if tab == "Instrument Library" {
+            libraryControls
+        } else {
+            engineSetup
+            Text("Logical CPUs: \(ProcessInfo.processInfo.activeProcessorCount) · Unified memory: \(ProcessInfo.processInfo.physicalMemory / (1024*1024*1024)) GiB")
+        }
+    }
+    private var studioDetail:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:18) {
+                Text("Music Studio Pro").font(.largeTitle.bold())
+                Text("v1.1.7 · Apple Silicon · Development preview").foregroundStyle(.secondary)
+                Divider()
+                selectedTabControls
+            }.disabled(busy)
+            processingControls
+        }.padding(26)
+    }
+    private var navigationContent:some View {
         NavigationSplitView {
             List(selection: $tab) {
                 Label("Studio",systemImage:"waveform").tag("Studio")
@@ -1207,89 +1304,12 @@ import StudioCore
                 Label("AI Engines",systemImage:"cpu").tag("AI Engines")
             }.navigationSplitViewColumnWidth(min: 190,ideal: 215)
         } detail: {
-            ScrollView {
-                VStack(alignment:.leading,spacing:18) {
-                    Text("Music Studio Pro").font(.largeTitle.bold())
-                    Text("v1.1.7 · Apple Silicon · Development preview").foregroundStyle(.secondary)
-                    Divider()
-                    if tab == "Studio" {
-                        if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
-                        HStack {
-                            Button("Import Audio",action:importSong).disabled(busy)
-                            Button("Inspect Audio (BPM / Key)",action:inspectAudio).disabled(busy || current==nil)
-                            Button("Save Project") {
-                                guard var p=current else {return}
-                                do { p.modified=Date();p.editingState=editingSnapshot();try projectStore().save(p);current=p;refresh();status="Project saved." }
-                                catch {status=error.localizedDescription}
-                            }.disabled(current == nil || busy)
-                            Button("Play") { resumePlayback() }.disabled(player == nil)
-                            Button("Pause") { pausePlayback() }.disabled(player == nil)
-                        }
-                        if let p=current {
-                            Text(p.name).font(.title2)
-                            Text(info).foregroundStyle(.secondary)
-                            if let inspection=p.inspection {Text("Estimated BPM: "+(inspection.bpm.map{String(format:"%.1f",$0)} ?? "uncertain")+" · Key: "+(inspection.key ?? "uncertain")).font(.caption)}
-                        }
-                        originalIdentificationControls
-                        Text("Load Project").font(.headline)
-                        TextField("Search saved projects",text:$projectSearch)
-                        ForEach(projects.filter{projectSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(projectSearch)}) { p in
-                            Button {load(p)} label:{Label(p.name,systemImage:current?.id==p.id ? "checkmark.circle.fill":"folder")}.buttonStyle(.link).disabled(busy)
-                        }
-                        if !recoveryWarnings.isEmpty {
-                            DisclosureGroup("Recovery notices ("+String(recoveryWarnings.count)+")") {
-                                ForEach(Array(recoveryWarnings.enumerated()),id:\.offset){entry in Text(entry.element).font(.caption).textSelection(.enabled)}
-                                Button("Show project files") {
-                                    if let p=current,let url=try? projectStore().audioURL(p) {NSWorkspace.shared.activateFileViewerSelecting([url])}
-                                }
-                            }.foregroundStyle(.orange)
-                        }
-                        Divider()
-                        Text("AI processing stages").font(.headline)
-                        separationControls
-                    } else if tab == "Instrument Library" {
-                        HStack {
-                            Button("Install SoundFont",action:installFonts)
-                            Button("Install SF2 Folder",action:installFontFolder)
-                            Button("Select All") { selectedFonts=Set(fonts.map(\.id)) }
-                            Button("Clear All") { selectedFonts=[] }
-                            Button("Uninstall Selected (\(selectedFonts.count))") { confirmRemoval=true }.disabled(selectedFonts.isEmpty)
-                        }
-                        Text("Maximum 1.5 GB per SF2 · original imported files are preserved").foregroundStyle(.secondary)
-                        ForEach(fonts) { font in
-                            Toggle(isOn:Binding(get:{selectedFonts.contains(font.id)},set:{value in
-                                if value { selectedFonts.insert(font.id) } else { selectedFonts.remove(font.id) }
-                            })) { Text(font.name) }
-                        }
-                    } else {
-                        engineSetup
-                        Text("Logical CPUs: \(ProcessInfo.processInfo.activeProcessorCount) · Unified memory: \(ProcessInfo.processInfo.physicalMemory / (1024*1024*1024)) GiB")
-                    }
-                }.disabled(busy)
-                VStack(alignment:.leading,spacing:8) {
-                    Divider()
-                    if let p=jobProgress {
-                        Text(p.stage).font(.headline)
-                        if p.total>0 {
-                            ProgressView(value:min(1,max(0,Double(p.done)/Double(p.total))))
-                            Text(String(format:"%.0f%% · Stage ETA %.0f sec",100*Double(p.done)/Double(p.total),max(0,p.eta_seconds)))
-                        } else {ProgressView().controlSize(.small)}
-                    } else if busy {ProgressView().controlSize(.small);Text("Remaining time estimating…").font(.caption)}
-                    if let token=jobToken {
-                        Button(cancelling ? "Cancelling after current window…" : (activeMIDISource != nil ? "Pause MIDI Batch":"Cancel AI Job")) {token.cancel();cancelling=true}.disabled(cancelling)
-                    }
-                    if let source=activeMIDISource,busy {
-                        HStack {
-                            Button("Preview current source"){playStem(source)}
-                            Button("Pause preview"){pausePlayback()}
-                            Button("Resume preview"){resumePlayback()}
-                        }
-                        if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
-                    }
-                    Text(status).textSelection(.enabled)
-                }.padding(.top,8)
-            }.padding(26)
-        }.task {
+            studioDetail
+        }
+    }
+    var body: some View {
+        navigationContent
+        .task {
             refresh()
             if current==nil,let id=UUID(uuidString:lastProjectID),let p=projects.first(where:{$0.id==id}) {load(p)}
         }

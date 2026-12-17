@@ -19,3 +19,6 @@ Add current-project MIDI checkpoint inventory (window count and bytes), pending 
 
 ## Stage F
 Port Android approved-WAV SHA-256 verification, streaming new-file export, reopened temporary-copy checksum, cancellation, stale approval revalidation and retry without rerender if still valid. Never overwrite an existing output; Mac UI also protects the entire private studio directory. Older mix records without a checksum require a fresh render, not automatic approval. MIDI export likewise uses new-file verified copying. Existing audio and project data are retained. Portable tests exercise tampering with unchanged frame count, cancellation, existing destination protection, private path protection and successful retry. Native ARM64/physical M4 verification remains pending; Stage E run 49954650525 passed, native 49954650591 cancelled.
+
+## Stage F native compile correction
+Portable run 49959545650 passed all suites. Native foundation run 49959545724, job 153991126319, reached Swift compilation but failed at the checkpoint dialog comparison token spacing and main SwiftUI body type-check complexity. Correct the comparison and extract studio/library/progress/detail/navigation subviews without changing feature behavior. Explicitly label MIDI export validation closure. Native re-verification required; no native pass claimed until new workflow result.
