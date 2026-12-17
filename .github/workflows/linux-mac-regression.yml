@@ -2,19 +2,19 @@
 name: Linux comprehensive Mac project diagnostic (CPU only)
 on:
   push:
-    branches: [macos-m4-native]
+    branches: [macos-m4-native, cross-platform-macos-build11]
     paths: ['.github/workflows/linux-mac-regression.yml']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: linux-mac-regression
+  group: linux-mac-regression-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   linux-regression:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 355
     env:
       PYTHONUNBUFFERED: '1'
     steps:
@@ -149,8 +149,13 @@ jobs:
         run: |
           set -o pipefail
           python -m compileall -q macos/engine macos/scripts
-          bash -n macos/scripts/package-app.sh
+          bash -n macos/scripts/package-app.sh macos/scripts/build11-local.sh
+          find macos/Sources macos/Tests -name '*.swift' -print0 | while IFS= read -r -d '' f; do swiftc -frontend -parse "$f"; done
           python macos/scripts/test_offline_runtime.py -v 2>&1 | tee "$REPORTS/offline-unit.txt"
+          python shared/project/tests/test_project_google_login.py 2>&1 | tee "$REPORTS/project-google-unit.txt"
+          python shared/project/tests/fixtures.py "$RUNNER_TEMP/project-fixtures"
+          python shared/project/tests/drive_fixture.py "$RUNNER_TEMP/project-fixtures" "$RUNNER_TEMP/drive-fixture"
+          python shared/project/tests/test_project_drive_storage.py "$RUNNER_TEMP/drive-fixture" "$RUNNER_TEMP" 2>&1 | tee "$REPORTS/project-drive-unit.txt"
           (cd macos/engine && python -m unittest discover -v) 2>&1 | tee "$REPORTS/python-unit.txt"
       - name: All 53 source catalog records and Swift target list
         id: catalog
@@ -183,6 +188,9 @@ jobs:
           PYTHONPATH="$COPY/engine" python -c 'import os; from pathlib import Path; from restore_parity_inputs import download; from specialist_runtime_suite import drive, APK_ID, APK_SHA; download(drive(), APK_ID, Path(os.environ["RUNNER_TEMP"])/"original.apk", APK_SHA)'
           python macos/scripts/restore_verified_assets.py "$RUNNER_TEMP/original.apk" "$RUNNER_TEMP/assets"
           python "$COPY/engine/offline_readiness.py" --apk "$RUNNER_TEMP/original.apk" --assets "$RUNNER_TEMP/assets" > "$REPORTS/linux-asset-readiness.json"
+          cp "$RUNNER_TEMP/assets/private-model-catalog.json" "$RUNNER_TEMP/approved-catalog.json"
+          mkdir -p "$RUNNER_TEMP/verified-drumsep"
+          cp "$RUNNER_TEMP/assets/models/drumsep_v2.onnx" "$RUNNER_TEMP/verified-drumsep/drumsep_v2.onnx"
           rm -rf "$RUNNER_TEMP/assets" "$RUNNER_TEMP/original.apk"
       - name: Download independent wind reference metadata
         id: windmeta
@@ -201,11 +209,31 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
         run: |
-          if [ -f mobile-wind/mobile-wind-archive.json ]; then
-            python macos/engine/restore_parity_inputs.py "$INPUT" mobile-wind/mobile-wind-archive.json
-          else
-            python macos/engine/restore_parity_inputs.py "$INPUT"
-          fi
+          python macos/engine/restore_parity_inputs.py "$INPUT"
+      - name: Restore independent wind reference separately from SW
+        id: windrestore
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' && steps.windmeta.outcome == 'success' }}
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MAC_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MAC_GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.MAC_GOOGLE_REFRESH_TOKEN }}
+        run: |
+          PYTHONPATH=macos/engine python - <<'PY'
+          import json,os,zipfile
+          from pathlib import Path
+          from restore_parity_inputs import download,extract
+          from specialist_runtime_suite import drive
+          root=Path(os.environ["RUNNER_TEMP"])/"wind-independent";root.mkdir()
+          meta=json.loads(Path("mobile-wind/mobile-wind-archive.json").read_text())
+          assert meta["run"]==47995503438
+          archive=root/"wind.zip"
+          download(drive(),meta["id"],archive,meta["sha256"])
+          with zipfile.ZipFile(archive) as z:
+              names=["wind-production.onnx","model-manifest.json","input.f32","spectral.f32","mask.f32","waveform.f32"]
+              assert set(z.namelist())==set(names)
+              extract(z,"",names,root/"wind")
+          archive.unlink()
+          PY
       - name: SW independent six-stem parity and CPU profile performance
         id: sw
         if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
@@ -228,41 +256,26 @@ jobs:
         if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
         timeout-minutes: 10
         run: python "$COPY/engine/desktop_smoke.py" "$INPUT" "$REPORTS/desktop-smoke.json"
-      - name: Real DrumSep multiwindow smoke
-        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+      - name: Real DrumSep multiwindow smoke independent of SW reference
+        if: ${{ !cancelled() && steps.assets.outcome == 'success' }}
         timeout-minutes: 15
-        run: python macos/engine/drumsep.py "$INPUT/drumsep/drumsep_v2.onnx" "$REPORTS/drumsep-smoke.json"
+        run: python macos/engine/drumsep.py "$RUNNER_TEMP/verified-drumsep/drumsep_v2.onnx" "$REPORTS/drumsep-smoke.json"
       - name: Independent wind model parity
-        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.windmeta.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.assets.outcome == 'success' && steps.windrestore.outcome == 'success' }}
         timeout-minutes: 10
-        run: python macos/engine/specialist.py "$INPUT/catalog.json" "$INPUT/wind" "$REPORTS/wind-parity.json"
-      - name: Experimental ONNX graph rewrite and derived CPU parity (not CoreML)
+        run: python macos/engine/specialist.py "$RUNNER_TEMP/approved-catalog.json" "$RUNNER_TEMP/wind-independent/wind" "$REPORTS/wind-parity.json"
+      - name: ONNX CPU graph review, safe candidate and independent/direct parity
+        id: graph
         if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
-          PYTHONPATH="$COPY/engine" python - <<'PY'
-          import json,os,tempfile
-          from pathlib import Path
-          from coreml_graph_opt import build,verified_candidate
-          from roformer import Engine,SW_STEMS,parity
-          root=Path(os.environ["INPUT"])
-          report=Path(os.environ["REPORTS"])/"graph-cpu.json"
-          data={"scope":"Linux CPU-only derived graph test; CoreML and Apple cache not tested"}
-          try:
-              with tempfile.TemporaryDirectory() as tmp:
-                  dest=Path(tmp)/"candidate"
-                  data["rewrite"]=build(root/"sw",dest)
-                  graph,spec=verified_candidate(root/"sw",dest)
-                  engine=Engine.__new__(Engine);engine.stems=SW_STEMS
-                  engine._open(graph,spec,["mask_"+str(i) for i in range(6)],2)
-                  data["parity"]=parity(engine,root/"fixtures")
-                  data["status"]="passed"
-          except Exception as error:
-              data.update(status="rejected",error_type=type(error).__name__,reason=str(error)[:300])
-              raise
-          finally:
-              report.write_text(json.dumps(data,indent=2))
-          PY
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/macos/engine"
+          candidate="$RUNNER_TEMP/graph-candidate"
+          for mode in build original candidate compare; do
+            python macos/scripts/linux_graph_review.py "$mode" "$INPUT/sw" "$INPUT/fixtures" "$REPORTS" "$candidate"
+          done
+          rm -rf "$candidate" "$(dirname "$REPORTS")/private-comparison"
       - name: Real Basic Pitch, PANNs, YAMNet and desktop worker protocols
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.oauth.outcome == 'success' }}
         timeout-minutes: 15
