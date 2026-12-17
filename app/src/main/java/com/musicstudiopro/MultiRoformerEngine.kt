@@ -200,6 +200,8 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
             val reusableMask=if(profile.reuseBuffers) FloatArray(count) else null
             val reusableInput=if(profile.reuseBuffers) direct() else null
             val pcmBytes=if(advanced) ByteArray(4*window) else null
+            // Reuse one interleaved PCM output buffer for all six stems; write each window in bulk.
+            val outputPcm=if(advanced) ByteArray(4*window) else null
             val workspace=if(advanced) RoformerSpectral.Workspace(spec) else null
             val reusableWave=if(advanced) FloatArray(2*window) else null
             android.util.Log.i("SWMemory","Starting SW profile=${profile.name} threads=$threads graph=$graph native=${advanced && NativeAudioDsp.available} neon=${advanced && NativeAudioDsp.neonAvailable}")
@@ -265,8 +267,14 @@ internal class MultiRoformerEngine(private val profile:RuntimeProfile=RuntimePro
                                     val weight=if(start>0 && i<overlap)(i+1f)/(overlap+1f) else 1f
                                     val value=if(weight<1f)tail[k][ch*overlap+i]*(1-weight)+wave[ch*window+i]*weight else wave[ch*window+i]
                                     require(value.isFinite())
-                                    streams[k].writeShort(java.lang.Short.reverseBytes((value.coerceIn(-1f,1f)*32767).roundToInt().toShort()).toInt())
+                                    val sample=(value.coerceIn(-1f,1f)*32767).roundToInt().toShort()
+                                    if(outputPcm!=null) {
+                                        val offset=4*i+2*ch
+                                        outputPcm[offset]=sample.toByte()
+                                        outputPcm[offset+1]=(sample.toInt() shr 8).toByte()
+                                    } else streams[k].writeShort(java.lang.Short.reverseBytes(sample).toInt())
                                 }
+                                if(outputPcm!=null) streams[k].write(outputPcm,0,emit*4)
                                 if(!last) for(ch in 0..1)
                                     wave.copyInto(tail[k],ch*overlap,ch*window+stride,ch*window+window)
                             }
