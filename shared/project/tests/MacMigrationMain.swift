@@ -73,6 +73,17 @@ try check(imported.editingState?.midiGroup.contains(importedPiano)==true,"Group 
 var duplicateRejected=false
 do{_ = try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{_,_,_,_ in font},validateSource:{_ in})}catch{duplicateRejected=true}
 try check(duplicateRejected,"Existing project overwritten")
+let cloudCopy=try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{_,_,_,_ in font},validateSource:{url in try check(try PCMFinalMixer.frames(url)==441,"Invalid source")},cloudOwner:"fixture-cloud-account",copyAsNew:true)
+let copyRoot=importRoot.appendingPathComponent(cloudCopy.id.uuidString)
+try check(cloudCopy.id != imported.id && cloudCopy.name.hasSuffix(" (cloud copy)"),"Cloud copy identity lost")
+try check(try Data(contentsOf:copyRoot.appendingPathComponent(cloudCopy.audioFile))==Data(contentsOf:importedRoot.appendingPathComponent(imported.audioFile)),"Cloud copy audio mismatch")
+try check(try String(contentsOf:copyRoot.appendingPathComponent("cloud-owner"),encoding:.utf8)=="fixture-cloud-account","Cloud copy account lost")
+try check(try FinalMixStore.load(project:copyRoot) != nil && FinalMixStore.load(project:importedRoot) != nil,"Cloud copy changed original mix")
+let originalDirs=try fm.contentsOfDirectory(atPath:importRoot.path).sorted()
+var copyCancelled=false
+do{_ = try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{_,_,_,_ in font},validateSource:{_ in},copyAsNew:true,cancelled:{true})}catch{copyCancelled=true}
+try check(copyCancelled && (try fm.contentsOfDirectory(atPath:importRoot.path).sorted())==originalDirs,"Cancelled cloud copy published")
+print("MAC_CLOUD_KEEP_BOTH PASS")
 let recipe=workspace.appendingPathComponent("mac-recipe")
 try fm.copyItem(at:output,to:recipe)
 var recipeManifest=manifest
