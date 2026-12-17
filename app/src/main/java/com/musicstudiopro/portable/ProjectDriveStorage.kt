@@ -1,0 +1,191 @@
+package com.musicstudiopro.portable
+import org.json.JSONObject
+import org.json.JSONArray
+import java.io.File
+import java.io.RandomAccessFile
+import java.io.FileOutputStream
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.file.Files
+import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
+
+/** Immutable Drive blobs and revision manifests. Never overwrites, shares or deletes. */
+internal class ProjectDriveStorage(private val session:ProjectGoogleSession,private val http:Transport=Https(),private val cancelled:()->Boolean={false}){
+    data class Response(val code:Int,val headers:Map<String,String>,val data:ByteArray){
+        fun header(k:String)=headers.entries.firstOrNull{it.key.equals(k,true)}?.value
+        fun json()=JSONObject(data.toString(Charsets.UTF_8))
+    }
+    interface Transport{fun request(method:String,url:String,token:String,headers:Map<String,String>,body:ByteArray?):Response}
+    class Https:Transport{
+        override fun request(method:String,url:String,token:String,headers:Map<String,String>,body:ByteArray?):Response{
+            val u=URL(url)
+            require(u.protocol=="https" && u.host=="www.googleapis.com" && u.userInfo==null && u.ref==null && u.port in listOf(-1,443) && (u.path.startsWith("/drive/v3/") || u.path=="/upload/drive/v3/files")){"Untrusted Drive endpoint"}
+            val c=u.openConnection() as HttpsURLConnection
+            try{
+                c.requestMethod=method;c.instanceFollowRedirects=false;c.connectTimeout=20000;c.readTimeout=60000
+                c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept-Encoding","identity")
+                headers.forEach{(k,v)->c.setRequestProperty(k,v)}
+                if(body!=null){c.doOutput=true;c.setFixedLengthStreamingMode(body.size);c.outputStream.use{it.write(body)}}
+                val code=c.responseCode
+                val bytes=if(code in 200..299)c.inputStream.use{input->
+                    val out=java.io.ByteArrayOutputStream();val b=ByteArray(65536)
+                    while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=CHUNK+1048576);out.write(b,0,n)}
+                    out.toByteArray()
+                }else ByteArray(0)
+                return Response(code,c.headerFields.filterKeys{it!=null}.mapKeys{it.key!!}.mapValues{it.value.firstOrNull().orEmpty()},bytes)
+            }finally{c.disconnect()}
+        }
+    }
+    companion object{
+        const val API="https://www.googleapis.com/drive/v3/"
+        const val UP="https://www.googleapis.com/upload/drive/v3/files"
+        const val ROOT="Music Studio Pro Projects v1"
+        const val FOLDER="application/vnd.google-apps.folder"
+        const val FIELDS="id,name,mimeType,parents,ownedByMe,shared,trashed,size,sha256Checksum,appProperties"
+        const val CHUNK=4194304
+        const val LIMIT=68719476736L
+        fun sha(b:ByteArray)=hex(MessageDigest.getInstance("SHA-256").digest(b))
+        fun hex(b:ByteArray)=b.joinToString(""){"%02x".format(it.toInt() and 255)}
+        fun q(vararg p:Pair<String,String>)=p.joinToString("&"){URLEncoder.encode(it.first,"UTF-8")+"="+URLEncoder.encode(it.second,"UTF-8")}
+        fun id(s:String)=s.also{require(it.matches(Regex("[A-Za-z0-9_-]{1,200}")))}
+        fun uuid(s:String)=s.also{require(it.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))}
+        fun digest(s:String)=s.also{require(it.matches(Regex("[0-9a-f]{64}")))}
+        fun prop(kind:String)="appProperties has { key='msp_kind' and value='$kind' }"
+        fun rev(p:String,r:String)=uuid(p)+"_"+uuid(r)+".json"
+    }
+    data class Quota(val limit:Long?,val usage:Long)
+    data class Revision(val projectId:String,val revisionId:String)
+    private fun checkCancel(){if(cancelled())throw java.util.concurrent.CancellationException()}
+    private fun call(method:String,url:String,h:Map<String,String> = emptyMap(),b:ByteArray?=null):Response{
+        checkCancel();val r=http.request(method,url,session.accessToken(),h,b)
+        require(r.code!=401){"Google session expired; reconnect"}
+        require(r.code!=403){"Google Drive permission or quota denied"}
+        require(r.code!=429 && r.code !in 500..599){"Drive temporarily unavailable; retry"}
+        return r
+    }
+    private fun json(method:String,url:String,obj:JSONObject?=null):JSONObject{
+        val r=call(method,url,if(obj==null)emptyMap() else mapOf("Content-Type" to "application/json"),obj?.toString()?.toByteArray())
+        require(r.code in 200..299){"Drive request failed"};return r.json()
+    }
+    fun quota():Quota{
+        val a=json("GET",API+"about?"+q("fields" to "user(emailAddress),storageQuota(limit,usage)"))
+        require(a.getJSONObject("user").getString("emailAddress").equals(session.email,true)){"Drive account mismatch"}
+        val v=a.getJSONObject("storageQuota")
+        return Quota(v.optString("limit").takeIf{it.isNotEmpty()}?.toLong(),v.getString("usage").toLong()).also{require(it.usage>=0 && (it.limit==null || it.limit>=0))}
+    }
+    private fun list(filter:String):List<JSONObject>{
+        val result=mutableListOf<JSONObject>();val seen=mutableSetOf<String>();var page=""
+        do{
+            val params=mutableListOf("q" to "trashed = false and $filter","spaces" to "drive","pageSize" to "100","fields" to "nextPageToken,incompleteSearch,files($FIELDS)")
+            if(page.isNotEmpty())params.add("pageToken" to page)
+            val o=json("GET",API+"files?"+q(*params.toTypedArray()))
+            require(!o.optBoolean("incompleteSearch"))
+            val rows=o.getJSONArray("files");for(i in 0 until rows.length())result.add(rows.getJSONObject(i))
+            require(result.size<=20000);page=o.optString("nextPageToken");require(page.isEmpty() || seen.add(page) && seen.size<=300)
+        }while(page.isNotEmpty())
+        return result
+    }
+    private fun privateID(o:JSONObject,parent:String?,name:String,kind:String):String{
+        require(o.getBoolean("ownedByMe") && !o.getBoolean("shared") && !o.getBoolean("trashed") && o.getString("name")==name && o.getJSONObject("appProperties").getString("msp_kind")==kind){"Non-private or unexpected Drive object"}
+        if(parent!=null){val p=o.getJSONArray("parents");require(p.length()==1 && p.getString(0)==parent)}
+        return id(o.getString("id"))
+    }
+    private fun root(create:Boolean):String?{
+        val f=prop("root-v1")+" and mimeType = '$FOLDER'"
+        var rows=list(f)
+        if(rows.isEmpty() && create){
+            json("POST",API+"files?"+q("fields" to FIELDS),JSONObject().put("name",ROOT).put("mimeType",FOLDER).put("appProperties",JSONObject().put("msp_kind","root-v1")))
+            rows=list(f)
+        }
+        require(rows.size<=1){"Duplicate project folders; stop sync"}
+        return rows.firstOrNull()?.let{require(it.getString("mimeType")==FOLDER);privateID(it,null,ROOT,"root-v1")}
+    }
+    private fun find(root:String,name:String,kind:String):JSONObject?{
+        val rows=list("'"+id(root)+"' in parents and name = '$name' and "+prop(kind))
+        require(rows.size<=1){"Duplicate immutable object"}
+        return rows.firstOrNull()?.also{privateID(it,root,name,kind)}
+    }
+    private fun verify(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
+        val fid=privateID(o,root,name,kind)
+        require(o.getString("mimeType")=="application/octet-stream" && o.getString("sha256Checksum")==digest(hash) && o.getString("size").toLong()==size){"Cloud checksum mismatch"}
+        return fid
+    }
+    private fun upload(root:String,name:String,kind:String,file:File,hash:String,size:Long){
+        find(root,name,kind)?.let{verify(it,root,name,kind,hash,size);return}
+        val meta=JSONObject().put("name",name).put("mimeType","application/octet-stream").put("parents",JSONArray(listOf(root))).put("appProperties",JSONObject().put("msp_kind",kind))
+        val r=call("POST",UP+"?"+q("uploadType" to "resumable","fields" to FIELDS),mapOf("Content-Type" to "application/json","X-Upload-Content-Type" to "application/octet-stream","X-Upload-Content-Length" to size.toString()),meta.toString().toByteArray())
+        require(r.code in 200..201)
+        val location=r.header("Location")?:error("Missing upload location")
+        val u=URL(location);require(u.protocol=="https" && u.host=="www.googleapis.com" && u.path=="/upload/drive/v3/files" && u.userInfo==null && u.ref==null && u.port in listOf(-1,443) && u.query.orEmpty().split('&').any{it.startsWith("upload_id=")}){"Untrusted upload location"}
+        RandomAccessFile(file,"r").use{input->
+            require(input.length()==size);var pos=0L
+            while(pos<size){
+                val n=minOf(CHUNK.toLong(),size-pos).toInt();val b=ByteArray(n);input.readFully(b);val end=pos+n-1
+                val ack=call("PUT",location,mapOf("Content-Type" to "application/octet-stream","Content-Range" to "bytes $pos-$end/$size"),b)
+                if(end+1<size)require(ack.code==308 && ack.header("Range")=="bytes=0-$end"){"Incomplete upload acknowledgement"}
+                else{require(ack.code in 200..201);verify(ack.json(),root,name,kind,hash,size)}
+                pos=end+1
+            }
+        }
+    }
+    private fun bounded(m:PortableProjectManifest):Long{var total=0L;for(n in m.assets.values){require(n<=LIMIT-total);total+=n};return total}
+    fun publish(snapshot:File):Revision{
+        val quota=quota();val f=File(snapshot,"manifest.json")
+        require(f.isFile && f.length() in 1..4194304L)
+        val raw=f.readBytes();val m=PortableProjectManifest.decode(raw);bounded(m);m.verifyAssets(snapshot,cancelled)
+        val root=root(true)?:error("Cannot create project folder");val name=rev(m.projectId,m.revisionId);val hash=sha(raw)
+        find(root,name,"revision-v1")?.let{verify(it,root,name,"revision-v1",hash,raw.size.toLong());return Revision(m.projectId,m.revisionId)}
+        var missing=raw.size.toLong()
+        for((h,n) in m.assets){
+            val existing=find(root,"blob-$h","blob-v1")
+            if(existing==null)missing+=n else verify(existing,root,"blob-$h","blob-v1",h,n)
+        }
+        require(quota.limit==null || missing<=quota.limit-quota.usage){"Not enough Drive storage"}
+        for((h,n) in m.assets.toSortedMap())upload(root,"blob-$h","blob-v1",File(snapshot,PortableProjectManifest.assetRelativePath(h)),h,n)
+        quota();require(root(false)==root && sha(f.readBytes())==hash)
+        upload(root,name,"revision-v1",f,hash,raw.size.toLong())
+        return Revision(m.projectId,m.revisionId)
+    }
+    fun revisions():List<Revision>{
+        quota();val root=root(false)?:return emptyList()
+        return list("'$root' in parents and "+prop("revision-v1")).map{o->
+            val name=o.getString("name");val parts=name.removeSuffix(".json").split('_');require(parts.size==2 && rev(parts[0],parts[1])==name)
+            val n=o.getString("size").toLong();require(n in 1..4194304L)
+            verify(o,root,name,"revision-v1",o.getString("sha256Checksum"),n)
+            Revision(parts[0],parts[1])
+        }.also{require(it.distinct().size==it.size)}
+    }
+    private fun download(fid:String,file:File,size:Long,hash:String){
+        val md=MessageDigest.getInstance("SHA-256")
+        FileOutputStream(file).use{out->
+            var pos=0L
+            while(pos<size){
+                val end=minOf(size-1,pos+CHUNK-1)
+                val r=call("GET",API+"files/"+id(fid)+"?alt=media",mapOf("Range" to "bytes=$pos-$end"))
+                require((r.code==206 && r.header("Content-Range")=="bytes $pos-$end/$size" || r.code==200 && pos==0L && end==size-1) && r.data.size.toLong()==end-pos+1){"Invalid download range"}
+                md.update(r.data);out.write(r.data);pos=end+1
+            };out.fd.sync()
+        }
+        require(hex(md.digest())==hash){"Downloaded checksum mismatch"}
+    }
+    fun fetch(project:String,revision:String,destination:File):PortableProjectManifest{
+        quota();val root=root(false)?:error("No cloud project folder")
+        val name=rev(project,revision);val f=find(root,name,"revision-v1")?:error("Revision missing")
+        val size=f.getString("size").toLong();val hash=digest(f.getString("sha256Checksum"));require(size in 1..4194304L)
+        val fid=verify(f,root,name,"revision-v1",hash,size)
+        val dest=destination.absoluteFile;require(!dest.exists() && dest.canonicalFile==dest && dest.parentFile.isDirectory)
+        val stage=Files.createTempDirectory(dest.parentFile.toPath(),".drive-import-").toFile()
+        try{
+            val mf=File(stage,"manifest.json");download(fid,mf,size,hash)
+            val m=PortableProjectManifest.decode(mf.readBytes());require(m.projectId==project && m.revisionId==revision && stage.usableSpace>=bounded(m))
+            check(File(stage,"blobs").mkdir())
+            for((h,n) in m.assets.toSortedMap()){
+                val o=find(root,"blob-$h","blob-v1")?:error("Asset missing")
+                download(verify(o,root,"blob-$h","blob-v1",h,n),File(stage,PortableProjectManifest.assetRelativePath(h)),n,h)
+            }
+            m.verifyAssets(stage,cancelled);quota();require(root(false)==root);checkCancel()
+            Files.move(stage.toPath(),dest.toPath());return m
+        }finally{stage.deleteRecursively()}
+    }
+}
