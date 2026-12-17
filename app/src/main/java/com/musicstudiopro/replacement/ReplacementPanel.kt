@@ -50,6 +50,8 @@ class ReplacementPanel(
     fun bestHistorySnapshot()=bestHistory.toMap()
     fun tracksSnapshot() = session.snapshot()
     fun includedSnapshot() = included.toSet()
+    fun groupSnapshot() = groupSelected.toSet()
+    fun restoreGroup(ids:Set<String>){groupSelected.clear();groupSelected.addAll(ids.intersect(midi.keys));refresh()}
     fun selectionWasVisible() = selectionVisible
     internal fun inheritUnchanged(previous:ReplacementPanel,ids:Set<String>,newIncluded:Set<String>,visible:Boolean) {
         require(previous.disposed && !disposed)

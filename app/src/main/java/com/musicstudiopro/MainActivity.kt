@@ -638,6 +638,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             addView(Button(this@MainActivity).apply { text = "Save Project"; setOnClickListener { saveProject() } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
             addView(Button(this@MainActivity).apply { text = "Load Project"; setOnClickListener { loadProject() } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+            addView(Button(this@MainActivity).apply { text = "Export Project"; setOnClickListener { exportPortable() } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+            addView(Button(this@MainActivity).apply { text = "Import Project"; setOnClickListener { if(!operationBusy())portableImportPicker.launch(arrayOf("application/octet-stream","*/*")) } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
         })
         root.addView(Button(this).apply {
             text="BS-RoFormer acceleration settings"
@@ -776,6 +778,58 @@ class MainActivity : AppCompatActivity() {
     private fun strings(array: org.json.JSONArray): Set<String> =
         (0 until array.length()).map { array.getString(it) }.toSet()
 
+    private var portableExportID:String?=null
+    private val portableImportPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri==null || operationBusy())return@registerForActivityResult
+        advancedBusy=true
+        launchTracked("Import portable project"){
+            val dir=java.nio.file.Files.createTempDirectory(cacheDir.toPath(),"portable-import-").toFile()
+            try{
+                val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                val loaded=withContext(Dispatchers.IO){
+                    val archive=File(dir,"project.msproject")
+                    contentResolver.openInputStream(uri)?.use{input->java.io.FileOutputStream(archive).use{out->
+                        val b=ByteArray(1024*1024);var total=0L
+                        while(true){if(job?.isActive==false)throw java.util.concurrent.CancellationException();val n=input.read(b);if(n<0)break;total+=n;require(total<=64L*1024*1024*1024+4194316L);out.write(b,0,n)}
+                    }}?:error("Cannot open project archive")
+                    val snapshot=File(dir,"snapshot")
+                    com.musicstudiopro.portable.PortableProjectArchive.read(archive,snapshot){job?.isActive==false}
+                    ProjectStore(this@MainActivity).importPortable(snapshot){job?.isActive==false}
+                }
+                status.text="Imported: "+loaded.state.getString("name")+". Use Load Project to continue. Replacement recipes may require rendering again."
+            }catch(e:Exception){status.text=e.message?:"Project import failed"}
+            finally{dir.deleteRecursively();advancedBusy=false}
+        }
+    }
+    private val portableExportPicker=registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
+        val id=portableExportID;portableExportID=null
+        if(uri==null || id==null || operationBusy())return@registerForActivityResult
+        advancedBusy=true
+        launchTracked("Export portable project"){
+            val dir=java.nio.file.Files.createTempDirectory(cacheDir.toPath(),"portable-export-").toFile()
+            try{
+                val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                withContext(Dispatchers.IO){
+                    val snapshot=File(dir,"snapshot");val archive=File(dir,"project.msproject")
+                    ProjectStore(this@MainActivity).stagePortable(id,snapshot){job?.isActive==false}
+                    com.musicstudiopro.portable.PortableProjectArchive.write(snapshot,archive){job?.isActive==false}
+                    contentResolver.openOutputStream(uri,"w")?.use{out->archive.inputStream().buffered().use{input->
+                        val b=ByteArray(1024*1024)
+                        while(true){if(job?.isActive==false)throw java.util.concurrent.CancellationException();val n=input.read(b);if(n<0)break;out.write(b,0,n)}
+                    }}?:error("Cannot create export document")
+                }
+                status.text="Portable project exported."
+            }catch(e:Exception){status.text="Export incomplete; discard the destination and retry. "+(e.message?:"")}
+            finally{dir.deleteRecursively();advancedBusy=false}
+        }
+    }
+    private fun exportPortable(){
+        if(operationBusy())return
+        val id=projectId?:run{status.text="Save Project first.";return}
+        portableExportID=id
+        portableExportPicker.launch("Music-Studio-"+id+".msproject")
+    }
+
     private fun saveProject() {
         val source = selected ?: run { status.text = "Import audio first."; return }
         if (operationBusy()) { status.text = "Finish or pause the current processing step before saving."; return }
@@ -800,6 +854,7 @@ class MainActivity : AppCompatActivity() {
                         })
                         .put("instruments",stringArray(selectedInstruments)).put("midiSelection",stringArray(selectedStems))
                         .put("playbackSelection",stringArray(selectedPlaybackStems))
+                        .put("midiGroup",stringArray(replacementPanel?.groupSnapshot().orEmpty()))
                         .put("models",stringArray(chosenRoformer)).put("useDrum",useDrum)
                         .put("midi",store.encode(completedMidi)).put("session",sessionId.orEmpty())
                         .put("choices",org.json.JSONArray().apply {
@@ -916,6 +971,7 @@ class MainActivity : AppCompatActivity() {
                             renderStemRows(output)
                             showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
                             replacementPanel?.restoreMixSelection(strings(state.getJSONArray("included")),state.optBoolean("mixVisible"))
+                            replacementPanel?.restoreGroup(state.optJSONArray("midiGroup")?.let{strings(it)}.orEmpty())
                         }
                         play.isEnabled=true; identify.isEnabled=true; inspect.isEnabled=true; refreshSeparationButtons()
                         status.text="Project loaded: $projectName" + if (opened.pending != null) " — resume saved MIDI conversion." else if (inspectionReport.isBlank()) "" else "\n$inspectionReport"

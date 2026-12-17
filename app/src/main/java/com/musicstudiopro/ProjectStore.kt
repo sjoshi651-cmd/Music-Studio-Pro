@@ -108,6 +108,54 @@ internal class ProjectStore(private val context: Context) {
         }catch(t:Throwable){destination.deleteRecursively();throw t}
     }
 
+    /** Publish a new project only after the archive and all local records validate.
+     * An existing UUID is never replaced by a manual import. */
+    fun importPortable(snapshot:File,cancelled:()->Boolean={false}):Loaded {
+        val manifestFile=File(snapshot,"manifest.json")
+        require(manifestFile.length() in 1L..4194304L)
+        val portable=com.musicstudiopro.portable.PortableProjectManifest.decode(manifestFile.readBytes())
+        val id=portable.projectId
+        val dir=directory(id)
+        require(!dir.exists()) {"Project already exists; keep both versions until conflict handling is available"}
+        check(root.isDirectory || root.mkdirs())
+        val stage=java.nio.file.Files.createTempDirectory(root.toPath(),".portable-").toFile()
+        val stemRoot=File(context.filesDir,"stems");val midiRoot=File(context.filesDir,"midi")
+        val stemFolder=File(stemRoot,"portable-"+UUID.randomUUID());val midiFolder=File(midiRoot,"portable-"+UUID.randomUUID())
+        var committed=false
+        try {
+            check(stemFolder.mkdirs() && midiFolder.mkdirs())
+            val synthesis=com.musicstudiopro.replacement.InstrumentSynthesis(context)
+            val registry=com.musicstudiopro.soundpacks.ReservedSoundFonts(context)
+            val fonts by lazy { synthesis.soundFonts(cancelled).associateBy{registry.digest(it,cancelled)} }
+            val catalog by lazy { DriveRoformerDownloads.parseCatalog(context.assets.open("private-model-catalog.json").bufferedReader().use{it.readText()}).associate{it.target to it.sha} }
+            val state=com.musicstudiopro.portable.AndroidPortableImport.materialize(snapshot,stage,stemFolder,midiFolder,{encode(it)},
+                { frames,base,other,drums,active -> require(RoformerOnlyPipeline.Output(frames,base,other,drums,active).valid()) {"This refinement layout is not supported by Android; original archive preserved"} },
+                { MidiWriter.isComplete(it) },
+                { digest,_,bank,program ->
+                    val font=fonts[digest] ?: error("Install the exact SoundFont before importing: "+digest)
+                    require(synthesis.presets(font).any{it.bank==bank && it.program==program}) {"Required preset missing"}
+                    font
+                },
+                { target -> catalog[target] ?: error("Unknown specialist target") },cancelled)
+            // Validate original audio through the platform before exposing it in Load Project.
+            val audio=File(stage,"source.audio")
+            android.media.MediaMetadataRetriever().use { retriever ->
+                retriever.setDataSource(audio.absolutePath)
+                require((retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)>0) {"Original audio cannot be decoded"}
+            }
+            if(cancelled())throw java.util.concurrent.CancellationException()
+            val atomic=manifest(stage);val stream=atomic.startWrite()
+            try{stream.write(state.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}
+            catch(t:Throwable){atomic.failWrite(stream);throw t}
+            java.nio.file.Files.move(stage.toPath(),dir.toPath())
+            committed=true
+            return load(id)
+        }finally{
+            stage.deleteRecursively()
+            if(!committed){stemFolder.deleteRecursively();midiFolder.deleteRecursively()}
+        }
+    }
+
     fun encode(files:Map<String,File>):JSONArray=JSONArray().apply {
         for((name,file) in files) {
             require(file.isFile)
