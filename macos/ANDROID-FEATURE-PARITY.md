@@ -22,3 +22,6 @@ Port Android approved-WAV SHA-256 verification, streaming new-file export, reope
 
 ## Stage F native compile correction
 Portable run 49959545650 passed all suites. Native foundation run 49959545724, job 153991126319, reached Swift compilation but failed at the checkpoint dialog comparison token spacing and main SwiftUI body type-check complexity. Correct the comparison and extract studio/library/progress/detail/navigation subviews without changing feature behavior. Explicitly label MIDI export validation closure. Native re-verification required; no native pass claimed until new workflow result.
+
+## Stage G — independent stages and deferred native verification
+Android Other and MDX23C Drums actions now use distinct requests, no rerun of completed parents before reset, pending MIDI guard, and disjoint leaf instrument selection. Existing Mac advanced specialist paths remain available under a separate control. Portable Swift transaction tests and Python validation tests cover these rules. Native compilation and hardware testing deferred by user; existing native workflow entrypoints retained for later manual dispatch. Latest portable compile-correction run 49959986127 passed. Full parity not certified until remaining review and native verification.

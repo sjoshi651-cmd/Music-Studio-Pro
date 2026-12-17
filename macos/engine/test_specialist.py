@@ -12,7 +12,7 @@ class SpecialistTests(unittest.TestCase):
         with self.assertRaises(ValueError):parent_for("../invalid")
     def test_overlap(self):
         validate_targets(["wind","acoustic-guitar","bass"])
-        for names in (["wind","flute"],["strings","violin"],["guitar","electric-guitar"],["vocal","back-vocal"],["bass","bass"]):
+        for names in (["wind","flute"],["strings","violin"],["guitar","electric-guitar"],["vocal","back-vocal"],["bass","bass"],["strings","bowed_strings"],["wind","woodwind"]):
             with self.assertRaises(ValueError):validate_targets(names)
         with self.assertRaises(ValueError):validate_targets(["kick"],True)
     def test_catalog(self):

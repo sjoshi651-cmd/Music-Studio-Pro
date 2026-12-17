@@ -43,6 +43,14 @@ def validate_targets(targets,drumsep=False):
         require(len(entries)<=1 or ("vocal" if p=="vocals" else p) not in entries,"Overlapping full parent and child")
     for t in targets:
         require(not (GROUPS.get(t,set())&set(targets)),"Overlapping group and individual target")
+    def leaves(target):
+        if target not in GROUPS:return {target}
+        return set().union(*(leaves(child) for child in GROUPS[target]))
+    seen=set()
+    for target in sorted(set(targets)&OTHER):
+        instruments=leaves(target)
+        require(not seen.intersection(instruments),"Overlapping specialist group or instrument")
+        seen.update(instruments)
 
 def validate_metadata(catalog):
     """Structural audit only; raw repository metadata does NOT approve a model."""

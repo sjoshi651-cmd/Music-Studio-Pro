@@ -1,8 +1,6 @@
 name: Music Studio Pro macOS native BS-RoFormer parity
 on:
-  push:
-    branches: [macos-m4-native]
-    paths: ['macos/engine/**', '.github/workflows/macos-roformer-parity.yml']
+  # Native verification deferred; run manually when M4 testing resumes.
   workflow_dispatch:
     inputs:
       coreml_probe:

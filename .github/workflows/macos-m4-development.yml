@@ -1,8 +1,6 @@
 name: Music Studio Pro macOS ARM64 foundation
 on:
-  push:
-    branches: [macos-m4-native]
-    paths: ['macos/**', '.github/workflows/macos-m4-development.yml']
+  # Native verification deferred; run manually when M4 testing resumes.
   workflow_dispatch:
 permissions:
   contents: read

@@ -325,16 +325,13 @@ import StudioCore
             stopGroup();player?.stop();player=next;next.play()
         } catch {status=error.localizedDescription}
     }
-    private func startAI(refinement:Bool) {
+    private func startAI(refinement:Bool,stage:SeparationStage = .advanced) {
         guard !busy,let p=current,engineConfigured else{return}
-        guard pendingMIDIBatch==nil else{status="Resume or discard saved MIDI batch before changing stems.";return}
         let previous=refinement ? stems:nil
-        let targets=refinement ? effectiveTargets.sorted():[]
-        let drums=refinement && drumsep
-        if refinement && (previous==nil || (targets.isEmpty && !drums)) {return}
-        if refinement,let problem=specialistProblem {status=problem;return}
-        if !targets.isEmpty && !originalAPKAvailable {status="Choose the readable pinned original release APK under AI Engines.";return}
         do {
+            let request=try SeparationStagePolicy.request(refinement ? stage : .base,active:stems?.active,selected:effectiveTargets,drumSelected:drumsep,pendingMIDI:pendingMIDIBatch != nil)
+            let targets=request.targets,drums=request.drums
+            if !targets.isEmpty && !originalAPKAvailable {status="Choose the readable pinned original release APK under AI Engines.";return}
             let source=try projectStore().audioURL(p)
             let root=source.deletingLastPathComponent()
             guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/desktop_job.py"),FileManager.default.fileExists(atPath:script.path) else {throw StudioError.invalid("Engine resources missing; use the packaged development app")}
@@ -1109,7 +1106,17 @@ import StudioCore
                 Button("Undo / Reset Drums Separation"){resetParent="drums";confirmResetParent=true}
                     .disabled(busy || !RefinementOwnership.refined("drums",active:result.active))
             }
-            Text("Refine from the original six stems").font(.headline)
+            Text("Optional separation stages").font(.headline)
+            let otherComplete=RefinementOwnership.refined("other",active:result.active)
+            let drumsComplete=RefinementOwnership.refined("drums",active:result.active)
+            let otherTargets=effectiveTargets.intersection(DetectedInstrumentPolicy.otherTargets)
+            HStack {
+                Button(otherComplete ? "Other Separation Completed" : "Continue to Other Separation (Optional)"){startAI(refinement:true,stage:.other)}
+                    .disabled(busy || otherComplete || !engineConfigured || !originalAPKAvailable || otherTargets.isEmpty || StudioWorkflow.refinementProblem(otherTargets,drumsep:false) != nil)
+                Button(drumsComplete ? "Drums Separation Completed" : "Continue to Drums Separation (Optional)"){startAI(refinement:true,stage:.drums)}
+                    .disabled(busy || drumsComplete || !engineConfigured)
+            }
+            Text("MDX23C five-stem Drums and Other separation are independent. Reset a completed stage before running it again.").font(.caption)
             Text("Effective specialist targets: "+effectiveTargets.sorted().joined(separator:", ")).font(.caption)
             Toggle("MDX23C 5-Stem (Kick, Snare, Toms, Hi-Hat, Cymbals combined Ride/Crash)",isOn:$drumsep)
             DisclosureGroup("Choose specialist models ("+String(chosenTargets.count)+")") {
@@ -1124,8 +1131,8 @@ import StudioCore
                 }
             }
             if let problem=specialistProblem {Text(problem).font(.caption).foregroundStyle(.orange)}
-            Button("Refine Selected Stems") {startAI(refinement:true)}
-                .disabled(!engineConfigured || (effectiveTargets.isEmpty && !drumsep) || specialistProblem != nil || (!effectiveTargets.isEmpty && !originalAPKAvailable))
+            Button("Advanced Mac Refinement") {startAI(refinement:true)}
+                .disabled(!engineConfigured || (effectiveTargets.isEmpty && !drumsep) || specialistProblem != nil || (!effectiveTargets.isEmpty && !originalAPKAvailable) || (try? SeparationStagePolicy.request(.advanced,active:result.active,selected:effectiveTargets,drumSelected:drumsep,pendingMIDI:pendingMIDIBatch != nil)) == nil)
             Text("Refinement replaces the active list only on success; original stems remain. Wind is parity-tested; other specialist models still need runtime testing.").font(.caption).foregroundStyle(.secondary)
         }
         finalMixControls

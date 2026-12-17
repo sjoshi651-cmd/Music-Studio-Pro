@@ -8,7 +8,7 @@ def replace(s,a,b):
     assert a in s,a
     return s.replace(a,b)
 def write(n,s):(root/n).write_text(s)
-for n in ("RefinementOwnership.swift","Recovery.swift","PCMFinalMixer.swift","StemAnalysis.swift","MIDIBatchCheckpoint.swift","LibraryPreset.swift","GroupChoicePolicy.swift","MIDIGroupPlayback.swift","VerifiedExport.swift"):
+for n in ("RefinementOwnership.swift","Recovery.swift","PCMFinalMixer.swift","StemAnalysis.swift","MIDIBatchCheckpoint.swift","LibraryPreset.swift","GroupChoicePolicy.swift","MIDIGroupPlayback.swift","VerifiedExport.swift","DetectedInstrumentPolicy.swift","SeparationStagePolicy.swift"):
     write(n,(core/n).read_text())
 s=(core/"AIJob.swift").read_text().replace("import AVFoundation\n","")
 s=s[:s.index("    public static func run(source:")]+ "}\n"

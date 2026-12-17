@@ -115,3 +115,17 @@ try reject("Same-size WAV tampering not detected"){_ = try FinalMixStore.load(pr
 try reject("Tampered WAV exported"){try FinalMixStore.export(project:root,destination:cancelledDest)}
 try check(!fm.fileExists(atPath:cancelledDest.path),"Tampered output published")
 print("ANDROID_MAC_VERIFIED_EXPORT PASS")
+
+let otherRequest=try SeparationStagePolicy.request(.other,active:paths,selected:["violin","piano","kick"],drumSelected:true,pendingMIDI:false)
+try check(otherRequest.targets==["violin"] && !otherRequest.drums,"Other separation included unrelated targets")
+let drumRequest=try SeparationStagePolicy.request(.drums,active:paths,selected:["violin"],drumSelected:false,pendingMIDI:false)
+try check(drumRequest.targets.isEmpty && drumRequest.drums,"Drums separation included Other targets")
+var complete=paths
+complete.removeValue(forKey:"drums")
+complete["kick"]="fixture/kick.wav";complete["drums_residual"]="fixture/drums_residual.wav"
+try reject("Repeated drums separation allowed"){_ = try SeparationStagePolicy.request(.drums,active:complete,selected:[],drumSelected:false,pendingMIDI:false)}
+try check(try SeparationStagePolicy.request(.other,active:complete,selected:["violin"],drumSelected:true,pendingMIDI:false)==otherRequest,"Other stage was blocked by completed Drums")
+try reject("Pending batch allowed separation"){_ = try SeparationStagePolicy.request(.drums,active:paths,selected:[],drumSelected:false,pendingMIDI:true)}
+try reject("Overlapping specialist group allowed"){_ = try SeparationStagePolicy.request(.other,active:paths,selected:["wind","flute"],drumSelected:false,pendingMIDI:false)}
+try reject("No base allowed refinement"){_ = try SeparationStagePolicy.request(.other,active:nil,selected:["violin"],drumSelected:false,pendingMIDI:false)}
+print("ANDROID_MAC_INDEPENDENT_SEPARATION PASS")

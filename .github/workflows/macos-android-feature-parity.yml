@@ -7,6 +7,8 @@ on:
       - '.github/scripts/AndroidMacParityMain.swift'
       - '.github/scripts/AndroidMacReplacementMain.swift'
       - '.github/scripts/prepare-build11-stage4-linux.py'
+      - 'macos/engine/specialist.py'
+      - 'macos/engine/test_specialist.py'
       - 'macos/engine/desktop_transcription.py'
       - 'macos/engine/test_desktop_transcription.py'
       - 'macos/Sources/StudioCore/**'
@@ -43,6 +45,7 @@ jobs:
           grep -q 'ANDROID_MAC_REPLACEMENT_PARITY PASS' evidence/replacement.txt
           grep -q 'ANDROID_MAC_CHECKPOINT_STORAGE PASS' evidence/replacement.txt
           grep -q 'ANDROID_MAC_VERIFIED_EXPORT PASS' evidence/replacement.txt
+          grep -q 'ANDROID_MAC_INDEPENDENT_SEPARATION PASS' evidence/replacement.txt
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -50,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -r macos/engine/requirements.txt
-          (cd macos/engine && python -m unittest -v test_desktop_transcription) 2>&1 | tee evidence/identification-protocol.txt
+          (cd macos/engine && python -m unittest -v test_desktop_transcription test_specialist) 2>&1 | tee evidence/identification-protocol.txt
       - name: Parse all Mac Swift sources (not native type checking)
         run: |
           set -euo pipefail

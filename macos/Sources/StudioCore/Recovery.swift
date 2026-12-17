@@ -58,6 +58,17 @@ public enum StudioWorkflow {
         if drumsep && !targets.isDisjoint(with:["drums","hh","kick","snare","toms"]) {
             return "Choose DrumSep or drum specialist models, not both."
         }
+        // Android validates disjoint leaf instruments, including two overlapping groups.
+        func leaves(_ target:String)->Set<String>{
+            guard DetectedInstrumentPolicy.groupOther.contains(target),let children=groups[target] else{return [target]}
+            return children.reduce(into:Set<String>()){$0.formUnion(leaves($1))}
+        }
+        var seen=Set<String>()
+        for target in targets.intersection(DetectedInstrumentPolicy.otherTargets).sorted(){
+            let instruments=leaves(target)
+            if !seen.isDisjoint(with:instruments){return "Overlapping specialist group or instrument: "+target}
+            seen.formUnion(instruments)
+        }
         for parent in groups.keys.sorted() where targets.contains(parent) {
             if let overlap=groups[parent]?.intersection(targets).sorted().first {
                 return "Choose either "+parent+" or "+overlap+" to avoid overlapping tracks."
