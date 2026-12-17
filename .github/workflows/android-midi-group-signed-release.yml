@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/android-midi-group-signed-release.yml'
       - 'app/src/main/java/com/musicstudiopro/MultiRoformerEngine.kt'
+      - 'app/src/main/cpp/audio_dsp.cpp'
+      - '.github/scripts/sw-native-benchmark.sh'
   workflow_dispatch:
 permissions:
   contents: read
@@ -530,6 +532,8 @@ jobs:
           path: |
             runtime-diagnostics/final-release.json
             runtime-diagnostics/test-groups.tsv
+            runtime-diagnostics/sw-benchmark/comparison.json
+            runtime-diagnostics/release-gate-status.txt
             runtime-diagnostics/test-inventory.json
             runtime-diagnostics/**/coverage.json
             ${{ runner.temp }}/apk-signature.txt
