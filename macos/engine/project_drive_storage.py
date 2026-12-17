@@ -109,8 +109,8 @@ class Drive:
         root=self._root(True);check(root is not None);name=rev(p["projectId"],p["revisionId"]);h=sha(raw)
         result=dict(projectId=p["projectId"],revisionId=p["revisionId"])
         existing=self._find(root,name,"revision-v1")
-        if existing is not None:self._verify(existing,root,name,"revision-v1",h,len(raw));return result
-        missing=len(raw)
+        if existing is not None:self._verify(existing,root,name,"revision-v1",h,len(raw))
+        missing=len(raw) if existing is None else 0
         for key,n in assets.items():
             o=self._find(root,"blob-"+key,"blob-v1")
             if o is None:missing+=n
