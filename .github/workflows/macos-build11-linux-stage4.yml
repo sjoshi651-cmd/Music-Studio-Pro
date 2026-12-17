@@ -1,7 +1,7 @@
 name: Mac Build 11 Linux aggregate transactions, FluidSynth and packaging preflight
 on:
   push:
-    branches: [macos-m4-native]
+    branches: [macos-m4-native, cross-platform-macos-build11]
     paths: ['.github/workflows/macos-build11-linux-stage4.yml']
   workflow_dispatch:
 permissions:
