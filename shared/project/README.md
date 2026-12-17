@@ -17,3 +17,6 @@ Source stores the original filename and content hash. separation stores all six 
 6. Portable and actual Android regression, native Mac ARM64/CoreML/physical M4 final verification together, signed APK/DMG candidates only after gates.
  
 Phase 1 does not expose a working sync button or migrate existing projects yet. Linux test fixtures are synthetic bytes, not audio inference or native GUI acceptance. Do not mark full cross-platform sync complete. Existing local formats remain readable by unchanged code. No cloud credentials or account email in repository.
+
+## Phase 2/3 migration candidates
+Android ProjectStore.stagePortable uses validated legacy stems/MIDI, resolves model catalog hashes to logical target names and exact permitted SoundFont file identity. Mac MacLegacyMigration.snapshot uses existing typed stores. Independent staging copies bytes, verifies each digest and publishes manifest last. Legacy Android replacement recipes without a persisted aligned render require fresh rendering; old group/final mix fields not saved cannot be reconstructed. Neither adapter transfers incompatible per-window checkpoints yet; original on-device caches remain. Missing font causes explicit migration failure rather than substitution. No live sync or native import yet. New revision ancestry currently starts empty; persistent revision lineage is later sync work.
