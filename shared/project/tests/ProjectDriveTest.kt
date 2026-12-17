@@ -17,13 +17,27 @@ private class FakeDrive:ProjectDriveStorage.Transport{
     var untrusted=false
     var badAck=false
     var uploads=0
+    var metadataReads=0
+    var partialAck=false
+    var detectedMime=false
+    var wrongSha=false
+    var wrongSize=false
+    var nativeObject=false
+    var delayedSha=false
+    private val seenMetadata=mutableSetOf<String>()
     private var meta:JSONObject?=null
     private var buffer=ByteArrayOutputStream()
     private fun response(code:Int,body:JSONObject=JSONObject(),headers:Map<String,String> = emptyMap())=ProjectDriveStorage.Response(code,headers,body.toString().toByteArray())
     private fun add(o:JSONObject,b:ByteArray?):JSONObject{
         val id="id"+(rows.size+1)
         o.put("id",id).put("ownedByMe",true).put("shared",false).put("trashed",false)
-        if(b!=null){o.put("size",b.size.toString()).put("sha256Checksum",ProjectDriveStorage.sha(b));blobs[id]=b;commits.add(o.getJSONObject("appProperties").getString("msp_kind"))}
+        if(b!=null){
+            val kind=o.getJSONObject("appProperties").getString("msp_kind")
+            o.put("size",(b.size+if(wrongSize)1 else 0).toString()).put("sha256Checksum",if(wrongSha)"0".repeat(64) else ProjectDriveStorage.sha(b))
+            if(detectedMime)o.put("mimeType",if(kind=="revision-v1")"application/json" else "audio/wav")
+            if(nativeObject)o.put("mimeType","application/vnd.google-apps.document")
+            blobs[id]=b;commits.add(kind)
+        }
         rows[id]=o;return o
     }
     override fun request(method:String,url:String,token:String,headers:Map<String,String>,body:ByteArray?):ProjectDriveStorage.Response{
@@ -49,7 +63,8 @@ private class FakeDrive:ProjectDriveStorage.Transport{
             val start=range.groupValues[1].toInt();val end=range.groupValues[2].toInt();val total=range.groupValues[3].toInt()
             check(start==buffer.size() && body!!.size==end-start+1);buffer.write(body)
             if(end+1<total)return response(308,headers=mapOf("Range" to if(badAck)"bytes=0-0" else "bytes=0-$end"))
-            return response(200,add(meta!!,buffer.toByteArray()))
+            val row=add(meta!!,buffer.toByteArray())
+            return response(200,if(partialAck)JSONObject().put("id",row.getString("id")).put("sha256Checksum","0".repeat(64)) else row)
         }
         if(method=="GET" && query["alt"]=="media"){
             val b=blobs.getValue(u.path.substringAfterLast('/'))
@@ -57,6 +72,12 @@ private class FakeDrive:ProjectDriveStorage.Transport{
             val start=r.groupValues[1].toInt();val end=r.groupValues[2].toInt();val data=b.copyOfRange(start,end+1)
             if(tamper)data[0]=(data[0].toInt() xor 1).toByte()
             return ProjectDriveStorage.Response(206,mapOf("Content-Range" to "bytes $start-$end/"+b.size),data)
+        }
+        if(method=="GET" && u.path.startsWith("/drive/v3/files/")){
+            metadataReads++
+            val fid=u.path.substringAfterLast('/');val row=JSONObject(rows.getValue(fid).toString())
+            if(delayedSha && seenMetadata.add(fid))row.remove("sha256Checksum")
+            return response(200,row)
         }
         error("Unexpected fake request")
     }
@@ -85,6 +106,16 @@ fun projectDriveTest(snapshot:File,workspace:File){
     reject{ProjectDriveStorage(session,FakeDrive().apply{untrusted=true}).publish(snapshot)}
     reject{ProjectDriveStorage(session,FakeDrive(),{true}).publish(snapshot)}
     val b=FakeDrive().apply{badAck=true};reject{ProjectDriveStorage(session,b).publish(snapshot)};check(b.commits.none{it=="revision-v1"})
+    val classified=FakeDrive().apply{partialAck=true;detectedMime=true;delayedSha=true}
+    val corrected=ProjectDriveStorage(session,classified)
+    val cr=corrected.publish(snapshot);check(classified.metadataReads>=classified.commits.size*2)
+    check(corrected.catalog().single().revisionId==cr.revisionId)
+    corrected.fetch(cr.projectId,cr.revisionId,File(workspace,"drive-kotlin-classified"))
+    for(bad in listOf(FakeDrive().apply{wrongSha=true},FakeDrive().apply{wrongSize=true},FakeDrive().apply{nativeObject=true})){
+        reject{ProjectDriveStorage(session,bad).publish(snapshot)}
+        check(bad.commits.none{it=="revision-v1"})
+    }
+    println("ANDROID_DRIVE_FRESH_METADATA PASS; partial completion, delayed SHA, MIME classification, strict hash/size/native-type rejection")
     println("ANDROID_MANUAL_CLOUD_POLICY PASS; verified catalog and account isolation")
     println("ANDROID_PRIVATE_DRIVE_STORAGE PASS; account, quota, chunk acknowledgement, immutable reuse, manifest-last, integrity, no overwrite")
 }

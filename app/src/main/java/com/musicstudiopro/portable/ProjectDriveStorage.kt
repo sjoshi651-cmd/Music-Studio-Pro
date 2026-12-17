@@ -107,10 +107,60 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
         require(rows.size<=1){"Duplicate immutable object"}
         return rows.firstOrNull()?.also{privateID(it,root,name,kind)}
     }
-    private fun verify(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
+    // Drive may classify stored byte files by content. Never accept native Docs, shortcuts,
+    // folders or an invalid MIME type; content identity is the exact SHA-256 and byte count.
+    private fun binaryMime(o:JSONObject):Boolean {
+        val mime=o.optString("mimeType").lowercase(java.util.Locale.ROOT)
+        return mime.matches(Regex("[a-z0-9!#    private fun verify(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
         val fid=privateID(o,root,name,kind)
         require(o.getString("mimeType")=="application/octet-stream" && o.getString("sha256Checksum")==digest(hash) && o.getString("size").toLong()==size){"Cloud checksum mismatch"}
         return fid
+    }^_.+-]+/[a-z0-9!#    private fun verify(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
+        val fid=privateID(o,root,name,kind)
+        require(o.getString("mimeType")=="application/octet-stream" && o.getString("sha256Checksum")==digest(hash) && o.getString("size").toLong()==size){"Cloud checksum mismatch"}
+        return fid
+    }^_.+-]+")) && !mime.startsWith("application/vnd.google-apps.")
+    }
+    private fun metadata(fid:String):JSONObject {
+        val safe=id(fid)
+        return json("GET",API+"files/"+safe+"?"+q("fields" to FIELDS)).also{
+            require(it.getString("id")==safe){"Drive metadata identity mismatch"}
+        }
+    }
+    private fun completeMetadata(o:JSONObject):Boolean =
+        o.optString("sha256Checksum").matches(Regex("[0-9a-fA-F]{64}")) &&
+        o.optString("size").toLongOrNull()!=null
+    private fun freshMetadata(fid:String):JSONObject {
+        var row=metadata(fid)
+        for(delay in listOf(250L,1000L,2000L)){
+            if(completeMetadata(row))break
+            checkCancel();Thread.sleep(delay);checkCancel();row=metadata(fid)
+        }
+        return row
+    }
+    private fun verifiedBytes(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
+        val fid=privateID(o,root,name,kind)
+        require(binaryMime(o)){"Drive object is not a stored binary file"}
+        val actual=o.optString("sha256Checksum").lowercase(java.util.Locale.ROOT)
+        require(actual.matches(Regex("[0-9a-f]{64}"))){"Drive SHA-256 metadata unavailable"}
+        require(actual==digest(hash)){"Cloud SHA-256 mismatch"}
+        val count=o.optString("size").toLongOrNull()
+        require(count!=null){"Drive size metadata unavailable"}
+        require(count==size){"Cloud file size mismatch"}
+        return fid
+    }
+    private fun verify(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
+        val fid=privateID(o,root,name,kind)
+        val actual=o.optString("sha256Checksum").lowercase(java.util.Locale.ROOT)
+        val row=if(binaryMime(o) && actual==digest(hash) && o.optString("size").toLongOrNull()==size)o else freshMetadata(fid)
+        return verifiedBytes(row,root,name,kind,hash,size)
+    }
+    private fun revisionMetadata(o:JSONObject):JSONObject =
+        if(completeMetadata(o) && binaryMime(o))o else freshMetadata(id(o.getString("id")))
+    private fun checksum(o:JSONObject):String {
+        val hash=o.optString("sha256Checksum").lowercase(java.util.Locale.ROOT)
+        require(hash.matches(Regex("[0-9a-f]{64}"))){"Drive SHA-256 metadata unavailable"}
+        return hash
     }
     private fun upload(root:String,name:String,kind:String,file:File,hash:String,size:Long){
         find(root,name,kind)?.let{verify(it,root,name,kind,hash,size);return}
@@ -125,7 +175,13 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
                 val n=minOf(CHUNK.toLong(),size-pos).toInt();val b=ByteArray(n);input.readFully(b);val end=pos+n-1
                 val ack=call("PUT",location,mapOf("Content-Type" to "application/octet-stream","Content-Range" to "bytes $pos-$end/$size"),b)
                 if(end+1<size)require(ack.code==308 && ack.header("Range")=="bytes=0-$end"){"Incomplete upload acknowledgement"}
-                else{require(ack.code in 200..201);verify(ack.json(),root,name,kind,hash,size)}
+                else{
+                    require(ack.code in 200..201)
+                    // Completion response can be partial/stale. Read independent metadata
+                    // from the authenticated Drive API, then require exact byte identity.
+                    val fid=id(ack.json().getString("id"))
+                    verifiedBytes(freshMetadata(fid),root,name,kind,hash,size)
+                }
                 pos=end+1
             }
         }
@@ -151,10 +207,11 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     }
     fun revisions():List<Revision>{
         quota();val root=root(false)?:return emptyList()
-        return list("'$root' in parents and "+prop("revision-v1")).map{o->
+        return list("'$root' in parents and "+prop("revision-v1")).map{entry->
+            val o=revisionMetadata(entry)
             val name=o.getString("name");val parts=name.removeSuffix(".json").split('_');require(parts.size==2 && rev(parts[0],parts[1])==name)
             val n=o.getString("size").toLong();require(n in 1..4194304L)
-            verify(o,root,name,"revision-v1",o.getString("sha256Checksum"),n)
+            verify(o,root,name,"revision-v1",checksum(o),n)
             Revision(parts[0],parts[1])
         }.also{require(it.distinct().size==it.size)}
     }
@@ -164,8 +221,8 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
         val root=root(false)?:return emptyList()
         val rows=revisions.map{r->
             val name=rev(r.projectId,r.revisionId)
-            val o=find(root,name,"revision-v1")?:error("Revision disappeared")
-            val size=o.getString("size").toLong();val hash=digest(o.getString("sha256Checksum"));require(size in 1..4194304L)
+            val o=revisionMetadata(find(root,name,"revision-v1")?:error("Revision disappeared"))
+            val size=o.getString("size").toLong();val hash=checksum(o);require(size in 1..4194304L)
             val fid=verify(o,root,name,"revision-v1",hash,size)
             val data=call("GET",API+"files/"+fid+"?alt=media",mapOf("Range" to "bytes=0-"+(size-1)))
             require((data.code==200 || data.code==206 && data.header("Content-Range")=="bytes 0-"+(size-1)+"/"+size) && data.data.size.toLong()==size && sha(data.data)==hash)
@@ -191,8 +248,8 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     }
     fun fetch(project:String,revision:String,destination:File):PortableProjectManifest{
         quota();val root=root(false)?:error("No cloud project folder")
-        val name=rev(project,revision);val f=find(root,name,"revision-v1")?:error("Revision missing")
-        val size=f.getString("size").toLong();val hash=digest(f.getString("sha256Checksum"));require(size in 1..4194304L)
+        val name=rev(project,revision);val f=revisionMetadata(find(root,name,"revision-v1")?:error("Revision missing"))
+        val size=f.getString("size").toLong();val hash=checksum(f);require(size in 1..4194304L)
         val fid=verify(f,root,name,"revision-v1",hash,size)
         val dest=destination.absoluteFile;require(!dest.exists() && dest.canonicalFile==dest && dest.parentFile.isDirectory)
         val stage=Files.createTempDirectory(dest.parentFile.toPath(),".drive-import-").toFile()
