@@ -56,6 +56,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     }
     data class Quota(val limit:Long?,val usage:Long)
     data class Revision(val projectId:String,val revisionId:String)
+    data class CatalogEntry(val projectId:String,val revisionId:String,val name:String,val modifiedMs:Long)
     private fun checkCancel(){if(cancelled())throw java.util.concurrent.CancellationException()}
     private fun call(method:String,url:String,h:Map<String,String> = emptyMap(),b:ByteArray?=null):Response{
         checkCancel();val r=http.request(method,url,session.accessToken(),h,b)
@@ -156,6 +157,24 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             verify(o,root,name,"revision-v1",o.getString("sha256Checksum"),n)
             Revision(parts[0],parts[1])
         }.also{require(it.distinct().size==it.size)}
+    }
+    /** Bounded, checksum-verified manifest-only listing. No audio is downloaded. */
+    fun catalog():List<CatalogEntry>{
+        val revisions=revisions();require(revisions.size<=200){"Cloud catalog exceeds 200 revisions; pagination UI is not ready"}
+        val root=root(false)?:return emptyList()
+        val rows=revisions.map{r->
+            val name=rev(r.projectId,r.revisionId)
+            val o=find(root,name,"revision-v1")?:error("Revision disappeared")
+            val size=o.getString("size").toLong();val hash=digest(o.getString("sha256Checksum"));require(size in 1..4194304L)
+            val fid=verify(o,root,name,"revision-v1",hash,size)
+            val data=call("GET",API+"files/"+fid+"?alt=media",mapOf("Range" to "bytes=0-"+(size-1)))
+            require((data.code==200 || data.code==206 && data.header("Content-Range")=="bytes 0-"+(size-1)+"/"+size) && data.data.size.toLong()==size && sha(data.data)==hash)
+            val m=PortableProjectManifest.decode(data.data);require(m.projectId==r.projectId && m.revisionId==r.revisionId)
+            val p=JSONObject(m.json)
+            CatalogEntry(r.projectId,r.revisionId,p.getString("name"),p.getLong("modifiedMs"))
+        }
+        quota();require(root(false)==root)
+        return rows.sortedWith(compareByDescending<CatalogEntry>{it.modifiedMs}.thenBy{it.revisionId})
     }
     private fun download(fid:String,file:File,size:Long,hash:String){
         val md=MessageDigest.getInstance("SHA-256")

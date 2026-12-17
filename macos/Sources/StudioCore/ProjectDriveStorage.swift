@@ -5,6 +5,7 @@ import Foundation
 public enum ProjectDriveStorage {
     public struct Quota:Decodable,Sendable {public let limit:Int64?;public let usage:Int64}
     public struct Revision:Decodable,Equatable,Sendable {public let projectId:String;public let revisionId:String}
+    public struct CatalogEntry:Decodable,Equatable,Sendable,Identifiable {public let projectId:String;public let revisionId:String;public let name:String;public let modifiedMs:Int64;public var id:String{projectId+":"+revisionId}}
     private struct Reply<T:Decodable>:Decodable {let ok:Bool;let result:T?}
     private static func run<T:Decodable>(_ type:T.Type,session:ProjectGoogleSession,python:URL,script:URL,cancelFlag:URL,config:[String:Any])throws->T{
         guard FileManager.default.isExecutableFile(atPath:python.path),FileManager.default.fileExists(atPath:script.path) else{throw PortableProjectManifest.Invalid.field("Missing Drive worker or runtime")}
@@ -27,6 +28,11 @@ public enum ProjectDriveStorage {
     }
     public static func revisions(session:ProjectGoogleSession,python:URL,script:URL,cancelFlag:URL)throws->[Revision]{
         try run([Revision].self,session:session,python:python,script:script,cancelFlag:cancelFlag,config:["mode":"list"])
+    }
+    public static func catalog(session:ProjectGoogleSession,python:URL,script:URL,cancelFlag:URL)throws->[CatalogEntry]{
+        let rows=try run([CatalogEntry].self,session:session,python:python,script:script,cancelFlag:cancelFlag,config:["mode":"catalog"])
+        guard rows.count<=200,Set(rows.map{$0.id}).count==rows.count,rows.allSatisfy({UUID(uuidString:$0.projectId) != nil && UUID(uuidString:$0.revisionId) != nil && !$0.name.isEmpty && $0.name.utf8.count<=400 && $0.modifiedMs>=0 && $0.modifiedMs<=9_007_199_254_740_991}) else{throw PortableProjectManifest.Invalid.field("Invalid cloud catalog")}
+        return rows
     }
     public static func publish(snapshot:URL,session:ProjectGoogleSession,python:URL,script:URL,cancelFlag:URL)throws->Revision{
         let m=try PortableProjectManifest.decode(Data(contentsOf:snapshot.appendingPathComponent("manifest.json")))

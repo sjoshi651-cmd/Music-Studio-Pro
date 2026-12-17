@@ -127,6 +127,26 @@ class Drive:
             name=o["name"];p,r=name.removesuffix(".json").split("_");check(rev(p,r)==name)
             n=int(o["size"]);check(0<n<=4194304);self._verify(o,root,name,"revision-v1",o["sha256Checksum"],n);rows.append(dict(projectId=p,revisionId=r))
         check(len({(r["projectId"],r["revisionId"]) for r in rows})==len(rows));return rows
+    def catalog(self):
+        revisions=self.revisions();check(len(revisions)<=200,"Cloud catalog exceeds 200 revisions")
+        root=self._root(False)
+        if root is None:return []
+        rows=[]
+        for r in revisions:
+            name=rev(r["projectId"],r["revisionId"]);o=self._find(root,name,"revision-v1");check(o is not None)
+            n=int(o["size"]);h=digest(o["sha256Checksum"]);check(0<n<=4194304)
+            fid=self._verify(o,root,name,"revision-v1",h,n)
+            s,headers,b=self._call("GET",API+"files/"+fid+"?alt=media",{"Range":f"bytes=0-{n-1}"})
+            check((s==200 or s==206 and headers.get("content-range")==f"bytes 0-{n-1}/{n}") and len(b)==n and sha(b)==h)
+            p,_=self._manifest(b)
+            check(p["projectId"]==r["projectId"] and p["revisionId"]==r["revisionId"])
+            # Full schema checked by native Swift import. Display metadata is bounded and sanitized.
+            title=p["name"];modified=p["modifiedMs"]
+            check(isinstance(title,str) and 0<len(title.encode())<=400 and not any(ord(c)<32 or ord(c)==127 for c in title))
+            check(type(modified) is int and 0<=modified<=9007199254740991)
+            rows.append(dict(**r,name=title,modifiedMs=modified))
+        self.quota();check(self._root(False)==root)
+        return sorted(rows,key=lambda r:(-r["modifiedMs"],r["revisionId"]))
     def _download(self,fid,file,n,h):
         md=hashlib.sha256();pos=0
         with file.open("xb") as out:
@@ -161,6 +181,7 @@ if __name__=="__main__":
         mode=c["mode"]
         if mode=="quota":r=d.quota()
         elif mode=="list":r=d.revisions()
+        elif mode=="catalog":r=d.catalog()
         elif mode=="publish":r=d.publish(Path(c["snapshot"]))
         elif mode=="download":r=d.download(c["project"],c["revision"],Path(c["snapshot"]))
         else:raise ValueError("Invalid operation")

@@ -4,7 +4,7 @@ import Foundation
 /// are generated locally. No imported path is ever executed or used for file access.
 public enum MacPortableImport {
     public static func materialize(snapshot:URL,projectRoot:URL,resolveFont:(String,URL?,Int,Int)throws->URL,
-        validateSource:(URL)throws->Void,cancelled:()->Bool={false})throws->SongProject{
+        validateSource:(URL)throws->Void,cloudOwner:String?=nil,cancelled:()->Bool={false})throws->SongProject{
         let fm=FileManager.default
         let manifestURL=snapshot.appendingPathComponent("manifest.json")
         guard let n=try manifestURL.resourceValues(forKeys:[.fileSizeKey]).fileSize,n>0,n<=4*1024*1024 else{throw StudioError.invalid("Invalid portable manifest size")}
@@ -148,6 +148,7 @@ public enum MacPortableImport {
         try write(project,"project.json")
         try manifest.data.write(to:stage.appendingPathComponent("portable-import.json"),options:.withoutOverwriting)
         if cancelled(){throw CancellationError()}
+        if let owner=cloudOwner{try ProjectCloudOwner.bind(directory:stage,subject:owner)}
         try fm.moveItem(at:stage,to:final)
         return project
     }

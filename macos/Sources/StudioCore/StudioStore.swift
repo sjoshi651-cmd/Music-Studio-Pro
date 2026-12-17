@@ -93,8 +93,11 @@ public final class ProjectStore {
             return p
         }
     }
-    public func importPortable(snapshot:URL,resolveFont:(String,URL?,Int,Int)throws->URL,cancelled:()->Bool={false})throws->SongProject {
-        try MacPortableImport.materialize(snapshot:snapshot,projectRoot:root,resolveFont:resolveFont,validateSource:{_ = try AudioInfo(url:$0)},cancelled:cancelled)
+    public func bindCloudOwner(_ id:UUID,subject:String)throws{
+        _=try load(id);try ProjectCloudOwner.bind(directory:folder(id),subject:subject)
+    }
+    public func importPortable(snapshot:URL,resolveFont:(String,URL?,Int,Int)throws->URL,cloudOwner:String?=nil,cancelled:()->Bool={false})throws->SongProject {
+        try MacPortableImport.materialize(snapshot:snapshot,projectRoot:root,resolveFont:resolveFont,validateSource:{_ = try AudioInfo(url:$0)},cloudOwner:cloudOwner,cancelled:cancelled)
     }
     public func list() throws -> [SongProject] {
         try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
