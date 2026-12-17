@@ -2,7 +2,9 @@ name: Android v1.1.7 cross-platform full regression and signed APK
 on:
   push:
     branches: [cross-platform-android-v117]
-    paths: ['.github/workflows/android-midi-group-signed-release.yml']
+    paths:
+      - '.github/workflows/android-midi-group-signed-release.yml'
+      - 'app/src/main/java/com/musicstudiopro/MultiRoformerEngine.kt'
   workflow_dispatch:
 permissions:
   contents: read
