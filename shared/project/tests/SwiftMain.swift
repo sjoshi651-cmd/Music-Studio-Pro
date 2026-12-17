@@ -1,6 +1,7 @@
 import Foundation
 let a=CommandLine.arguments
 do {
+    if a[1]=="google-policy"{try projectGoogleTest();exit(0)}
     if a[1]=="pack" || a[1]=="cancel-pack" {try PortableProjectArchive.write(directory:URL(fileURLWithPath:a[2]),destination:URL(fileURLWithPath:a[3]),cancelled:{a[1]=="cancel-pack"});exit(0)}
     if a[1]=="unpack" || a[1]=="cancel-unpack" {try PortableProjectArchive.read(source:URL(fileURLWithPath:a[2]),destination:URL(fileURLWithPath:a[3]),cancelled:{a[1]=="cancel-unpack"});exit(0)}
     let m=try PortableProjectManifest.decode(Data(contentsOf:URL(fileURLWithPath:a[1])))
