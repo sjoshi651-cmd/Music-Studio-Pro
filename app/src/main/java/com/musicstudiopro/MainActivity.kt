@@ -430,6 +430,21 @@ class MainActivity : AppCompatActivity() {
             finally{advancedBusy=false}
         }
     }
+    private fun showProjectDriveQuota(){
+        if(operationBusy())return
+        val session=projectGoogle?.takeIf{it.active()}?:run{status.text="Connect the project Google account first.";return}
+        advancedBusy=true
+        launchTracked("Check project Drive storage"){
+            try{
+                val quota=withContext(Dispatchers.IO){com.musicstudiopro.portable.ProjectDriveStorage(session).quota()}
+                val formatter=java.text.DecimalFormat("0.00")
+                val used=formatter.format(quota.usage/1073741824.0)
+                val available=quota.limit?.let{formatter.format((it-quota.usage).coerceAtLeast(0)/1073741824.0)+" GiB available"}?:"Storage limit not reported"
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Project Google Drive storage").setMessage(session.email+"\n"+used+" GiB used across Google services\n"+available).setPositiveButton("Close",null).show()
+            }catch(e:Exception){status.text="Drive storage check failed; verify account authorization and network."}
+            finally{advancedBusy=false}
+        }
+    }
     private fun showProjectGoogle(){
         if(operationBusy())return
         val input=EditText(this).apply{setSingleLine(true);inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;setText(projectAccountPrefs.getString("preferred_email","").orEmpty());hint="Project Google email"}
@@ -709,6 +724,7 @@ class MainActivity : AppCompatActivity() {
             addView(Button(this@MainActivity).apply { text = "Import Project"; setOnClickListener { if(!operationBusy())portableImportPicker.launch(arrayOf("application/octet-stream","*/*")) } }, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
         })
         root.addView(Button(this).apply {text="Project Google Account";setOnClickListener{showProjectGoogle()}})
+        root.addView(Button(this).apply {text="Check Project Drive Storage";setOnClickListener{showProjectDriveQuota()}})
         root.addView(Button(this).apply {
             text="BS-RoFormer acceleration settings"
             setOnClickListener {
