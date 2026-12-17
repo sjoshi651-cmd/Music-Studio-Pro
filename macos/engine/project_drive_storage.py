@@ -1,5 +1,5 @@
 """Mac project Drive storage. Private immutable blob/revision protocol, same as Android."""
-import hashlib,json,os,re,shutil,tempfile,urllib.parse as url,urllib.request as req,urllib.error
+import hashlib,json,os,re,shutil,tempfile,time,urllib.parse as url,urllib.request as req,urllib.error
 from pathlib import Path
 API="https://www.googleapis.com/drive/v3/"
 UP="https://www.googleapis.com/upload/drive/v3/files"
@@ -8,8 +8,9 @@ FOLDER="application/vnd.google-apps.folder"
 FIELDS="id,name,mimeType,parents,ownedByMe,shared,trashed,size,sha256Checksum,appProperties"
 CHUNK=4194304
 LIMIT=68719476736
+class DriveError(ValueError):pass
 def check(x,msg="Invalid Drive response"):
-    if not x:raise ValueError(msg)
+    if not x:raise DriveError(msg)
 def sha(b):return hashlib.sha256(b).hexdigest()
 def ident(s,pattern=r"[A-Za-z0-9_-]{1,200}"):
     check(isinstance(s,str) and re.fullmatch(pattern,s),"Invalid identifier");return s
@@ -74,8 +75,44 @@ class Drive:
         rows=self._list(f"'{ident(root)}' in parents and name = '{name}' and "+prop(kind));check(len(rows)<=1,"Duplicate immutable object")
         if not rows:return None
         self._private(rows[0],root,name,kind);return rows[0]
+    @staticmethod
+    def _binary_mime(o):
+        mime=o.get("mimeType","")
+        return isinstance(mime,str) and re.fullmatch(r"[a-z0-9!#    def _verify(self,o,root,name,kind,h,n):
+        fid=self._private(o,root,name,kind);check(o["mimeType"]=="application/octet-stream" and o["sha256Checksum"]==digest(h) and int(o["size"])==n,"Cloud checksum mismatch");return fid^_.+-]+/[a-z0-9!#    def _verify(self,o,root,name,kind,h,n):
+        fid=self._private(o,root,name,kind);check(o["mimeType"]=="application/octet-stream" and o["sha256Checksum"]==digest(h) and int(o["size"])==n,"Cloud checksum mismatch");return fid^_.+-]+",mime.lower()) is not None and not mime.lower().startswith("application/vnd.google-apps.")
+    @staticmethod
+    def _size(o):
+        n=o.get("size")
+        return int(n) if isinstance(n,(str,int)) and type(n) is not bool and re.fullmatch(r"[0-9]{1,20}",str(n)) else None
+    @staticmethod
+    def _hash(o):
+        h=o.get("sha256Checksum","")
+        return h.lower() if isinstance(h,str) and re.fullmatch(r"[0-9a-fA-F]{64}",h) else None
+    def _metadata(self,fid):
+        fid=ident(fid);row=self._json("GET",API+"files/"+fid+"?"+q(fields=FIELDS))
+        check(row.get("id")==fid,"Drive metadata identity mismatch");return row
+    def _fresh(self,fid):
+        row=self._metadata(fid)
+        for delay in (.25,1,2):
+            if self._hash(row) is not None and self._size(row) is not None:break
+            self._check();time.sleep(delay);self._check();row=self._metadata(fid)
+        return row
+    def _verified_bytes(self,o,root,name,kind,h,n):
+        fid=self._private(o,root,name,kind)
+        check(self._binary_mime(o),"Drive object is not a stored binary file")
+        actual=self._hash(o);check(actual is not None,"Drive SHA-256 metadata unavailable")
+        check(actual==digest(h),"Cloud SHA-256 mismatch")
+        size=self._size(o);check(size is not None,"Drive size metadata unavailable")
+        check(size==n,"Cloud file size mismatch");return fid
     def _verify(self,o,root,name,kind,h,n):
-        fid=self._private(o,root,name,kind);check(o["mimeType"]=="application/octet-stream" and o["sha256Checksum"]==digest(h) and int(o["size"])==n,"Cloud checksum mismatch");return fid
+        fid=self._private(o,root,name,kind)
+        row=o if self._binary_mime(o) and self._hash(o)==digest(h) and self._size(o)==n else self._fresh(fid)
+        return self._verified_bytes(row,root,name,kind,h,n)
+    def _revision_metadata(self,o):
+        return o if self._binary_mime(o) and self._hash(o) is not None and self._size(o) is not None else self._fresh(ident(o["id"]))
+    def _checksum(self,o):
+        h=self._hash(o);check(h is not None,"Drive SHA-256 metadata unavailable");return h
     def _upload(self,root,name,kind,file,h,n):
         existing=self._find(root,name,kind)
         if existing is not None:self._verify(existing,root,name,kind,h,n);return
@@ -88,7 +125,10 @@ class Drive:
                 count=min(CHUNK,n-pos);b=f.read(count);check(len(b)==count);end=pos+count-1
                 s,headers,data=self._call("PUT",location,{"Content-Type":"application/octet-stream","Content-Range":f"bytes {pos}-{end}/{n}"},b)
                 if end+1<n:check(s==308 and headers.get("range")==f"bytes=0-{end}","Incomplete upload acknowledgement")
-                else:check(s in (200,201));self._verify(json.loads(data),root,name,kind,h,n)
+                else:
+                    check(s in (200,201))
+                    # Completion metadata can be partial; independently read final metadata.
+                    self._verified_bytes(self._fresh(ident(json.loads(data)["id"])),root,name,kind,h,n)
                 pos=end+1
     def _manifest(self,raw):
         # Full schema is validated by the Swift caller; independently constrain file paths and sizes.
@@ -123,9 +163,10 @@ class Drive:
         self.quota();root=self._root(False)
         if root is None:return []
         rows=[]
-        for o in self._list(f"'{root}' in parents and "+prop("revision-v1")):
+        for entry in self._list(f"'{root}' in parents and "+prop("revision-v1")):
+            o=self._revision_metadata(entry)
             name=o["name"];p,r=name.removesuffix(".json").split("_");check(rev(p,r)==name)
-            n=int(o["size"]);check(0<n<=4194304);self._verify(o,root,name,"revision-v1",o["sha256Checksum"],n);rows.append(dict(projectId=p,revisionId=r))
+            n=int(o["size"]);check(0<n<=4194304);self._verify(o,root,name,"revision-v1",self._checksum(o),n);rows.append(dict(projectId=p,revisionId=r))
         check(len({(r["projectId"],r["revisionId"]) for r in rows})==len(rows));return rows
     def catalog(self):
         revisions=self.revisions();check(len(revisions)<=200,"Cloud catalog exceeds 200 revisions")
@@ -134,7 +175,7 @@ class Drive:
         rows=[]
         for r in revisions:
             name=rev(r["projectId"],r["revisionId"]);o=self._find(root,name,"revision-v1");check(o is not None)
-            n=int(o["size"]);h=digest(o["sha256Checksum"]);check(0<n<=4194304)
+            o=self._revision_metadata(o);n=int(o["size"]);h=self._checksum(o);check(0<n<=4194304)
             fid=self._verify(o,root,name,"revision-v1",h,n)
             s,headers,b=self._call("GET",API+"files/"+fid+"?alt=media",{"Range":f"bytes=0-{n-1}"})
             check((s==200 or s==206 and headers.get("content-range")==f"bytes 0-{n-1}/{n}") and len(b)==n and sha(b)==h)
@@ -160,7 +201,7 @@ class Drive:
     def download(self,project,revision,dest):
         self.quota();root=self._root(False);check(root is not None)
         name=rev(project,revision);o=self._find(root,name,"revision-v1");check(o is not None)
-        n=int(o["size"]);h=digest(o["sha256Checksum"]);check(0<n<=4194304);fid=self._verify(o,root,name,"revision-v1",h,n)
+        o=self._revision_metadata(o);n=int(o["size"]);h=self._checksum(o);check(0<n<=4194304);fid=self._verify(o,root,name,"revision-v1",h,n)
         check(not dest.exists() and not dest.is_symlink() and dest.parent.is_dir())
         stage=Path(tempfile.mkdtemp(prefix=".drive-import-",dir=dest.parent))
         try:
@@ -186,5 +227,8 @@ if __name__=="__main__":
         elif mode=="download":r=d.download(c["project"],c["revision"],Path(c["snapshot"]))
         else:raise ValueError("Invalid operation")
         print(json.dumps({"ok":True,"result":r}))
+    except DriveError as e:
+        # Only fixed messages produced by check(); never request bodies, URLs or tokens.
+        print(json.dumps({"ok":False,"error":str(e)}));sys.exit(1)
     except Exception:
         print(json.dumps({"ok":False,"error":"Drive request failed; check account, quota, network and integrity"}));sys.exit(1)

@@ -6,10 +6,15 @@ class Fake:
     def __init__(self):
         self.rows={};self.blobs={};self.commits=[];self.uploads=0;self.email="fixture@example.com";self.limit=10**9
         self.reject=None;self.tamper=False;self.bad_ack=False;self.untrusted=False
+        self.partial=False;self.classified=False;self.wrong_sha=False;self.wrong_size=False;self.native=False;self.delay_sha=False;self.metadata_reads=0;self.seen_metadata=set()
     def add(self,o,b=None):
         fid="id"+str(len(self.rows)+1);o.update(id=fid,ownedByMe=True,shared=False,trashed=False)
         if b is not None:
-            o.update(size=str(len(b)),sha256Checksum=d.sha(b));self.blobs[fid]=b;self.commits.append(o["appProperties"]["msp_kind"])
+            kind=o["appProperties"]["msp_kind"]
+            o.update(size=str(len(b)+int(self.wrong_size)),sha256Checksum="0"*64 if self.wrong_sha else d.sha(b))
+            if self.classified:o["mimeType"]="application/json" if kind=="revision-v1" else "audio/wav"
+            if self.native:o["mimeType"]="application/vnd.google-apps.document"
+            self.blobs[fid]=b;self.commits.append(kind)
         self.rows[fid]=o;return o
     def __call__(self,m,u,t,h,b):
         assert t=="fixture-token"
@@ -28,12 +33,17 @@ class Fake:
             start,end,total=map(int,re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",h["Content-Range"]).groups());assert len(self.buffer)==start and len(b)==end-start+1
             self.buffer.extend(b)
             if end+1<total:return response(s=308,headers={"Range":"bytes=0-0" if self.bad_ack else f"bytes=0-{end}"})
-            return response(self.add(self.meta,bytes(self.buffer)))
+            row=self.add(self.meta,bytes(self.buffer))
+            return response({"id":row["id"],"sha256Checksum":"0"*64} if self.partial else row)
         if m=="GET" and q.get("alt")==["media"]:
             data=self.blobs[p.path.rsplit("/",1)[1]];start,end=map(int,re.fullmatch(r"bytes=(\d+)-(\d+)",h["Range"]).groups())
             b=bytearray(data[start:end+1])
             if self.tamper:b[0]^=1
             return 206,{"Content-Range":f"bytes {start}-{end}/{len(data)}"},bytes(b)
+        if m=="GET" and p.path.startswith("/drive/v3/files/"):
+            self.metadata_reads+=1;fid=p.path.rsplit("/",1)[1];row=dict(self.rows[fid])
+            if self.delay_sha and fid not in self.seen_metadata:self.seen_metadata.add(fid);row.pop("sha256Checksum",None)
+            return response(row)
         raise AssertionError("Unexpected request")
 def reject(f):
     try:f()
@@ -55,6 +65,15 @@ def test(snapshot,workspace):
     evil=Fake();evil.untrusted=True;reject(lambda:d.Drive("fixture@example.com","fixture-token",evil).publish(snapshot))
     reject(lambda:d.Drive("fixture@example.com","fixture-token",Fake(),lambda:True).publish(snapshot))
     b=Fake();b.bad_ack=True;reject(lambda:d.Drive("fixture@example.com","fixture-token",b).publish(snapshot));assert "revision-v1" not in b.commits
+    classified=Fake();classified.partial=True;classified.classified=True;classified.delay_sha=True
+    corrected=d.Drive("fixture@example.com","fixture-token",classified)
+    cr=corrected.publish(snapshot);assert classified.metadata_reads>=len(classified.commits)*2
+    assert corrected.catalog()[0]["revisionId"]==cr["revisionId"]
+    corrected.download(cr["projectId"],cr["revisionId"],workspace/"drive-python-classified")
+    for flag in ("wrong_sha","wrong_size","native"):
+        bad=Fake();setattr(bad,flag,True)
+        reject(lambda:d.Drive("fixture@example.com","fixture-token",bad).publish(snapshot));assert "revision-v1" not in bad.commits
+    print("MAC_DRIVE_FRESH_METADATA PASS; partial completion, delayed SHA, MIME classification, strict hash/size/native-type rejection")
     print("MAC_MANUAL_CLOUD_CATALOG PASS; verified catalog")
     print("MAC_PRIVATE_DRIVE_STORAGE PASS; account, quota, chunk acknowledgement, immutable reuse, manifest-last, integrity, no overwrite")
 if __name__=="__main__":test(Path(sys.argv[1]),Path(sys.argv[2]))
