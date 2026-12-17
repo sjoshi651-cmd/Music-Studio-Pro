@@ -111,15 +111,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     // folders or an invalid MIME type; content identity is the exact SHA-256 and byte count.
     private fun binaryMime(o:JSONObject):Boolean {
         val mime=o.optString("mimeType").lowercase(java.util.Locale.ROOT)
-        return mime.matches(Regex("[a-z0-9!#    private fun verify(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
-        val fid=privateID(o,root,name,kind)
-        require(o.getString("mimeType")=="application/octet-stream" && o.getString("sha256Checksum")==digest(hash) && o.getString("size").toLong()==size){"Cloud checksum mismatch"}
-        return fid
-    }^_.+-]+/[a-z0-9!#    private fun verify(o:JSONObject,root:String,name:String,kind:String,hash:String,size:Long):String{
-        val fid=privateID(o,root,name,kind)
-        require(o.getString("mimeType")=="application/octet-stream" && o.getString("sha256Checksum")==digest(hash) && o.getString("size").toLong()==size){"Cloud checksum mismatch"}
-        return fid
-    }^_.+-]+")) && !mime.startsWith("application/vnd.google-apps.")
+        return mime.matches(Regex("[a-z0-9!#^_.+-]+/[a-z0-9!#^_.+-]+")) && !mime.startsWith("application/vnd.google-apps.")
     }
     private fun metadata(fid:String):JSONObject {
         val safe=id(fid)
