@@ -425,7 +425,7 @@ class MainActivity : AppCompatActivity() {
                 val session=withContext(Dispatchers.IO){com.musicstudiopro.portable.ProjectGoogleSession.authorize(token,result.grantedScopes,expected)}
                 projectGoogle=session
                 projectAccountPrefs.edit().putString("preferred_email",session.email).apply()
-                status.text="Project Google account connected: "+session.email+". Use Refresh / Sync Projects for manual synchronization."
+                status.text="Project Google account connected: "+session.email+". Project sync is not enabled yet."
             }catch(e:Exception){projectGoogle=null;status.text="Project account verification failed; check selected email and permissions."}
             finally{advancedBusy=false}
         }
@@ -437,14 +437,11 @@ class MainActivity : AppCompatActivity() {
         if(entries.isEmpty()){status.text="Save a project before backing it up.";return}
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Choose saved project to back up")
             .setItems(entries.map{it.name+" · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.modified))}.toTypedArray()){_,index->
-                confirmCloudBackup(entries[index],session)
+                val entry=entries[index]
+                androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Back up to private Drive?")
+                    .setMessage(entry.name+"\nAccount: "+session.email+"\nThe last saved project, audio, stems, MIDI and referenced SoundFont assets will be uploaded. This project becomes bound to this Google account. No existing cloud revision is overwritten.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Back up"){_,_->runCloudBackup(entry.id,session)}.show()
             }.setNegativeButton("Cancel",null).show()
-    }
-    private fun confirmCloudBackup(entry:ProjectStore.Entry,session:com.musicstudiopro.portable.ProjectGoogleSession){
-        if(operationBusy() || projectGoogle!==session || !session.active())return
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Back up to private Drive?")
-            .setMessage(entry.name+"\nAccount: "+session.email+"\nThe last saved project and referenced assets will be uploaded as a new revision. Existing local and cloud revisions are preserved. Save any unsaved edits first.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Back up"){_,_->runCloudBackup(entry.id,session)}.show()
     }
     private fun runCloudBackup(id:String,session:com.musicstudiopro.portable.ProjectGoogleSession){
         if(operationBusy() || projectGoogle!==session || !session.active())return
@@ -468,60 +465,32 @@ class MainActivity : AppCompatActivity() {
             finally{dir?.deleteRecursively();advancedBusy=false}
         }
     }
-    private fun showCloudRestore(refreshSync:Boolean=false){
+    private fun showCloudRestore(){
         if(operationBusy())return
         val session=projectGoogle?.takeIf{it.active()}?:run{status.text="Connect the project Google account first.";return}
         advancedBusy=true
-        launchTracked("Refresh private Drive projects"){
+        launchTracked("List private Drive backups"){
             try{
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                val (rows,entries)=withContext(Dispatchers.IO){
-                    val cloud=com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).catalog()
-                    cloud to ProjectStore(this@MainActivity).list()
-                }
+                val rows=withContext(Dispatchers.IO){com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).catalog()}
                 if(projectGoogle!==session || !session.active())return@launchTracked
-                if(rows.isEmpty() && (!refreshSync || entries.isEmpty())){status.text="No projects available for this account.";return@launchTracked}
-                val local=entries.associateBy{it.id}
-                val cloud=rows.groupBy{it.projectId}
-                val date=java.text.DateFormat.getDateTimeInstance()
-                fun stamp(ms:Long)=date.format(java.util.Date(ms))
-                fun localStatus(entry:ProjectStore.Entry):String{
-                    val remote=cloud[entry.id]?.maxOfOrNull{it.modifiedMs}?:return "Local only"
-                    return when {
-                        entry.modified>remote -> "Local saved later"
-                        entry.modified<remote -> "Cloud saved later"
-                        else -> "Same saved time; review revisions"
-                    }
-                }
-                val uploadEntries=if(refreshSync)entries else emptyList()
-                val labels=uploadEntries.map{entry->"UPLOAD • "+entry.name+" · "+localStatus(entry)+" · "+stamp(entry.modified)}+
-                    rows.map{row->
-                        val existing=local[row.projectId]
-                        val detail=if(existing==null)"Cloud only" else when {
-                            row.modifiedMs>existing.modified -> "Cloud saved later"
-                            row.modifiedMs<existing.modified -> "Local saved later"
-                            else -> "Same saved time; review revisions"
-                        }
-                        (if(refreshSync)"DOWNLOAD • " else "")+row.name+" · "+stamp(row.modifiedMs)+" · "+row.revisionId.take(8)+" · "+detail
-                    }
-                status.text=if(refreshSync)"Refresh complete: "+entries.size+" local projects, "+rows.size+" cloud revisions. No files transferred." else "Choose a cloud revision."
-                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle(if(refreshSync)"Refresh / Sync Projects — choose action" else "Restore a cloud revision")
-                    .setItems(labels.toTypedArray()){_,index->
-                        if(projectGoogle!==session || !session.active())return@setItems
-                        if(index<uploadEntries.size){confirmCloudBackup(uploadEntries[index],session);return@setItems}
-                        val row=rows[index-uploadEntries.size]
-                        val alreadyLocal=row.projectId in local
-                        if(alreadyLocal && !refreshSync){status.text="Project already exists locally. Use Refresh / Sync to keep both versions.";return@setItems}
-                        androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle(if(alreadyLocal)"Keep both versions?" else "Restore "+row.name+"?")
-                            .setMessage("Account: "+session.email+"\n"+(if(alreadyLocal)"The cloud revision will be restored as a separate project copy. Your existing project stays unchanged." else "A new local project will be created.")+" Exact required SoundFonts must be installed.")
-                            .setNegativeButton("Cancel",null).setPositiveButton(if(alreadyLocal)"Keep both" else "Download"){_,_->runCloudRestore(row,session,alreadyLocal)}.show()
-                    }.setNegativeButton("Close",null).show()
-            }catch(e:Exception){status.text=e.message?:"Unable to refresh cloud projects"}
+                if(rows.isEmpty()){status.text="No project backups in this Google account.";return@launchTracked}
+                val existing=ProjectStore(this@MainActivity).list().map{it.id}.toSet()
+                val labels=rows.map{row->
+                    row.name+" · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.modifiedMs))+" · "+row.revisionId.take(8)+(if(row.projectId in existing)" (already local)" else "")
+                }.toTypedArray()
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Restore a cloud revision").setItems(labels){_,index->
+                    val row=rows[index]
+                    if(row.projectId in existing){status.text="Project already exists locally. Restore will not overwrite it.";return@setItems}
+                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Restore "+row.name+"?")
+                        .setMessage("Account: "+session.email+"\nA new local project will be created. Exact required SoundFonts must be installed. No existing project will be replaced.")
+                        .setNegativeButton("Cancel",null).setPositiveButton("Restore"){_,_->runCloudRestore(row,session)}.show()
+                }.setNegativeButton("Close",null).show()
+            }catch(e:Exception){status.text=e.message?:"Unable to list cloud backups"}
             finally{advancedBusy=false}
         }
     }
-    private fun runCloudRestore(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,session:com.musicstudiopro.portable.ProjectGoogleSession,copyAsNew:Boolean=false){
+    private fun runCloudRestore(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,session:com.musicstudiopro.portable.ProjectGoogleSession){
         if(operationBusy() || projectGoogle!==session || !session.active())return
         advancedBusy=true
         launchTracked("Restore project from private Drive"){
@@ -531,10 +500,10 @@ class MainActivity : AppCompatActivity() {
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val loaded=withContext(Dispatchers.IO){
                     val store=ProjectStore(this@MainActivity)
-                    if(!copyAsNew)require(store.list().none{it.id==row.projectId}){"Project already exists locally; refresh and choose Keep both"}
+                    require(store.list().none{it.id==row.projectId}){"Project already exists locally"}
                     val snapshot=File(work,"snapshot")
                     com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).fetch(row.projectId,row.revisionId,snapshot)
-                    store.importPortable(snapshot,cloudOwner=session.subject,copyAsNew=copyAsNew){job?.isActive==false}
+                    store.importPortable(snapshot,cloudOwner=session.subject){job?.isActive==false}
                 }
                 status.text="Restored "+loaded.state.getString("name")+". Use Load Project to continue."
             }catch(e:Exception){status.text=if(e is java.util.concurrent.CancellationException)"Restore cancelled." else e.message?:"Restore failed; existing projects preserved."}
@@ -562,7 +531,7 @@ class MainActivity : AppCompatActivity() {
         val input=EditText(this).apply{setSingleLine(true);inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;setText(projectAccountPrefs.getString("preferred_email","").orEmpty());hint="Project Google email"}
         val session=projectGoogle?.takeIf{it.active()}
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Project Google Account")
-            .setMessage((session?.let{"Connected: "+it.email} ?: "Not connected")+"\nChoose the same dedicated account on Android and Mac. This login is separate from model downloads. Projects are uploaded only after you confirm Cloud Backup or a Refresh / Sync upload.")
+            .setMessage((session?.let{"Connected: "+it.email} ?: "Not connected")+"\nChoose the same dedicated account on Android and Mac. This login is separate from model downloads. Projects are uploaded only when you choose Cloud Backup.")
             .setView(input).setNegativeButton("Cancel",null)
             .setNeutralButton("Sign out"){_,_->projectGoogle=null;requestedProjectAccount=null;status.text="Project Google account signed out locally."}
             .setPositiveButton("Choose account"){_,_->
@@ -837,7 +806,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(Button(this).apply {text="Project Google Account";setOnClickListener{showProjectGoogle()}})
         root.addView(Button(this).apply {text="Check Project Drive Storage";setOnClickListener{showProjectDriveQuota()}})
-        root.addView(Button(this).apply {text="Refresh / Sync Projects";setOnClickListener{showCloudRestore(refreshSync=true)}})
         root.addView(Button(this).apply {text="Cloud Backup — Saved Project";setOnClickListener{cloudBackupProject()}})
         root.addView(Button(this).apply {text="Cloud Restore — Choose Revision";setOnClickListener{showCloudRestore()}})
         root.addView(Button(this).apply {

@@ -7,10 +7,6 @@ on:
       - 'app/src/main/java/com/musicstudiopro/MultiRoformerEngine.kt'
       - 'app/src/main/cpp/audio_dsp.cpp'
       - '.github/scripts/sw-native-benchmark.sh'
-      - 'app/src/main/java/com/musicstudiopro/MainActivity.kt'
-      - 'app/src/main/java/com/musicstudiopro/ProjectStore.kt'
-      - 'app/src/androidTest/java/com/musicstudiopro/PortableProjectStoreRuntimeTest.kt'
-      - 'app/build.gradle.kts'
   workflow_dispatch:
 permissions:
   contents: read
@@ -413,7 +409,7 @@ jobs:
           test "$(grep -c '^Signer #[0-9]* certificate SHA-1 digest:' "$RUNNER_TEMP/apk-signature.txt")" -eq 1
           sha256sum app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/final-apk-sha256.txt"
           grep -iFx 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab' "$RUNNER_TEMP/apk-signature.txt"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='11' versionName='1.1.7'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='10' versionName='1.1.7'"
           git rev-parse HEAD > "$RUNNER_TEMP/final-apk-source-commit.txt"
           cat "$RUNNER_TEMP/final-apk-sha256.txt" "$RUNNER_TEMP/final-apk-source-commit.txt"
 
@@ -479,7 +475,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.1.7-Android-Refresh-Sync-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.1.7-Android-Cross-Platform-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:
