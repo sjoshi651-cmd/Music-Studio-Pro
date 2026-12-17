@@ -5,7 +5,8 @@ on:
     paths:
       - 'shared/project/**'
       - 'app/src/main/java/com/musicstudiopro/portable/**'
-      - 'macos/Sources/StudioCore/PortableProjectManifest.swift'
+      - 'macos/Sources/StudioCore/Portable*.swift'
+      - 'macos/Sources/StudioCore/MacLegacyMigration.swift'
       - '.github/workflows/cross-platform-project.yml'
   workflow_dispatch:
 permissions:
@@ -28,9 +29,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/portable/COpenSSL" evidence
           printf '%s\n' 'module COpenSSL [system] { header "/usr/include/openssl/sha.h" link "crypto" export * }' > "$RUNNER_TEMP/portable/COpenSSL/module.modulemap"
           cp shared/project/tests/SwiftMain.swift "$RUNNER_TEMP/portable/main.swift"
-          swiftc -I "$RUNNER_TEMP/portable/COpenSSL" macos/Sources/StudioCore/PortableProjectManifest.swift "$RUNNER_TEMP/portable/main.swift" -o "$RUNNER_TEMP/portable/swift-project"
+          swiftc -I "$RUNNER_TEMP/portable/COpenSSL" macos/Sources/StudioCore/PortableProjectManifest.swift macos/Sources/StudioCore/PortableProjectArchive.swift "$RUNNER_TEMP/portable/main.swift" -o "$RUNNER_TEMP/portable/swift-project"
           command -v kotlinc
-          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/portable/json.jar"
+          for base in https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2; do
+            if curl --fail --location --retry 3 --retry-all-errors "$base/org/json/json/20240303/json-20240303.jar" -o "$RUNNER_TEMP/portable/json.jar"; then break; fi
+            rm -f "$RUNNER_TEMP/portable/json.jar"
+          done
+          test -s "$RUNNER_TEMP/portable/json.jar"
+          jar tf "$RUNNER_TEMP/portable/json.jar" | grep -q "org/json/JSONObject.class"
           kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/*.kt shared/project/tests/KotlinMain.kt shared/project/tests/AndroidMigrationTest.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
       - name: Both directions round trip, invalid manifests and content integrity
         run: |
@@ -56,6 +62,42 @@ jobs:
             if kotlin_project "$f"; then echo "Kotlin accepted invalid $f"; exit 1; fi
             echo "PASS both reject $(basename "$f")"
           done
+          # Export and import full, draft and original-only snapshots on the opposite platform.
+          for f in "$p"/fixtures/valid-*.json; do
+            name="$(basename "$f" .json)"
+            cp "$f" "$p/fixtures/manifest.json"
+            "$p/swift-project" pack "$p/fixtures" "$p/$name-swift.msproject"
+            kotlin_project unpack "$p/$name-swift.msproject" "$p/$name-kotlin"
+            kotlin_project pack "$p/$name-kotlin" "$p/$name-kotlin.msproject"
+            "$p/swift-project" unpack "$p/$name-kotlin.msproject" "$p/$name-swift"
+            cmp "$p/$name-swift.msproject" "$p/$name-kotlin.msproject"
+            "$p/swift-project" "$p/$name-swift/manifest.json" "$p/recheck.json" verify "$p/$name-swift"
+            echo "PASS cross-platform archive $name"
+          done
+          # Refuse existing targets and cancel without publishing.
+          if kotlin_project pack "$p/valid-complete-kotlin" "$p/valid-complete-kotlin.msproject"; then exit 1; fi
+          if "$p/swift-project" pack "$p/valid-complete-swift" "$p/valid-complete-swift.msproject"; then exit 1; fi
+          if kotlin_project cancel-pack "$p/valid-complete-kotlin" "$p/cancel-kotlin.msproject"; then exit 1; fi
+          if "$p/swift-project" cancel-pack "$p/valid-complete-swift" "$p/cancel-swift.msproject"; then exit 1; fi
+          if kotlin_project cancel-unpack "$p/valid-complete-swift.msproject" "$p/cancel-import-kotlin"; then exit 1; fi
+          if "$p/swift-project" cancel-unpack "$p/valid-complete-kotlin.msproject" "$p/cancel-import-swift"; then exit 1; fi
+          test ! -e "$p/cancel-kotlin.msproject" && test ! -e "$p/cancel-swift.msproject"
+          test ! -e "$p/cancel-import-kotlin" && test ! -e "$p/cancel-import-swift"
+          python3 - "$p" <<'PY'
+          import sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); data=(p/"valid-complete-swift.msproject").read_bytes()
+          (p/"truncated.msproject").write_bytes(data[:-1])
+          (p/"trailing.msproject").write_bytes(data+b"x")
+          (p/"corrupt.msproject").write_bytes(data[:-1]+bytes([data[-1]^1]))
+          (p/"bad-magic.msproject").write_bytes(b"INVALID!"+data[8:])
+          PY
+          for kind in truncated trailing corrupt bad-magic; do
+            if kotlin_project unpack "$p/$kind.msproject" "$p/$kind-kotlin"; then exit 1; fi
+            if "$p/swift-project" unpack "$p/$kind.msproject" "$p/$kind-swift"; then exit 1; fi
+            test ! -e "$p/$kind-kotlin" && test ! -e "$p/$kind-swift"
+          done
+          echo 'COMMON_PROJECT_ARCHIVE PASS; exact byte round trips, cancellation, no overwrite, invalid archives'
           python3 - "$p/fixtures" <<'PY'
           import json,sys
           from pathlib import Path
