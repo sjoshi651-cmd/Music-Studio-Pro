@@ -12,7 +12,12 @@ public struct ClassifierSummary: Codable,Equatable {
 public struct Identification: Codable,Equatable {
     public let hits:[InstrumentHit]
     public let models:[String:ClassifierSummary]
+    public var importedHits:Bool? = nil
     public func validate() throws {
+        if importedHits==true {
+            guard models.isEmpty,hits.count<=128,hits.allSatisfy({!$0.model.isEmpty && !$0.label.isEmpty && $0.score.isFinite && (0...1).contains($0.score)}) else{throw StudioError.invalid("Invalid imported classifier hits")}
+            return
+        }
         guard models.count==2,models["panns-cnn14-3s.onnx"]?.classes==527,models["yamnet.onnx"]?.classes==521,
               models.values.allSatisfy({$0.max_score.isFinite && $0.max_score>0 && $0.max_score<=1}),
               hits.count<=30,hits.allSatisfy({models[$0.model] != nil && !$0.label.isEmpty && $0.score.isFinite && (0.15...1).contains($0.score)})

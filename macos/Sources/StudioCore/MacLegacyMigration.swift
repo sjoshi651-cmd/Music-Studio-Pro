@@ -53,8 +53,9 @@ public enum MacLegacyMigration {
             let record=replacements.confirmed[path] ?? replacements.drafts[path]
             var audio=activeHashes[name]!,replacement:[String:Any]=["state":"original","preset":nilValue,"audio":nilValue,"requiresRender":false]
             if let record=record{
-                audio=try stage.add(ReplacementStore.audioURL(record,project:root))
-                replacement=["state":replacements.confirmed[path] != nil ? "confirmed":"draft","preset":try preset(record.font,record.preset.bank,record.preset.program,record.preset.name),"audio":audio,"requiresRender":replacements.needsRender.contains(path)]
+                let render:Any
+                if record.audio.isEmpty{render=nilValue}else{audio=try stage.add(ReplacementStore.audioURL(record,project:root));render=audio}
+                replacement=["state":replacements.confirmed[path] != nil ? "confirmed":"draft","preset":try preset(record.font,record.preset.bank,record.preset.program,record.preset.name),"audio":render,"requiresRender":replacements.needsRender.contains(path)]
             }
             var ranked=[[String:Any]](),tried=[String]()
             if let h=histories[path]?.history{

@@ -77,7 +77,10 @@ public enum ReplacementStore {
             var valid:[String:ReplacementRecord]=[:]
             for (source,r) in input where stems?.active.values.contains(source)==true && analyses[source]?.midiPath==r.midi {
                 guard source==r.source,r.preset.bank != 128,(0...16383).contains(r.preset.bank),(0...127).contains(r.preset.program) else{throw StudioError.invalid("Invalid replacement record")}
-                _=try audioURL(r,project:project);valid[source]=r
+                // A portable recipe may have no rendered audio yet. Only a draft requiring render can be empty.
+                if r.audio.isEmpty {guard state.drafts[source]==r,state.needsRender.contains(source) else{throw StudioError.invalid("Missing replacement render")}}
+                else{_=try audioURL(r,project:project)}
+                valid[source]=r
             }
             return valid
         }
@@ -157,8 +160,8 @@ public enum ReplacementStore {
         guard stems?.active.values.contains(source)==true,analyses[source]?.midiPath==midi,FileManager.default.isExecutableFile(atPath:helper.path) else{throw StudioError.invalid("Select valid MIDI and native helper")}
         let data=try execute(config:["mode":"render","project":project.path,"source":source,"midi":midi,"font":font.path,"font_root":fontRoot.path,"assets":assets.path,"original_apk":apk,"bank":preset.bank,"program":preset.program,"helper":helper.path],job:job,python:python,script:script,token:token)
         let result=try JSONDecoder().decode(RenderResult.self,from:data)
-        guard result.preset==preset,result.font==font.resolvingSymlinksInPath().path,result.frames>0 else{throw StudioError.invalid("Unexpected render result")}
-        let record=ReplacementRecord(source:source,midi:midi,audio:"ReplacementJobs/"+job.lastPathComponent+"/preview.wav",font:result.font,preset:preset)
+        guard result.preset.bank==preset.bank,result.preset.program==preset.program,(preset.name.isEmpty || result.preset.name==preset.name),result.font==font.resolvingSymlinksInPath().path,result.frames>0 else{throw StudioError.invalid("Unexpected render result")}
+        let record=ReplacementRecord(source:source,midi:midi,audio:"ReplacementJobs/"+job.lastPathComponent+"/preview.wav",font:result.font,preset:result.preset)
         let audio=try AVAudioFile(forReading:audioURL(record,project:project))
         guard audio.length==result.frames,!token.isCancelled else{throw StudioError.invalid("Incomplete preview")}
         success=true;return record

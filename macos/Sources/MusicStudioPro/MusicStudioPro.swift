@@ -1035,8 +1035,8 @@ import StudioCore
             if let draft=groupPreviews[path] {
                 HStack{
                     Text("Not confirmed: "+draft.preset.name)
-                    Button("Play Preview"){playReplacement(draft)}
-                    Button("A/B"){compareReplacement(draft)}
+                    Button("Play Preview"){playReplacement(draft)}.disabled(draft.audio.isEmpty)
+                    Button("A/B"){compareReplacement(draft)}.disabled(draft.audio.isEmpty)
                     if needsReplacementRender.contains(path) {
                         Button("Render Again"){renderSavedDraft(draft)}.disabled(busy || !replacementConfigured)
                     }else{
@@ -1268,6 +1268,62 @@ import StudioCore
         Text("Tuned profile uses bounded FFT batches and RAM-based thread limits for SW and specialist separation. Real-model parity and physical M4 speed are pending. MDX23C uses verified FP32 CPU; Core ML remains experimental.").font(.caption).foregroundStyle(.secondary)
     }
 
+    private func exportPortableProject(){
+        guard !busy,var p=current else{return}
+        do{
+            p.editingState=editingSnapshot();p.modified=Date();try projectStore().save(p);current=p
+            let panel=NSSavePanel();panel.nameFieldStringValue=p.name+".msproject"
+            guard panel.runModal() == .OK,let destination=panel.url else{return}
+            let studio=try StudioPaths.root().resolvingSymlinksInPath()
+            guard !destination.resolvingSymlinksInPath().path.hasPrefix(studio.path+"/") else{throw StudioError.invalid("Choose a destination outside Music Studio private storage")}
+            let source=try projectStore().audioURL(p),banks=availableFonts,saved=p
+            let work=FileManager.default.temporaryDirectory.appendingPathComponent("portable-export-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            let token=JobCancellation(flag:work.appendingPathComponent("cancel"))
+            busy=true;jobToken=token;cancelling=false;status="Preparing portable project…"
+            Task{
+                defer{try? FileManager.default.removeItem(at:work);busy=false;jobToken=nil;cancelling=false;jobProgress=nil}
+                do{
+                    try await Task.detached(priority:.userInitiated){
+                        let snapshot=work.appendingPathComponent("snapshot")
+                        _=try MacLegacyMigration.snapshot(project:saved,source:source,destination:snapshot,allowedFonts:banks,cancelled:{token.isCancelled})
+                        try PortableProjectArchive.write(directory:snapshot,destination:destination,cancelled:{token.isCancelled})
+                    }.value
+                    status="Portable project exported."
+                }catch is CancellationError{status="Export cancelled."}catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+    private func importPortableProject(){
+        guard !busy,let source=pick("Choose a Music Studio .msproject archive").first else{return}
+        do{
+            let work=FileManager.default.temporaryDirectory.appendingPathComponent("portable-import-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            let token=JobCancellation(flag:work.appendingPathComponent("cancel"))
+            let studio=try StudioPaths.root(),banks=availableFonts
+            busy=true;jobToken=token;cancelling=false;status="Verifying portable project…"
+            Task{
+                defer{try? FileManager.default.removeItem(at:work);busy=false;jobToken=nil;cancelling=false;jobProgress=nil}
+                do{
+                    let p=try await Task.detached(priority:.userInitiated){
+                        let snapshot=work.appendingPathComponent("snapshot")
+                        try PortableProjectArchive.read(source:source,destination:snapshot,cancelled:{token.isCancelled})
+                        let store=try ProjectStore(root:studio.appendingPathComponent("Projects"))
+                        var known=[String:URL]()
+                        return try store.importPortable(snapshot:snapshot,resolveFont:{digest,_,_,_ in
+                            if let font=known[digest]{return font}
+                            for font in banks{
+                                if try VerifiedExport.sha256(font,cancelled:{token.isCancelled})==digest{known[digest]=font;return font}
+                            }
+                            throw StudioError.invalid("Install the exact SoundFont before importing: "+digest)
+                        },cancelled:{token.isCancelled})
+                    }.value
+                    refresh();load(p);status="Imported project: "+p.name+". Unrendered replacement choices must be rendered before confirmation."
+                }catch is CancellationError{status="Import cancelled."}catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+
     @ViewBuilder private var studioControls:some View {
         if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
         HStack {
@@ -1280,6 +1336,10 @@ import StudioCore
             }.disabled(current == nil || busy)
             Button("Play") { resumePlayback() }.disabled(player == nil)
             Button("Pause") { pausePlayback() }.disabled(player == nil)
+        }
+        HStack {
+            Button("Export Project…",action:exportPortableProject).disabled(busy || current==nil)
+            Button("Import Project…",action:importPortableProject).disabled(busy)
         }
         if let p=current {
             Text(p.name).font(.title2)

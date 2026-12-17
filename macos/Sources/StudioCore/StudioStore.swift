@@ -93,6 +93,9 @@ public final class ProjectStore {
             return p
         }
     }
+    public func importPortable(snapshot:URL,resolveFont:(String,URL?,Int,Int)throws->URL,cancelled:()->Bool={false})throws->SongProject {
+        try MacPortableImport.materialize(snapshot:snapshot,projectRoot:root,resolveFont:resolveFont,validateSource:{_ = try AudioInfo(url:$0)},cancelled:cancelled)
+    }
     public func list() throws -> [SongProject] {
         try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .compactMap { UUID(uuidString: $0.lastPathComponent) }
