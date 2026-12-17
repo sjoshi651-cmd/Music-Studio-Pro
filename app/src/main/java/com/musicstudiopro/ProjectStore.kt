@@ -110,7 +110,12 @@ internal class ProjectStore(private val context: Context) {
 
     /** Publish a new project only after the archive and all local records validate.
      * An existing UUID is never replaced by a manual import. */
-    fun importPortable(snapshot:File,cancelled:()->Boolean={false}):Loaded {
+    fun bindCloudOwner(id:String,subject:String){
+        load(id)
+        com.musicstudiopro.portable.ProjectCloudOwner.bind(directory(id).canonicalFile,subject)
+    }
+
+    fun importPortable(snapshot:File,cloudOwner:String?=null,cancelled:()->Boolean={false}):Loaded {
         val manifestFile=File(snapshot,"manifest.json")
         require(manifestFile.length() in 1L..4194304L)
         val portable=com.musicstudiopro.portable.PortableProjectManifest.decode(manifestFile.readBytes())
@@ -147,6 +152,7 @@ internal class ProjectStore(private val context: Context) {
             val atomic=manifest(stage);val stream=atomic.startWrite()
             try{stream.write(state.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}
             catch(t:Throwable){atomic.failWrite(stream);throw t}
+            if(cloudOwner!=null)com.musicstudiopro.portable.ProjectCloudOwner.bind(stage.canonicalFile,cloudOwner)
             java.nio.file.Files.move(stage.toPath(),dir.toPath())
             committed=true
             return load(id)
