@@ -1177,21 +1177,28 @@ import StudioCore
             }catch{status=error.localizedDescription}
         }
     }
-    private func manageSpecialists(importLocal:Bool){
+    private func manageSpecialists(importLocal:Bool,downloadDrive:Bool = false){
         guard !busy,engineConfigured,originalAPKAvailable else{return}
         do{
             var source:URL?
+            var oauthClient:URL?
+            if downloadDrive{
+                let panel=NSOpenPanel();panel.message="Choose your Google Desktop OAuth client JSON";panel.canChooseDirectories=false;panel.canChooseFiles=true
+                guard panel.runModal() == .OK,let selected=panel.url else{return}
+                oauthClient=selected
+            }
             if importLocal{
                 let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false
                 panel.message="Choose a folder containing specialist target subfolders"
                 guard panel.runModal() == .OK,let selected=panel.url else{return}
                 source=selected
             }
-            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/specialist_install.py") else{throw StudioError.invalid("Missing verified specialist installer")}
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent(downloadDrive ? "Engine/specialist_drive.py":"Engine/specialist_install.py") else{throw StudioError.invalid("Missing verified specialist installer")}
             let job=FileManager.default.temporaryDirectory.appendingPathComponent("msp-specialists-"+UUID().uuidString)
             try FileManager.default.createDirectory(at:job,withIntermediateDirectories:false)
             let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
-            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=URL(fileURLWithPath:originalAPK),selectedSource=source
+            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=URL(fileURLWithPath:originalAPK),selectedSource=source,selectedOAuth=oauthClient
+            let targets=downloadDrive && !chosenTargets.isEmpty ? chosenTargets.sorted():AIJob.targets
             busy=true;jobToken=token;cancelling=false;jobProgress=nil;specialistRows=[]
             status="Checking specialist catalog and model files…"
             Task{
@@ -1204,10 +1211,10 @@ import StudioCore
                 defer{poll.cancel();try? FileManager.default.removeItem(at:job);busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
                 do{
                     let rows=try await Task.detached(priority:.userInitiated){
-                        try SpecialistModelManager.run(python:python,script:script,assets:assets,apk:apk,source:selectedSource,targets:AIJob.targets,job:job,token:token)
+                        try SpecialistModelManager.run(python:python,script:script,assets:assets,apk:apk,source:selectedSource,oauthClient:selectedOAuth,targets:targets,job:job,token:token)
                     }.value
                     specialistRows=rows
-                    status="Verified specialist models: "+String(rows.filter{$0.status=="verified"}.count)+"/53. Missing or rejected models are not approved."
+                    status="Verified specialist models: "+String(rows.filter{$0.status=="verified"}.count)+"/"+String(rows.count)+". Missing or rejected models are not approved."
                 }catch is CancellationError{status="Model check cancelled. Previously verified installations retained."}
                 catch{status=error.localizedDescription}
             }
@@ -1218,9 +1225,11 @@ import StudioCore
         HStack{
             Button("Verify installed specialists"){manageSpecialists(importLocal:false)}
             Button("Import verified local model pairs"){manageSpecialists(importLocal:true)}
+            Button("Authorize / Resume Drive downloads"){manageSpecialists(importLocal:false,downloadDrive:true)}
         }.disabled(busy || !engineConfigured || !originalAPKAvailable)
+        Text("Drive downloads use read-only browser consent and your local Desktop OAuth client JSON. Select specialist targets in Studio, or leave empty for all 53. Partial downloads resume after reauthorization.").font(.caption)
         if !specialistRows.isEmpty{
-            Text(String(specialistRows.filter{$0.status=="verified"}.count)+"/53 checksum verified").font(.caption)
+            Text(String(specialistRows.filter{$0.status=="verified"}.count)+"/"+String(specialistRows.count)+" checksum verified").font(.caption)
             DisclosureGroup("Model status"){
                 ForEach(specialistRows){row in
                     Text(row.target+" — "+row.status+" · "+row.detail).font(.caption)

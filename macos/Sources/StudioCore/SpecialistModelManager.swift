@@ -8,9 +8,9 @@ public struct SpecialistModelStatus:Codable,Identifiable,Equatable {
 }
 public struct SpecialistModelReport:Codable {public let rows:[SpecialistModelStatus]}
 public enum SpecialistModelManager {
-    public static func run(python:URL,script:URL,assets:URL,apk:URL,source:URL?,targets:[String],job:URL,token:JobCancellation)throws->[SpecialistModelStatus]{
+    public static func run(python:URL,script:URL,assets:URL,apk:URL,source:URL?,oauthClient:URL? = nil,targets:[String],job:URL,token:JobCancellation)throws->[SpecialistModelStatus]{
         guard !targets.isEmpty,Set(targets).count==targets.count,Set(targets).isSubset(of:Set(AIJob.targets)) else{throw StudioError.invalid("Invalid model selection")}
-        let config:[String:Any]=["mode":source==nil ? "verify":"import","assets":assets.path,"apk":apk.path,"source":source?.path ?? "","targets":targets]
+        let config:[String:Any]=["mode":oauthClient != nil ? "download":(source==nil ? "verify":"import"),"oauth_client":oauthClient?.path ?? "","assets":assets.path,"apk":apk.path,"source":source?.path ?? "","targets":targets]
         let url=job.appendingPathComponent("job.json")
         try JSONSerialization.data(withJSONObject:config).write(to:url,options:.atomic)
         try AIJob.executeWorker(python:python,script:script,config:url,job:job,token:token)

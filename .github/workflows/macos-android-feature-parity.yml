@@ -7,6 +7,8 @@ on:
       - '.github/scripts/AndroidMacParityMain.swift'
       - '.github/scripts/AndroidMacReplacementMain.swift'
       - '.github/scripts/prepare-build11-stage4-linux.py'
+      - 'macos/engine/specialist_drive.py'
+      - 'macos/engine/test_specialist_drive.py'
       - 'macos/engine/specialist_install.py'
       - 'macos/engine/test_specialist_install.py'
       - 'macos/engine/specialist.py'
