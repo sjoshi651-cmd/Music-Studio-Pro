@@ -55,3 +55,36 @@ do{_ = try MacLegacyMigration.snapshot(project:project,source:original,destinati
 try check(rejected && !fm.fileExists(atPath:cancelled.path),"cancelled snapshot published")
 try PortableProjectArchive.write(directory:output,destination:workspace.appendingPathComponent("mac-legacy.msproject"))
 print("MAC_LEGACY_SNAPSHOT PASS; actual stores with Linux PCM and SHA adapters")
+
+let importRoot=workspace.appendingPathComponent("mac-imported-projects")
+try fm.createDirectory(at:importRoot,withIntermediateDirectories:false)
+let imported=try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{digest,_,_,_ in
+    try check(try VerifiedExport.sha256(font)==digest,"Font digest mismatch");return font
+},validateSource:{url in try check(try PCMFinalMixer.frames(url)==441,"Invalid source")})
+let importedRoot=importRoot.appendingPathComponent(imported.id.uuidString)
+let importedStems=try AIJob.load(project:importedRoot)!
+let importedRecords=try AnalysisStore.load(project:importedRoot,stems:importedStems)
+let importedPiano=importedStems.active["piano"]!
+try check(importedRecords[importedPiano]?.midiPath != nil,"MIDI lost")
+try check(try ReplacementStore.currentState(project:importedRoot).confirmed[importedPiano] != nil,"Confirmed render lost")
+try check(try FinalMixStore.load(project:importedRoot) != nil,"Final mix lost")
+try check(imported.editingState?.midiGroup.contains(importedPiano)==true,"Group selection lost")
+var duplicateRejected=false
+do{_ = try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{_,_,_,_ in font},validateSource:{_ in})}catch{duplicateRejected=true}
+try check(duplicateRejected,"Existing project overwritten")
+let recipe=workspace.appendingPathComponent("mac-recipe")
+try fm.copyItem(at:output,to:recipe)
+var recipeManifest=manifest
+recipeManifest["projectId"]="33333333-3333-4333-8333-333333333333"
+var recipeTracks=tracks,recipePiano=piano,recipeReplacement=replacement
+let audioHash=recipeReplacement["audio"] as! String
+let mixHash=(recipeManifest["finalMix"] as! [String:Any])["blob"] as! String
+recipeReplacement["audio"]=NSNull();recipeReplacement["requiresRender"]=true
+recipePiano["replacement"]=recipeReplacement;recipeTracks["piano"]=recipePiano;recipeManifest["tracks"]=recipeTracks;recipeManifest["finalMix"]=NSNull()
+var recipeAssets=recipeManifest["assets"] as! [String:Any];recipeAssets.removeValue(forKey:audioHash);recipeAssets.removeValue(forKey:mixHash);recipeManifest["assets"]=recipeAssets
+try JSONSerialization.data(withJSONObject:recipeManifest).write(to:recipe.appendingPathComponent("manifest.json"))
+let draftProject=try MacPortableImport.materialize(snapshot:recipe,projectRoot:importRoot,resolveFont:{_,_,_,_ in font},validateSource:{_ in})
+let draftRoot=importRoot.appendingPathComponent(draftProject.id.uuidString),draftStems=try AIJob.load(project:draftRoot)!
+let draftSource=draftStems.active["piano"]!,draftState=try ReplacementStore.currentState(project:draftRoot)
+try check(draftState.drafts[draftSource]?.audio=="" && draftState.needsRender.contains(draftSource) && !draftState.readyForFinalMix,"Unrendered recipe was approved")
+print("MAC_PORTABLE_MATERIALIZATION PASS; native indexes on Linux adapters, confirmed render, final mix, group, unrendered draft, no overwrite")

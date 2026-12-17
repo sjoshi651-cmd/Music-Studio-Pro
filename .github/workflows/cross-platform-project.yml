@@ -37,7 +37,7 @@ jobs:
           done
           test -s "$RUNNER_TEMP/portable/json.jar"
           jar tf "$RUNNER_TEMP/portable/json.jar" | grep -q "org/json/JSONObject.class"
-          kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/*.kt shared/project/tests/KotlinMain.kt shared/project/tests/AndroidMigrationTest.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
+          kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/*.kt app/src/main/java/com/musicstudiopro/replacement/AlignedWav.kt shared/project/tests/KotlinMain.kt shared/project/tests/AndroidMigrationTest.kt shared/project/tests/AndroidImportTest.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
       - name: Both directions round trip, invalid manifests and content integrity
         run: |
           set -euo pipefail
@@ -46,6 +46,8 @@ jobs:
           kotlin_project() { java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$@"; }
           {
           kotlin_project migration "$p"
+          python3 shared/project/tests/materialization_fixture.py "$p/real-fixture"
+          kotlin_project materialize "$p/real-fixture" "$p"
           "$p/swift-project" "$p/legacy-snapshot/manifest.json" "$p/migrated.json" verify "$p/legacy-snapshot"
           for f in "$p"/fixtures/valid-*.json; do
             "$p/swift-project" "$f" "$p/swift.json" verify "$p/fixtures"
@@ -117,6 +119,7 @@ jobs:
           swiftc -I "$p/mac-core/COpenSSL" "$p/mac-core/"*.swift -o "$p/mac-migration"
           "$p/mac-migration" "$p" | tee evidence/mac-migration.txt
           grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/mac-migration.txt
+          grep -q 'MAC_PORTABLE_MATERIALIZATION PASS' evidence/mac-migration.txt
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt unpack "$p/mac-legacy.msproject" "$p/mac-legacy-import"
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$p/mac-legacy-import/manifest.json" "$p/mac-legacy-verified.json" verify "$p/mac-legacy-import"
       - uses: actions/upload-artifact@v4
