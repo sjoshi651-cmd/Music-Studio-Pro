@@ -135,8 +135,9 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
         require(f.isFile && f.length() in 1..4194304L)
         val raw=f.readBytes();val m=PortableProjectManifest.decode(raw);bounded(m);m.verifyAssets(snapshot,cancelled)
         val root=root(true)?:error("Cannot create project folder");val name=rev(m.projectId,m.revisionId);val hash=sha(raw)
-        find(root,name,"revision-v1")?.let{verify(it,root,name,"revision-v1",hash,raw.size.toLong());return Revision(m.projectId,m.revisionId)}
-        var missing=raw.size.toLong()
+        val existingRevision=find(root,name,"revision-v1")
+        existingRevision?.let{verify(it,root,name,"revision-v1",hash,raw.size.toLong())}
+        var missing=if(existingRevision==null)raw.size.toLong() else 0L
         for((h,n) in m.assets){
             val existing=find(root,"blob-$h","blob-v1")
             if(existing==null)missing+=n else verify(existing,root,"blob-$h","blob-v1",h,n)

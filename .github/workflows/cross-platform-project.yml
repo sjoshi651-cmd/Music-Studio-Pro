@@ -8,6 +8,7 @@ on:
       - 'macos/Sources/StudioCore/Portable*.swift'
       - 'macos/Sources/StudioCore/ProjectGoogleSession.swift'
       - 'macos/engine/project_google_login.py'
+      - 'macos/engine/project_drive_storage.py'
       - 'macos/Sources/StudioCore/MacLegacyMigration.swift'
       - '.github/workflows/cross-platform-project.yml'
   workflow_dispatch:
@@ -39,7 +40,7 @@ jobs:
           done
           test -s "$RUNNER_TEMP/portable/json.jar"
           jar tf "$RUNNER_TEMP/portable/json.jar" | grep -q "org/json/JSONObject.class"
-          kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/*.kt app/src/main/java/com/musicstudiopro/replacement/AlignedWav.kt shared/project/tests/KotlinMain.kt shared/project/tests/AndroidMigrationTest.kt shared/project/tests/AndroidImportTest.kt shared/project/tests/ProjectGoogleTest.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
+          kotlinc -jvm-target 17 -cp "$RUNNER_TEMP/portable/json.jar" app/src/main/java/com/musicstudiopro/portable/*.kt app/src/main/java/com/musicstudiopro/replacement/AlignedWav.kt shared/project/tests/KotlinMain.kt shared/project/tests/AndroidMigrationTest.kt shared/project/tests/AndroidImportTest.kt shared/project/tests/ProjectGoogleTest.kt shared/project/tests/ProjectDriveTest.kt -include-runtime -d "$RUNNER_TEMP/portable/kotlin-project.jar"
       - name: Both directions round trip, invalid manifests and content integrity
         run: |
           set -euo pipefail
@@ -49,6 +50,11 @@ jobs:
           {
           "$p/swift-project" google-policy
           kotlin_project google-policy
+          python3 shared/project/tests/drive_fixture.py "$p/fixtures" "$p/drive-fixture"
+          kotlin_project drive-storage "$p/drive-fixture" "$p"
+          python3 shared/project/tests/test_project_drive_storage.py "$p/drive-fixture" "$p"
+          "$p/swift-project" "$p/drive-python-download/manifest.json" "$p/drive-python-verified.json" verify "$p/drive-python-download"
+          "$p/swift-project" "$p/drive-kotlin-download/manifest.json" "$p/drive-kotlin-verified.json" verify "$p/drive-kotlin-download"
           python3 shared/project/tests/test_project_google_login.py
           kotlin_project migration "$p"
           python3 shared/project/tests/materialization_fixture.py "$p/real-fixture"
