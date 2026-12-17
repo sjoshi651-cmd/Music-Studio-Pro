@@ -1,0 +1,50 @@
+name: Cross-platform Mac native ARM64 migration and application compile
+on:
+  push:
+    branches: [cross-platform-macos-build11]
+    paths: ['.github/workflows/cross-platform-mac-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require native Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          mkdir -p evidence
+          { sw_vers; uname -m; swift --version; xcodebuild -version; git rev-parse HEAD; } | tee evidence/native-environment.txt
+      - name: Run portable migration fixture against real StudioCore on macOS
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          source=Path("shared/project/tests/MacMigrationMain.swift").read_text()
+          source=source.replace("import Foundation\n","",1)
+          old='let fm=FileManager.default,workspace=URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()'
+          assert source.count(old)==1
+          source=source.replace(old,'let fm=FileManager.default,workspace=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()\ntry fm.createDirectory(at:workspace,withIntermediateDirectories:true)\ndefer { try? fm.removeItem(at:workspace) }')
+          source=source.replace("actual stores with Linux PCM and SHA adapters","actual native stores on Darwin ARM64").replace("native indexes on Linux adapters","native indexes on Darwin ARM64")
+          Path("macos/Tests/StudioCoreTests/CrossPlatformNativeMigrationTests.swift").write_text("import Foundation\nimport XCTest\n@testable import StudioCore\nfinal class CrossPlatformNativeMigrationTests: XCTestCase {\nfunc testNativeMigration() throws {\n"+source+"\n}\n}\n")
+          PY
+          swift test --package-path macos --filter CrossPlatformNativeMigrationTests 2>&1 | tee evidence/native-migration.txt
+          grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/native-migration.txt
+          grep -q 'MAC_PORTABLE_MATERIALIZATION PASS' evidence/native-migration.txt
+          grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' evidence/native-migration.txt
+      - name: Compile release SwiftUI executable and verify ARM64
+        run: |
+          set -euo pipefail
+          swift build --package-path macos -c release --product MusicStudioPro 2>&1 | tee evidence/native-build.txt
+          bin="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
+          test "$(lipo -archs "$bin")" = arm64
+          shasum -a 256 "$bin" | tee evidence/executable-sha256.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cross-platform-mac-native-evidence
+          path: evidence/
