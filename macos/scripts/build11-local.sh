@@ -32,8 +32,10 @@ git -C "$ROOT" rev-parse HEAD
 WORK="$(mktemp -d "$(dirname "$OUT")/.msp-build11-local-XXXXXX")"
 MOUNT="$WORK/mount"
 ATTACHED=0
+GENERATED_TEST=""
 cleanup() {
   local result=$?
+  if [[ -n "$GENERATED_TEST" ]]; then rm -f -- "$GENERATED_TEST"; fi
   if [[ "$ATTACHED" = 1 ]]; then
     if ! hdiutil detach "$MOUNT"; then echo "Cannot detach $MOUNT; work directory retained" >&2; return; fi
   fi
@@ -88,8 +90,15 @@ PY
 # Native production inference, Swift tests, and ARM64 executable are mandatory.
 RUNNER_TEMP="$WORK" "$PY" -E -s -B .github/scripts/mac-build11-stage3.py "$WORK/inputs" | tee "$WORK/stage3.txt"
 export STUDIO_TEST_PYTHON="$PY"
+TEST_PATH="$ROOT/macos/Tests/StudioCoreTests/CrossPlatformNativeMigrationTests.swift"
+"$PY" -E -s -B macos/scripts/prepare-native-cross-platform-test.py "$TEST_PATH"
+GENERATED_TEST="$TEST_PATH"
 swift test --package-path macos 2>&1 | tee "$WORK/swift-native.txt"
 grep -q "BUILD11_APPLE_ACCEPTANCE" "$WORK/swift-native.txt"
+grep -q "MAC_LEGACY_SNAPSHOT PASS" "$WORK/swift-native.txt"
+grep -q "MAC_PORTABLE_MATERIALIZATION PASS" "$WORK/swift-native.txt"
+rm -f -- "$GENERATED_TEST"
+GENERATED_TEST=""
 swift build --package-path macos -c release 2>&1 | tee "$WORK/swift-release.txt"
 BIN="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
 test "$(lipo -archs "$BIN")" = arm64
