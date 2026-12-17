@@ -5,6 +5,8 @@
 #include <cstdint>
 #if defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <emmintrin.h>
 #endif
 
 // Preserve the original double-precision radix-2 FFT and recurrence, without fast-math.
@@ -43,6 +45,17 @@ void fft(double* r,double* i,int n,bool inverse) {
                 const float64x2_t ti=vaddq_f64(vmulq_f64(br,wi),vmulq_f64(bi,wr));
                 vst1q_f64(r+b,vsubq_f64(ar,tr));vst1q_f64(i+b,vsubq_f64(ai,ti));
                 vst1q_f64(r+a,vaddq_f64(ar,tr));vst1q_f64(i+a,vaddq_f64(ai,ti));
+            }
+#elif defined(__x86_64__)
+            // SSE2 is baseline on x86_64 Android; use the same double-precision butterfly as NEON.
+            for(;k+1<h;k+=2){
+                const int a=base+k,b=a+h;
+                const __m128d ar=_mm_loadu_pd(r+a),ai=_mm_loadu_pd(i+a),br=_mm_loadu_pd(r+b),bi=_mm_loadu_pd(i+b);
+                const __m128d wr=_mm_loadu_pd(p.wr.data()+h+k),wi=_mm_loadu_pd(p.wi.data()+h+k);
+                const __m128d tr=_mm_sub_pd(_mm_mul_pd(br,wr),_mm_mul_pd(bi,wi));
+                const __m128d ti=_mm_add_pd(_mm_mul_pd(br,wi),_mm_mul_pd(bi,wr));
+                _mm_storeu_pd(r+b,_mm_sub_pd(ar,tr));_mm_storeu_pd(i+b,_mm_sub_pd(ai,ti));
+                _mm_storeu_pd(r+a,_mm_add_pd(ar,tr));_mm_storeu_pd(i+a,_mm_add_pd(ai,ti));
             }
 #endif
             for(;k<h;++k){const int a=base+k,b=a+h;const double wr=p.wr[h+k],wi=p.wi[h+k];
