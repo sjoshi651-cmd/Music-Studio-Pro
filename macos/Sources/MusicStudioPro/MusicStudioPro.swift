@@ -1324,7 +1324,52 @@ import StudioCore
         }catch{status=error.localizedDescription}
     }
 
+    @AppStorage("projectGooglePreferredEmail") private var projectGoogleEmail=""
+    @State private var projectGoogle:ProjectGoogleSession?
+    private func connectProjectGoogle(){
+        guard !busy else{return}
+        let email=projectGoogleEmail.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard email.contains("@"),!email.isEmpty,!email.contains(where:{$0.isWhitespace}) else{status="Enter your intended Project Google email.";return}
+        guard !pythonPath.isEmpty,FileManager.default.isExecutableFile(atPath:pythonPath) else{status="Choose the Python runtime in AI Engines first.";return}
+        guard let client=pick("Choose your Google Desktop OAuth client JSON for Project Sync").first else{return}
+        do{
+            let work=FileManager.default.temporaryDirectory.appendingPathComponent("project-login-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            let flag=work.appendingPathComponent("cancel"),token=JobCancellation(flag:flag)
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/project_google_login.py") else{try? FileManager.default.removeItem(at:work);throw StudioError.invalid("Missing project login worker")}
+            let python=URL(fileURLWithPath:pythonPath)
+            busy=true;jobToken=token;cancelling=false;projectGoogle=nil;status="Choose the intended Google account in your browser…"
+            Task{
+                defer{try? FileManager.default.removeItem(at:work);busy=false;jobToken=nil;cancelling=false;jobProgress=nil}
+                do{
+                    let session=try await Task.detached(priority:.userInitiated){
+                        try ProjectGoogleSession.authorize(python:python,script:script,client:client,expected:email,cancelFlag:flag)
+                    }.value
+                    if token.isCancelled{throw CancellationError()}
+                    projectGoogle=session;projectGoogleEmail=session.email
+                    status="Project Google account connected: "+session.email+". Project sync is not enabled yet."
+                }catch is CancellationError{status="Project Google authorization cancelled."}
+                catch{projectGoogle=nil;status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+    @ViewBuilder private var projectGoogleControls:some View{
+        DisclosureGroup("Project Google Account"){
+            Text("Use the same dedicated account on Android and Mac. Separate from AI model downloads; no projects are uploaded yet.").font(.caption)
+            TextField("Project Google email",text:$projectGoogleEmail).textFieldStyle(.roundedBorder).disabled(busy)
+                .onChange(of:projectGoogleEmail){_,value in
+                    if let s=projectGoogle,s.email.caseInsensitiveCompare(value) != .orderedSame{projectGoogle=nil}
+                }
+            HStack{
+                Button("Choose Google Account…",action:connectProjectGoogle).disabled(busy)
+                Button("Sign Out"){projectGoogle=nil;status="Project Google account signed out locally."}.disabled(busy || projectGoogle==nil)
+            }
+            Text(projectGoogle?.active==true ? "Connected: "+(projectGoogle?.email ?? ""):"Not connected / session expired").font(.caption)
+        }
+    }
+
     @ViewBuilder private var studioControls:some View {
+        projectGoogleControls
         if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
         HStack {
             Button("Import Audio",action:importSong).disabled(busy)
