@@ -1353,6 +1353,26 @@ import StudioCore
             }
         }catch{status=error.localizedDescription}
     }
+    private func checkProjectDriveQuota(){
+        guard !busy,let session=projectGoogle,session.active else{status="Connect the project Google account first.";return}
+        do{
+            let work=FileManager.default.temporaryDirectory.appendingPathComponent("project-quota-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            let flag=work.appendingPathComponent("cancel"),token=JobCancellation(flag:flag)
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/project_drive_storage.py") else{try? FileManager.default.removeItem(at:work);throw StudioError.invalid("Missing Drive storage worker")}
+            let python=URL(fileURLWithPath:pythonPath)
+            busy=true;jobToken=token;cancelling=false;status="Checking Google Drive storage…"
+            Task{
+                defer{try? FileManager.default.removeItem(at:work);busy=false;jobToken=nil;cancelling=false}
+                do{
+                    let quota=try await Task.detached(priority:.userInitiated){try ProjectDriveStorage.quota(session:session,python:python,script:script,cancelFlag:flag)}.value
+                    let used=String(format:"%.2f GiB",Double(quota.usage)/1073741824)
+                    let available=quota.limit.map{String(format:"%.2f GiB available",Double(max(0,$0-quota.usage))/1073741824)} ?? "Storage limit not reported"
+                    status="Google Drive: "+used+" used across services; "+available
+                }catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
     @ViewBuilder private var projectGoogleControls:some View{
         DisclosureGroup("Project Google Account"){
             Text("Use the same dedicated account on Android and Mac. Separate from AI model downloads; no projects are uploaded yet.").font(.caption)
@@ -1363,6 +1383,7 @@ import StudioCore
             HStack{
                 Button("Choose Google Account…",action:connectProjectGoogle).disabled(busy)
                 Button("Sign Out"){projectGoogle=nil;status="Project Google account signed out locally."}.disabled(busy || projectGoogle==nil)
+                Button("Check Drive Storage",action:checkProjectDriveQuota).disabled(busy || projectGoogle?.active != true)
             }
             Text(projectGoogle?.active==true ? "Connected: "+(projectGoogle?.email ?? ""):"Not connected / session expired").font(.caption)
         }

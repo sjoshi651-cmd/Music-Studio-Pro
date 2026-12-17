@@ -26,7 +26,7 @@ STAGE="$WORK/stage"
 APP="$STAGE/Music Studio Pro.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Engine" "$MOUNT"
 cp "$BIN" "$APP/Contents/MacOS/MusicStudioPro"
-for f in roformer.py specialist.py specialist_install.py specialist_drive.py project_google_login.py drumsep.py mdx23c_five.py mdx_model_store.py midi_window_cache.py refinement.py refinement_ownership.py desktop_job.py transcription.py desktop_transcription.py transcribe_cli.py soundfont.py desktop_replacement.py best_instrument.py runtime_profile.py benchmark_profiles.py coreml_evaluation.py coreml_diagnostic_policy.py coreml_cache_policy.py offline_readiness.py requirements.txt; do
+for f in roformer.py specialist.py specialist_install.py specialist_drive.py project_google_login.py project_drive_storage.py drumsep.py mdx23c_five.py mdx_model_store.py midi_window_cache.py refinement.py refinement_ownership.py desktop_job.py transcription.py desktop_transcription.py transcribe_cli.py soundfont.py desktop_replacement.py best_instrument.py runtime_profile.py benchmark_profiles.py coreml_evaluation.py coreml_diagnostic_policy.py coreml_cache_policy.py offline_readiness.py requirements.txt; do
   cp "engine/$f" "$APP/Contents/Resources/Engine/$f"
 done
 cp scripts/restore_verified_assets.py scripts/offline_runtime.py "$APP/Contents/Resources/Engine/"
@@ -77,6 +77,7 @@ test "$(readlink "$MOUNT/Applications")" = /Applications
 test -f "$MAPP/Contents/Resources/Engine/offline_runtime.py"
 test -f "$MAPP/Contents/Resources/Engine/specialist_install.py"
 test -f "$MAPP/Contents/Resources/Engine/project_google_login.py"
+test -f "$MAPP/Contents/Resources/Engine/project_drive_storage.py"
 test -f "$MAPP/Contents/Resources/Engine/offline_readiness.py"
 if [ "$MODE" = notarized ]; then
   spctl --assess --type execute --verbose=2 "$MAPP"
