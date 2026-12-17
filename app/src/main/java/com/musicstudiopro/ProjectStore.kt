@@ -86,6 +86,26 @@ internal class ProjectStore(private val context: Context) {
         return Loaded(id,audio,state)
     }
 
+    /** Phase 2: stage a portable copy of a saved project, leaving the original untouched. */
+    fun stagePortable(id:String,destination:File,cancelled:()->Boolean={false}):com.musicstudiopro.portable.PortableProjectManifest {
+        val saved=load(id)
+        val state=saved.state
+        val output=state.optJSONObject("output")?.let { o ->
+            RoformerOnlyPipeline.Output(o.getLong("frames"),decode(o.getJSONArray("base"),"stems"),
+                decode(o.getJSONArray("other"),"stems"),decode(o.getJSONArray("drums"),"stems"),decode(o.getJSONArray("active"),"stems"))
+                .also { require(it.valid()) {"Invalid legacy stems"} }
+        }
+        require(decode(state.getJSONArray("midi"),"midi").all{it.key in output?.active.orEmpty() && MidiWriter.isComplete(it.value)})
+        require(!destination.exists() && destination.mkdir()) {"Choose a new staging directory"}
+        try {
+            val synthesis=com.musicstudiopro.replacement.InstrumentSynthesis(context)
+            val fonts by lazy { synthesis.soundFonts(cancelled).associateBy{it.canonicalPath} }
+            return com.musicstudiopro.portable.AndroidLegacyMigration.snapshot(id,saved.audio.canonicalFile,state,destination.canonicalFile,
+                { rows,folder -> decode(rows,folder) },
+                { path -> fonts[File(path).canonicalPath] ?: error("Required SoundFont unavailable: "+File(path).name) },cancelled)
+        }catch(t:Throwable){destination.deleteRecursively();throw t}
+    }
+
     fun encode(files:Map<String,File>):JSONArray=JSONArray().apply {
         for((name,file) in files) {
             require(file.isFile)
