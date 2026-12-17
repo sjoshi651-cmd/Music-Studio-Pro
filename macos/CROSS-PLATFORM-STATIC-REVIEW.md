@@ -1,0 +1,18 @@
+# Build 11 cross-platform static review — 2026-12-17
+
+Scope: Mac-only source/configuration review following the owner's decision to retain manual Cloud Backup and Cloud Restore without Refresh / Sync. Reviewed base 3ba8d6cd2341ca3289cdbd71d7624450548ab862. No new runner, native application build, real Google login, or model binary download was performed in this review.
+
+| Area | Review outcome |
+|---|---|
+| Swift | Reviewed cloud UI/session/store/migration and key StudioCore interfaces. Fixed two invalid Swift operator-spacing expressions in confirmation guards; reproduced the operator error with a local minimal Swift compiler example. Full Apple SDK type checking remains required. |
+| Python engine | Reviewed cloud workers, core inference/model validation interfaces and offline checks. Production CPU provider remains unchanged. No new full Python regression or inference performed. |
+| OAuth | Separate process-memory project session, intended verified email and subject, Desktop PKCE S256 and random state; drive.file/openid/email. Desktop client JSON is supplied locally. Actual Cloud Console settings and cross-client Drive visibility require owner verification. |
+| Cloud | Private immutable objects, validated hashes and sizes, manifest published last, account/quota checks and non-overwriting import. Catalog limit 200; no durable in-progress transfer resume; retry may create a new revision. Owner binding persists even if backup fails. |
+| Compatibility | Shared manifest/archive and actual migration adapters; existing Linux test 49995840311 succeeded. No same-ID overwrite, exact installed SoundFonts required; unsupported Mac refinement layout may be rejected on Android, Android may re-render recipes. Live bidirectional transfer still unverified. |
+| Dependencies | macOS 14 minimum in Package.swift; Python 3.11, NumPy 2.2.6 and ONNX Runtime 1.32.0 pinned. Native runtime, Apple SDK and FluidSynth linkage must be verified on Mac. |
+| DMG | Local full regression path and hosted compile-only path distinguished. Exact previous DMG/MDX SHA, ARM64 executable, mounted image, signatures, offline readiness and worker hashes enforced. Added cloud worker import smoke checks and setup instructions. Development ad-hoc signing is not Apple notarization. |
+| Regression | Shared native migration fixture generator now used by local Build 11 and hosted native workflow. Local packaging path requires both migration success markers. New gates have not yet been run on macOS. |
+| Setup | Embedded private offline setup now explains Desktop OAuth, test users, manual backup/restore, session expiry, same-ID refusal and transfer limits. Historical phase notes are not current acceptance evidence. |
+| Checksums | Source catalog: 53 unique targets, 53 valid unique ONNX SHA-256 strings, 53 valid unique manifest SHA-256 strings, 106 unique file IDs, 53 valid sizes totaling 8,580,949,312 bytes. Python target set matched. Source catalog is old run 47087195291; production must use catalog from exact verified APK, approved run 47995503438. Existing run lists 53 matching unexpired evidence artifacts; archive metadata is not a fresh model hash. MDX conversion run 49754323006 succeeded; pinned FP32 SHA matches builder. Actual binary checks remain mandatory. |
+
+Remaining acceptance: native ARM64 full Swift/worker regression and model checks, final private Build 11 DMG packaging and mounted verification, actual OAuth consent/cloud round trips, physical M4 hardware inference and audible/UI/sleep tests. CoreML remains experimental; CPU release is independent. No Android modifications, no automatic sync, no credentials committed.
