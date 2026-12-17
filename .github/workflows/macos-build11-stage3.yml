@@ -1,7 +1,7 @@
 name: Mac Build 11 stage 3 production MDX23C and inference checkpoint acceptance
 on:
   push:
-    branches: [macos-m4-native]
+    branches: [macos-m4-native, cross-platform-macos-build11]
     paths: ['.github/workflows/macos-build11-stage3.yml', '.github/scripts/mac-build11-stage3.py']
   workflow_dispatch:
 permissions:
