@@ -428,6 +428,22 @@ import StudioCore
             }
         } catch {status=error.localizedDescription}
     }
+    private func showMIDICheckpointStorage(){
+        guard !busy,let p=current else{return}
+        do{
+            let root=try projectStore().audioURL(p).deletingLastPathComponent()
+            let inventory=try MIDICheckpointStorage.inventory(project:root)
+            let alert=NSAlert()
+            alert.messageText="MIDI checkpoint storage"
+            let size=String(format:"%.2f MiB",Double(inventory.bytes)/1048576)
+            alert.informativeText="Saved inference windows: "+String(inventory.count)+"\\nStorage: "+size+"\\n"+(inventory.pending ? "Resume or discard the pending conversion before cleanup." : "Only this project's orphaned inference windows can be removed. MIDI, stems, audio and models are retained.")
+            alert.addButton(withTitle:"Close")
+            if !inventory.pending && inventory.count>0{alert.addButton(withTitle:"Clear orphaned checkpoints")}
+            guard alert.runModal()==.alertSecondButtonReturn,!busy,current?.id==p.id else{return}
+            let count=try MIDICheckpointStorage.clearOrphans(project:root)
+            status="Removed "+String(count)+" orphaned MIDI inference windows."
+        }catch{status=error.localizedDescription}
+    }
     private func exportMIDI(_ path:String,name:String) {
         do {
             guard let p=current else{return}
@@ -944,6 +960,7 @@ import StudioCore
     }
     @ViewBuilder private var groupControls:some View {
         let available=Set(analyses.compactMap{entry in entry.value.midiPath == nil ? nil:entry.key})
+        Button("MIDI Checkpoint Storage",action:showMIDICheckpointStorage).disabled(busy || current==nil)
         if let saved=pendingMIDIBatch {
             HStack {
                 Button("Resume Saved MIDI Conversion"){analyzeSources(saved.sources,mode:.midi,resume:true)}.disabled(busy || !analysisConfigured)

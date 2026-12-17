@@ -36,10 +36,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y libssl-dev
           python3 .github/scripts/prepare-build11-stage4-linux.py "$RUNNER_TEMP/parity-swift"
+          cp macos/Sources/StudioCore/MIDICheckpointStorage.swift "$RUNNER_TEMP/parity-swift/"
           cp .github/scripts/AndroidMacReplacementMain.swift "$RUNNER_TEMP/parity-swift/main.swift"
           swiftc -I "$RUNNER_TEMP/parity-swift/COpenSSL" "$RUNNER_TEMP/parity-swift/"*.swift -o "$RUNNER_TEMP/replacement-parity"
           "$RUNNER_TEMP/replacement-parity" | tee evidence/replacement.txt
           grep -q 'ANDROID_MAC_REPLACEMENT_PARITY PASS' evidence/replacement.txt
+          grep -q 'ANDROID_MAC_CHECKPOINT_STORAGE PASS' evidence/replacement.txt
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
