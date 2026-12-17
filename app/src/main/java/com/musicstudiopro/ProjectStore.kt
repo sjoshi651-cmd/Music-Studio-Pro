@@ -142,7 +142,10 @@ internal class ProjectStore(private val context: Context) {
                     font
                 },
                 { target -> catalog[target] ?: error("Unknown specialist target") },cancelled)
-            if(copyAsNew)state.put("name",state.getString("name").take(86)+" (cloud copy)")
+            if(copyAsNew){
+                state.put("name",state.getString("name").take(86)+" (cloud copy)")
+                state.put("session",UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-",""))
+            }
             // Validate original audio through the platform before exposing it in Load Project.
             val audio=File(stage,"source.audio")
             android.media.MediaMetadataRetriever().use { retriever ->
