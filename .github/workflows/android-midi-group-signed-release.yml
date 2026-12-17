@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/android-midi-group-signed-release.yml'
       - 'app/src/main/java/com/musicstudiopro/MultiRoformerEngine.kt'
+      - 'app/src/main/java/com/musicstudiopro/portable/ProjectDriveStorage.kt'
       - 'app/src/main/cpp/audio_dsp.cpp'
       - '.github/scripts/sw-native-benchmark.sh'
   workflow_dispatch:

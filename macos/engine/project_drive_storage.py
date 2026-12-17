@@ -78,9 +78,7 @@ class Drive:
     @staticmethod
     def _binary_mime(o):
         mime=o.get("mimeType","")
-        return isinstance(mime,str) and re.fullmatch(r"[a-z0-9!#    def _verify(self,o,root,name,kind,h,n):
-        fid=self._private(o,root,name,kind);check(o["mimeType"]=="application/octet-stream" and o["sha256Checksum"]==digest(h) and int(o["size"])==n,"Cloud checksum mismatch");return fid^_.+-]+/[a-z0-9!#    def _verify(self,o,root,name,kind,h,n):
-        fid=self._private(o,root,name,kind);check(o["mimeType"]=="application/octet-stream" and o["sha256Checksum"]==digest(h) and int(o["size"])==n,"Cloud checksum mismatch");return fid^_.+-]+",mime.lower()) is not None and not mime.lower().startswith("application/vnd.google-apps.")
+        return isinstance(mime,str) and re.fullmatch(r"[a-z0-9!#^_.+-]+/[a-z0-9!#^_.+-]+",mime.lower()) is not None and not mime.lower().startswith("application/vnd.google-apps.")
     @staticmethod
     def _size(o):
         n=o.get("size")
