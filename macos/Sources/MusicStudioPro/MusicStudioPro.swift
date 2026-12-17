@@ -27,6 +27,7 @@ import StudioCore
     @AppStorage("aiAssetsPath") private var assetsPath=""
     @AppStorage("mdxModelPath") private var mdxModelPath=""
     @AppStorage("aiOriginalAPK") private var originalAPK=""
+    @State private var specialistRows:[SpecialistModelStatus]=[]
     @State private var stems:StemResult?
     @State private var chosenTargets: Set<String> = []
     @State private var drumsep=false
@@ -1176,6 +1177,57 @@ import StudioCore
             }catch{status=error.localizedDescription}
         }
     }
+    private func manageSpecialists(importLocal:Bool){
+        guard !busy,engineConfigured,originalAPKAvailable else{return}
+        do{
+            var source:URL?
+            if importLocal{
+                let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false
+                panel.message="Choose a folder containing specialist target subfolders"
+                guard panel.runModal() == .OK,let selected=panel.url else{return}
+                source=selected
+            }
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/specialist_install.py") else{throw StudioError.invalid("Missing verified specialist installer")}
+            let job=FileManager.default.temporaryDirectory.appendingPathComponent("msp-specialists-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:job,withIntermediateDirectories:false)
+            let token=JobCancellation(flag:job.appendingPathComponent("cancel"))
+            let python=URL(fileURLWithPath:pythonPath),assets=URL(fileURLWithPath:assetsPath),apk=URL(fileURLWithPath:originalAPK),selectedSource=source
+            busy=true;jobToken=token;cancelling=false;jobProgress=nil;specialistRows=[]
+            status="Checking specialist catalog and model files…"
+            Task{
+                let poll=Task{@MainActor in
+                    while !Task.isCancelled{
+                        if let data=try? Data(contentsOf:job.appendingPathComponent("progress.json")),let update=try? JSONDecoder().decode(AIProgress.self,from:data){jobProgress=update}
+                        try? await Task.sleep(nanoseconds:250_000_000)
+                    }
+                }
+                defer{poll.cancel();try? FileManager.default.removeItem(at:job);busy=false;jobToken=nil;jobProgress=nil;cancelling=false}
+                do{
+                    let rows=try await Task.detached(priority:.userInitiated){
+                        try SpecialistModelManager.run(python:python,script:script,assets:assets,apk:apk,source:selectedSource,targets:AIJob.targets,job:job,token:token)
+                    }.value
+                    specialistRows=rows
+                    status="Verified specialist models: "+String(rows.filter{$0.status=="verified"}.count)+"/53. Missing or rejected models are not approved."
+                }catch is CancellationError{status="Model check cancelled. Previously verified installations retained."}
+                catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+    @ViewBuilder private var specialistManagerControls:some View{
+        Text("53 audited specialist models").font(.headline)
+        HStack{
+            Button("Verify installed specialists"){manageSpecialists(importLocal:false)}
+            Button("Import verified local model pairs"){manageSpecialists(importLocal:true)}
+        }.disabled(busy || !engineConfigured || !originalAPKAvailable)
+        if !specialistRows.isEmpty{
+            Text(String(specialistRows.filter{$0.status=="verified"}.count)+"/53 checksum verified").font(.caption)
+            DisclosureGroup("Model status"){
+                ForEach(specialistRows){row in
+                    Text(row.target+" — "+row.status+" · "+row.detail).font(.caption)
+                }
+            }
+        }
+    }
     @ViewBuilder private var engineSetup:some View {
         Text("Offline development runtime").font(.title2)
         Label(engineConfigured ? "Runtime paths available (model integrity checked at execution)" : "Runtime paths missing or invalid",systemImage:engineConfigured ? "checkmark.circle":"exclamationmark.triangle").foregroundStyle(engineConfigured ? Color.green:Color.orange)
@@ -1195,6 +1247,7 @@ import StudioCore
             Button("Verify Model"){manageMDX("verify")}
             Button("Use Default Assets"){mdxModelPath=""}
         }
+        specialistManagerControls
         Text("Expected folders: models/sw, models/"+MDXModelStore.filename+", specialists/<target>/model-manifest.json and <target>-production.onnx. No fallback to the older drum model.")
         Button("Choose native FluidSynth helper"){if let u=pick("Choose compiled studio-synth executable").first{helperPath=u.path}}
         TextField("Full path to studio-synth",text:$helperPath).textFieldStyle(.roundedBorder)

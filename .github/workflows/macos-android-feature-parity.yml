@@ -7,6 +7,8 @@ on:
       - '.github/scripts/AndroidMacParityMain.swift'
       - '.github/scripts/AndroidMacReplacementMain.swift'
       - '.github/scripts/prepare-build11-stage4-linux.py'
+      - 'macos/engine/specialist_install.py'
+      - 'macos/engine/test_specialist_install.py'
       - 'macos/engine/specialist.py'
       - 'macos/engine/test_specialist.py'
       - 'macos/engine/desktop_transcription.py'
@@ -49,11 +51,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Original-song identification protocol tests (mock classifier)
+      - name: Full portable Python engine and packaging-policy regression
         run: |
           set -euo pipefail
-          python -m pip install -r macos/engine/requirements.txt
-          (cd macos/engine && python -m unittest -v test_desktop_transcription test_specialist) 2>&1 | tee evidence/identification-protocol.txt
+          python -m pip install -r macos/engine/requirements.txt onnx==1.20.1
+          (cd macos/engine && python -m unittest discover -v) 2>&1 | tee evidence/engine-regression.txt
+          python macos/scripts/test_offline_runtime.py 2>&1 | tee evidence/offline-policy.txt
+          python -m compileall -q macos/engine macos/scripts
+          bash -n macos/scripts/package-app.sh
+          python .github/scripts/mac-linux-ui-audit.py | tee evidence/ui-audit.txt
       - name: Parse all Mac Swift sources (not native type checking)
         run: |
           set -euo pipefail

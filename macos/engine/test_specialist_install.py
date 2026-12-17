@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from specialist import TARGETS,EVIDENCE_RUN
-from specialist_install import install
+from specialist_install import install,inventory
 from roformer import Spec
 
 def sha(data):return hashlib.sha256(data).hexdigest()
@@ -32,11 +32,17 @@ class InstallerTests(unittest.TestCase):
                 {"target":t,"android_verified":True,"android_evidence_run":EVIDENCE_RUN,"runtime_profile":profile,
                  "checkpoint_sha256":checkpoint,"onnx_sha256":sha(raw),"manifest_sha256":sha(data),"onnx_bytes":len(raw),
                  "model_file_id":t+"-graph","manifest_file_id":t+"-manifest"} for t in sorted(TARGETS)]}
+            self.assertEqual(inventory(assets,catalog,[target])[0]["status"],"missing")
+            with self.assertRaises(InterruptedError):inventory(assets,catalog,[target],cancelled=lambda:True)
+            with self.assertRaises(ValueError):inventory(assets,catalog,[target,target])
             self.assertEqual(install(source,assets,catalog,target),"installed_verified")
+            self.assertEqual(inventory(assets,catalog,[target])[0]["status"],"verified")
+            self.assertEqual(inventory(assets,catalog,[target,"violin"])[0]["status"],"missing")
             dest=assets/"specialists"/target
             self.assertEqual((dest/graph.name).read_bytes(),raw)
             self.assertEqual(install(source,assets,catalog,target),"already_verified")
             (dest/graph.name).write_bytes(b"corrupt")
+            self.assertEqual(inventory(assets,catalog,[target])[0]["status"],"rejected")
             with self.assertRaises(ValueError):install(source,assets,catalog,target)
             self.assertEqual((dest/graph.name).read_bytes(),b"corrupt")
             graph.write_bytes(b"bad source")
