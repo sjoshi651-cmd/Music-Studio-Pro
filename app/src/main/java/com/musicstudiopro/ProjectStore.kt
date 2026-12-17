@@ -115,11 +115,11 @@ internal class ProjectStore(private val context: Context) {
         com.musicstudiopro.portable.ProjectCloudOwner.bind(directory(id).canonicalFile,subject)
     }
 
-    fun importPortable(snapshot:File,cloudOwner:String?=null,cancelled:()->Boolean={false}):Loaded {
+    fun importPortable(snapshot:File,cloudOwner:String?=null,copyAsNew:Boolean=false,cancelled:()->Boolean={false}):Loaded {
         val manifestFile=File(snapshot,"manifest.json")
         require(manifestFile.length() in 1L..4194304L)
         val portable=com.musicstudiopro.portable.PortableProjectManifest.decode(manifestFile.readBytes())
-        val id=portable.projectId
+        val id=if(copyAsNew) UUID.randomUUID().toString() else portable.projectId
         val dir=directory(id)
         require(!dir.exists()) {"Project already exists; keep both versions until conflict handling is available"}
         check(root.isDirectory || root.mkdirs())
@@ -142,6 +142,7 @@ internal class ProjectStore(private val context: Context) {
                     font
                 },
                 { target -> catalog[target] ?: error("Unknown specialist target") },cancelled)
+            if(copyAsNew)state.put("name",state.getString("name").take(86)+" (cloud copy)")
             // Validate original audio through the platform before exposing it in Load Project.
             val audio=File(stage,"source.audio")
             android.media.MediaMetadataRetriever().use { retriever ->
