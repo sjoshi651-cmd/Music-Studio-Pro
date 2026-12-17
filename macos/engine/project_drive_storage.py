@@ -1,0 +1,169 @@
+"""Mac project Drive storage. Private immutable blob/revision protocol, same as Android."""
+import hashlib,json,os,re,shutil,tempfile,urllib.parse as url,urllib.request as req,urllib.error
+from pathlib import Path
+API="https://www.googleapis.com/drive/v3/"
+UP="https://www.googleapis.com/upload/drive/v3/files"
+ROOT="Music Studio Pro Projects v1"
+FOLDER="application/vnd.google-apps.folder"
+FIELDS="id,name,mimeType,parents,ownedByMe,shared,trashed,size,sha256Checksum,appProperties"
+CHUNK=4194304
+LIMIT=68719476736
+def check(x,msg="Invalid Drive response"):
+    if not x:raise ValueError(msg)
+def sha(b):return hashlib.sha256(b).hexdigest()
+def ident(s,pattern=r"[A-Za-z0-9_-]{1,200}"):
+    check(isinstance(s,str) and re.fullmatch(pattern,s),"Invalid identifier");return s
+def uuid(s):return ident(s,r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+def digest(s):return ident(s,r"[0-9a-f]{64}")
+def rev(p,r):return uuid(p)+"_"+uuid(r)+".json"
+def prop(k):return "appProperties has { key='msp_kind' and value='"+k+"' }"
+def q(**p):return url.urlencode(p)
+class NoRedirect(req.HTTPRedirectHandler):
+    def redirect_request(self,*a,**k):return None
+def endpoint(s,upload=False):
+    u=url.urlsplit(s)
+    check(u.scheme=="https" and u.hostname=="www.googleapis.com" and u.port in (None,443) and not u.username and not u.password and not u.fragment,"Untrusted Drive endpoint")
+    check((u.path=="/upload/drive/v3/files" and "upload_id" in url.parse_qs(u.query)) if upload else (u.path.startswith("/drive/v3/") or u.path=="/upload/drive/v3/files"),"Untrusted Drive endpoint")
+def transport(method,uri,token,h,b):
+    endpoint(uri)
+    try:
+        with req.build_opener(NoRedirect()).open(req.Request(uri,data=b,headers={"Authorization":"Bearer "+token,"Accept-Encoding":"identity",**h},method=method),timeout=60) as r:
+            data=r.read(CHUNK+1048577);check(len(data)<=CHUNK+1048576)
+            return r.status,dict(r.headers.items()),data
+    except urllib.error.HTTPError as e:
+        with e:return e.code,dict(e.headers.items()),b""
+class Drive:
+    def __init__(self,email,token,fetch=transport,cancel=lambda:False):
+        check(isinstance(token,str) and 0<len(token)<=8192 and not any(c.isspace() or ord(c)<32 or ord(c)==127 for c in token))
+        self.email=email;self._token=token;self.fetch=fetch;self.cancel=cancel
+    def _check(self):
+        if self.cancel():raise InterruptedError("Cancelled")
+    def _call(self,m,u,h=None,b=None):
+        self._check();s,h,b=self.fetch(m,u,self._token,h or {},b)
+        check(s!=401,"Google session expired");check(s!=403,"Drive permission or quota denied");check(s!=429 and not 500<=s<=599,"Drive temporarily unavailable")
+        return s,{k.lower():v for k,v in h.items()},b
+    def _json(self,m,u,obj=None):
+        s,_,b=self._call(m,u,{"Content-Type":"application/json"} if obj is not None else {},json.dumps(obj).encode() if obj is not None else None)
+        check(200<=s<300);return json.loads(b)
+    def quota(self):
+        a=self._json("GET",API+"about?"+q(fields="user(emailAddress),storageQuota(limit,usage)"))
+        check(a["user"]["emailAddress"].casefold()==self.email.casefold(),"Drive account mismatch")
+        v=a["storageQuota"];limit=int(v["limit"]) if "limit" in v else None;usage=int(v["usage"])
+        check(usage>=0 and (limit is None or limit>=0));return {"limit":limit,"usage":usage}
+    def _list(self,f):
+        rows=[];seen=set();page=""
+        while True:
+            p=dict(q="trashed = false and "+f,spaces="drive",pageSize="100",fields="nextPageToken,incompleteSearch,files("+FIELDS+")")
+            if page:p["pageToken"]=page
+            r=self._json("GET",API+"files?"+q(**p));check(not r.get("incompleteSearch"));rows.extend(r["files"]);check(len(rows)<=20000)
+            page=r.get("nextPageToken","")
+            if not page:return rows
+            check(page not in seen and len(seen)<300);seen.add(page)
+    def _private(self,o,parent,name,kind):
+        check(o["ownedByMe"] is True and o["shared"] is False and o["trashed"] is False and o["name"]==name and o["appProperties"]["msp_kind"]==kind,"Non-private or unexpected object")
+        if parent is not None:check(o["parents"]==[parent])
+        return ident(o["id"])
+    def _root(self,create):
+        f=prop("root-v1")+f" and mimeType = '{FOLDER}'";rows=self._list(f)
+        if not rows and create:
+            self._json("POST",API+"files?"+q(fields=FIELDS),dict(name=ROOT,mimeType=FOLDER,appProperties={"msp_kind":"root-v1"}));rows=self._list(f)
+        check(len(rows)<=1,"Duplicate project folders")
+        if not rows:return None
+        check(rows[0]["mimeType"]==FOLDER);return self._private(rows[0],None,ROOT,"root-v1")
+    def _find(self,root,name,kind):
+        rows=self._list(f"'{ident(root)}' in parents and name = '{name}' and "+prop(kind));check(len(rows)<=1,"Duplicate immutable object")
+        if not rows:return None
+        self._private(rows[0],root,name,kind);return rows[0]
+    def _verify(self,o,root,name,kind,h,n):
+        fid=self._private(o,root,name,kind);check(o["mimeType"]=="application/octet-stream" and o["sha256Checksum"]==digest(h) and int(o["size"])==n,"Cloud checksum mismatch");return fid
+    def _upload(self,root,name,kind,file,h,n):
+        existing=self._find(root,name,kind)
+        if existing is not None:self._verify(existing,root,name,kind,h,n);return
+        meta=dict(name=name,mimeType="application/octet-stream",parents=[root],appProperties={"msp_kind":kind})
+        s,headers,_=self._call("POST",UP+"?"+q(uploadType="resumable",fields=FIELDS),{"Content-Type":"application/json","X-Upload-Content-Type":"application/octet-stream","X-Upload-Content-Length":str(n)},json.dumps(meta).encode())
+        check(s in (200,201));location=headers["location"];endpoint(location,True)
+        with file.open("rb") as f:
+            check(file.stat().st_size==n);pos=0
+            while pos<n:
+                count=min(CHUNK,n-pos);b=f.read(count);check(len(b)==count);end=pos+count-1
+                s,headers,data=self._call("PUT",location,{"Content-Type":"application/octet-stream","Content-Range":f"bytes {pos}-{end}/{n}"},b)
+                if end+1<n:check(s==308 and headers.get("range")==f"bytes=0-{end}","Incomplete upload acknowledgement")
+                else:check(s in (200,201));self._verify(json.loads(data),root,name,kind,h,n)
+                pos=end+1
+    def _manifest(self,raw):
+        # Full schema is validated by the Swift caller; independently constrain file paths and sizes.
+        check(0<len(raw)<=4194304);p=json.loads(raw);check(p["format"]=="music-studio-project" and type(p["version"]) is int and p["version"]==1)
+        uuid(p["projectId"]);uuid(p["revisionId"]);assets=p["assets"];check(isinstance(assets,dict) and len(assets)<=4096)
+        total=0
+        for h,n in assets.items():digest(h);check(type(n) is int and 0<n<=LIMIT-total);total+=n
+        return p,total
+    def publish(self,snapshot):
+        quota=self.quota();f=snapshot/"manifest.json";check(f.is_file() and not f.is_symlink() and 0<f.stat().st_size<=4194304)
+        raw=f.read_bytes();p,_=self._manifest(raw);assets=p["assets"]
+        for h,n in assets.items():
+            path=snapshot/"blobs"/h;check(path.is_file() and path.resolve()==path.absolute() and path.stat().st_size==n)
+            md=hashlib.sha256()
+            with path.open("rb") as b:
+                while chunk:=b.read(CHUNK):self._check();md.update(chunk)
+            check(md.hexdigest()==h,"Local checksum mismatch")
+        root=self._root(True);check(root is not None);name=rev(p["projectId"],p["revisionId"]);h=sha(raw)
+        result=dict(projectId=p["projectId"],revisionId=p["revisionId"])
+        existing=self._find(root,name,"revision-v1")
+        if existing is not None:self._verify(existing,root,name,"revision-v1",h,len(raw));return result
+        missing=len(raw)
+        for key,n in assets.items():
+            o=self._find(root,"blob-"+key,"blob-v1")
+            if o is None:missing+=n
+            else:self._verify(o,root,"blob-"+key,"blob-v1",key,n)
+        check(quota["limit"] is None or missing<=quota["limit"]-quota["usage"],"Not enough Drive storage")
+        for key,n in sorted(assets.items()):self._upload(root,"blob-"+key,"blob-v1",snapshot/"blobs"/key,key,n)
+        self.quota();check(self._root(False)==root and f.read_bytes()==raw)
+        self._upload(root,name,"revision-v1",f,h,len(raw));return result
+    def revisions(self):
+        self.quota();root=self._root(False)
+        if root is None:return []
+        rows=[]
+        for o in self._list(f"'{root}' in parents and "+prop("revision-v1")):
+            name=o["name"];p,r=name.removesuffix(".json").split("_");check(rev(p,r)==name)
+            n=int(o["size"]);check(0<n<=4194304);self._verify(o,root,name,"revision-v1",o["sha256Checksum"],n);rows.append(dict(projectId=p,revisionId=r))
+        check(len({(r["projectId"],r["revisionId"]) for r in rows})==len(rows));return rows
+    def _download(self,fid,file,n,h):
+        md=hashlib.sha256();pos=0
+        with file.open("xb") as out:
+            while pos<n:
+                end=min(n-1,pos+CHUNK-1)
+                s,headers,b=self._call("GET",API+"files/"+ident(fid)+"?alt=media",{"Range":f"bytes={pos}-{end}"})
+                check((s==206 and headers.get("content-range")==f"bytes {pos}-{end}/{n}" or s==200 and pos==0 and end==n-1) and len(b)==end-pos+1,"Invalid download range")
+                md.update(b);out.write(b);pos=end+1
+            out.flush();os.fsync(out.fileno())
+        check(md.hexdigest()==h,"Downloaded checksum mismatch")
+    def download(self,project,revision,dest):
+        self.quota();root=self._root(False);check(root is not None)
+        name=rev(project,revision);o=self._find(root,name,"revision-v1");check(o is not None)
+        n=int(o["size"]);h=digest(o["sha256Checksum"]);check(0<n<=4194304);fid=self._verify(o,root,name,"revision-v1",h,n)
+        check(not dest.exists() and not dest.is_symlink() and dest.parent.is_dir())
+        stage=Path(tempfile.mkdtemp(prefix=".drive-import-",dir=dest.parent))
+        try:
+            mf=stage/"manifest.json";self._download(fid,mf,n,h);p,total=self._manifest(mf.read_bytes())
+            check(p["projectId"]==project and p["revisionId"]==revision and shutil.disk_usage(stage).free>=total)
+            (stage/"blobs").mkdir()
+            for key,size in sorted(p["assets"].items()):
+                o=self._find(root,"blob-"+key,"blob-v1");check(o is not None,"Missing cloud asset")
+                self._download(self._verify(o,root,"blob-"+key,"blob-v1",key,size),stage/"blobs"/key,size,key)
+            self.quota();check(self._root(False)==root);self._check();check(not dest.exists() and not dest.is_symlink())
+            stage.rename(dest);return dict(projectId=project,revisionId=revision)
+        finally:
+            if stage.exists():shutil.rmtree(stage)
+if __name__=="__main__":
+    import sys
+    try:
+        c=json.loads(sys.stdin.read(65537));d=Drive(c["email"],c["token"],cancel=lambda:Path(c["cancel"]).exists())
+        mode=c["mode"]
+        if mode=="quota":r=d.quota()
+        elif mode=="list":r=d.revisions()
+        elif mode=="publish":r=d.publish(Path(c["snapshot"]))
+        elif mode=="download":r=d.download(c["project"],c["revision"],Path(c["snapshot"]))
+        else:raise ValueError("Invalid operation")
+        print(json.dumps({"ok":True,"result":r}))
+    except Exception:
+        print(json.dumps({"ok":False,"error":"Drive request failed; check account, quota, network and integrity"}));sys.exit(1)
