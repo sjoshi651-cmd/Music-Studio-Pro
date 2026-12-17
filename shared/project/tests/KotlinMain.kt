@@ -3,6 +3,7 @@ import java.io.File
 import com.musicstudiopro.portable.PortableProjectArchive
 fun main(args:Array<String>){
     try{
+        if(args[0]=="google-policy"){com.musicstudiopro.portable.projectLoginTest();return}
         if(args[0]=="pack"){PortableProjectArchive.write(File(args[1]),File(args[2]));return}
         if(args[0]=="unpack"){PortableProjectArchive.read(File(args[1]),File(args[2]));return}
         if(args[0]=="cancel-pack"){PortableProjectArchive.write(File(args[1]),File(args[2])){true};return}
