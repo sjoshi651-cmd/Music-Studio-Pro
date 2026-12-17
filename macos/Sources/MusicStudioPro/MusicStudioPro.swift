@@ -1353,6 +1353,116 @@ import StudioCore
             }
         }catch{status=error.localizedDescription}
     }
+    @State private var cloudCatalog:[ProjectDriveStorage.CatalogEntry]=[]
+    @State private var cloudCatalogSubject:String?
+    @State private var cloudRestorePicker=false
+    private func cloudBackupProject(){
+        guard !busy,let session=projectGoogle,session.active,let selected=current else{status="Connect the project account and open a project first.";return}
+        let alert=NSAlert();alert.messageText="Back up to private Google Drive?"
+        alert.informativeText=selected.name+"\nAccount: "+session.email+"\nAudio, stems, MIDI and referenced SoundFont assets will be uploaded. The project becomes bound to this account. Existing cloud revisions are not overwritten."
+        alert.addButton(withTitle:"Back Up");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal()==.alertFirstButtonReturn else{return}
+        do{
+            var p=selected;p.editingState=editingSnapshot();p.modified=Date()
+            let store=try projectStore();try store.save(p);current=p
+            let source=try store.audioURL(p),saved=p,banks=availableFonts,python=URL(fileURLWithPath:pythonPath)
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/project_drive_storage.py") else{throw StudioError.invalid("Missing Drive storage worker")}
+            let work=FileManager.default.temporaryDirectory.appendingPathComponent("cloud-backup-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            let flag=work.appendingPathComponent("cancel"),token=JobCancellation(flag:flag)
+            busy=true;jobToken=token;cancelling=false;status="Preparing private cloud backup…"
+            Task{
+                defer{try? FileManager.default.removeItem(at:work);busy=false;jobToken=nil;cancelling=false;jobProgress=nil}
+                do{
+                    let revision=try await Task.detached(priority:.userInitiated){
+                        _=try ProjectDriveStorage.quota(session:session,python:python,script:script,cancelFlag:flag)
+                        try ProjectCloudOwner.bind(directory:source.deletingLastPathComponent(),subject:session.subject)
+                        let snapshot=work.appendingPathComponent("snapshot")
+                        _=try MacLegacyMigration.snapshot(project:saved,source:source,destination:snapshot,allowedFonts:banks,cancelled:{token.isCancelled})
+                        return try ProjectDriveStorage.publish(snapshot:snapshot,session:session,python:python,script:script,cancelFlag:flag)
+                    }.value
+                    status="Cloud backup complete. Revision "+String(revision.revisionId.prefix(8))+"."
+                }catch is CancellationError{status="Backup cancelled. Local project preserved."}
+                catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+    private func showCloudRestore(){
+        guard !busy,let session=projectGoogle,session.active else{status="Connect the project Google account first.";return}
+        do{
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/project_drive_storage.py") else{throw StudioError.invalid("Missing Drive storage worker")}
+            let python=URL(fileURLWithPath:pythonPath),work=FileManager.default.temporaryDirectory.appendingPathComponent("cloud-list-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            let flag=work.appendingPathComponent("cancel"),token=JobCancellation(flag:flag)
+            busy=true;jobToken=token;cancelling=false;cloudCatalog=[];cloudCatalogSubject=nil;status="Loading cloud revisions…"
+            Task{
+                defer{try? FileManager.default.removeItem(at:work);busy=false;jobToken=nil;cancelling=false}
+                do{
+                    let rows=try await Task.detached(priority:.userInitiated){try ProjectDriveStorage.catalog(session:session,python:python,script:script,cancelFlag:flag)}.value
+                    guard projectGoogle?.subject==session.subject,projectGoogle?.active==true else{return}
+                    cloudCatalog=rows;cloudCatalogSubject=session.subject
+                    if rows.isEmpty{status="No project backups in this Google account."}
+                    else{cloudRestorePicker=true;status="Choose a cloud revision."}
+                }catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+    private func restoreCloudRevision(_ row:ProjectDriveStorage.CatalogEntry){
+        guard !busy,let session=projectGoogle,session.active,cloudCatalogSubject==session.subject else{status="Reconnect and reload the cloud catalog.";return}
+        cloudRestorePicker=false
+        do{
+            guard !projects.contains(where:{$0.id.uuidString.lowercased()==row.projectId}) else{throw StudioError.invalid("Project already exists locally. Restore will not overwrite it.")}
+            let alert=NSAlert();alert.messageText="Restore "+row.name+"?"
+            alert.informativeText="Account: "+session.email+"\nCreates a new local project. Install the exact required SoundFonts first."
+            alert.addButton(withTitle:"Restore");alert.addButton(withTitle:"Cancel")
+            guard alert.runModal()==.alertFirstButtonReturn else{return}
+            guard let script=Bundle.main.resourceURL?.appendingPathComponent("Engine/project_drive_storage.py") else{throw StudioError.invalid("Missing Drive storage worker")}
+            let python=URL(fileURLWithPath:pythonPath),studio=try StudioPaths.root(),banks=availableFonts
+            let work=FileManager.default.temporaryDirectory.appendingPathComponent("cloud-restore-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            let flag=work.appendingPathComponent("cancel"),token=JobCancellation(flag:flag)
+            busy=true;jobToken=token;cancelling=false;status="Restoring private cloud project…"
+            Task{
+                defer{try? FileManager.default.removeItem(at:work);busy=false;jobToken=nil;cancelling=false;jobProgress=nil}
+                do{
+                    let p=try await Task.detached(priority:.userInitiated){
+                        let snapshot=work.appendingPathComponent("snapshot")
+                        _=try ProjectDriveStorage.download(project:row.projectId,revision:row.revisionId,snapshot:snapshot,session:session,python:python,script:script,cancelFlag:flag)
+                        let store=try ProjectStore(root:studio.appendingPathComponent("Projects"))
+                        var known=[String:URL]()
+                        return try store.importPortable(snapshot:snapshot,resolveFont:{digest,_,_,_ in
+                            if let font=known[digest]{return font}
+                            for font in banks{if try VerifiedExport.sha256(font,cancelled:{token.isCancelled})==digest{known[digest]=font;return font}}
+                            throw StudioError.invalid("Install the exact SoundFont before restoring: "+digest)
+                        },cloudOwner:session.subject,cancelled:{token.isCancelled})
+                    }.value
+                    refresh();load(p);status="Cloud project restored: "+p.name
+                }catch is CancellationError{status="Restore cancelled."}
+                catch{status=error.localizedDescription}
+            }
+        }catch{status=error.localizedDescription}
+    }
+    @ViewBuilder private var cloudRevisionPicker:some View{
+        VStack(alignment:.leading){
+            Text("Restore a private Drive revision").font(.headline)
+            Text(projectGoogle?.email ?? "").font(.caption)
+            ScrollView{
+                ForEach(cloudCatalog){row in
+                    Button{
+                        restoreCloudRevision(row)
+                    }label:{
+                        VStack(alignment:.leading){
+                            Text(row.name)
+                            Text(Date(timeIntervalSince1970:Double(row.modifiedMs)/1000).formatted()+" · "+String(row.revisionId.prefix(8))).font(.caption)
+                        }
+                    }.disabled(busy || projects.contains(where:{$0.id.uuidString.lowercased()==row.projectId}))
+                }
+            }.frame(minHeight:180,maxHeight:360)
+            Text("Existing local project IDs cannot be overwritten.").font(.caption)
+            Button("Close"){cloudRestorePicker=false}
+        }.padding().frame(minWidth:400)
+    }
+
     private func checkProjectDriveQuota(){
         guard !busy,let session=projectGoogle,session.active else{status="Connect the project Google account first.";return}
         do{
@@ -1375,22 +1485,26 @@ import StudioCore
     }
     @ViewBuilder private var projectGoogleControls:some View{
         DisclosureGroup("Project Google Account"){
-            Text("Use the same dedicated account on Android and Mac. Separate from AI model downloads; no projects are uploaded yet.").font(.caption)
+            Text("Use the same dedicated account on Android and Mac. Separate from AI model downloads; only explicit Cloud Backup uploads projects.").font(.caption)
             TextField("Project Google email",text:$projectGoogleEmail).textFieldStyle(.roundedBorder).disabled(busy)
                 .onChange(of:projectGoogleEmail){_,value in
                     if let s=projectGoogle,s.email.caseInsensitiveCompare(value) != .orderedSame{projectGoogle=nil}
                 }
             HStack{
                 Button("Choose Google Account…",action:connectProjectGoogle).disabled(busy)
-                Button("Sign Out"){projectGoogle=nil;status="Project Google account signed out locally."}.disabled(busy || projectGoogle==nil)
+                Button("Sign Out"){projectGoogle=nil;cloudCatalog=[];cloudCatalogSubject=nil;status="Project Google account signed out locally."}.disabled(busy || projectGoogle==nil)
                 Button("Check Drive Storage",action:checkProjectDriveQuota).disabled(busy || projectGoogle?.active != true)
+            }
+            HStack{
+                Button("Cloud Backup…",action:cloudBackupProject).disabled(busy || current==nil || projectGoogle?.active != true)
+                Button("Cloud Restore…",action:showCloudRestore).disabled(busy || projectGoogle?.active != true)
             }
             Text(projectGoogle?.active==true ? "Connected: "+(projectGoogle?.email ?? ""):"Not connected / session expired").font(.caption)
         }
     }
 
     @ViewBuilder private var studioControls:some View {
-        projectGoogleControls
+        projectGoogleControls.sheet(isPresented:$cloudRestorePicker){cloudRevisionPicker}
         if let player=player {StudioPlaybackTimeline(player:player).id(ObjectIdentifier(player))}
         HStack {
             Button("Import Audio",action:importSong).disabled(busy)
