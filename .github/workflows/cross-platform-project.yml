@@ -108,6 +108,17 @@ jobs:
           if kotlin_project "$p/fixtures/valid-complete.json" "$p/tampered.json" verify "$p/fixtures"; then exit 1; fi
           echo 'COMMON_PROJECT_CONTRACT PASS; Swift and Kotlin, both directions, invalid manifests and SHA-256; no native app or cloud verification'
           } 2>&1 | tee evidence/common-project-contract.txt
+      - name: Mac legacy project migration with actual Swift stores
+        if: github.ref_name == 'cross-platform-macos-build11'
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/portable"
+          python3 shared/project/tests/prepare-mac-migration-linux.py "$p/mac-core"
+          swiftc -I "$p/mac-core/COpenSSL" "$p/mac-core/"*.swift -o "$p/mac-migration"
+          "$p/mac-migration" "$p" | tee evidence/mac-migration.txt
+          grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/mac-migration.txt
+          java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt unpack "$p/mac-legacy.msproject" "$p/mac-legacy-import"
+          java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$p/mac-legacy-import/manifest.json" "$p/mac-legacy-verified.json" verify "$p/mac-legacy-import"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
