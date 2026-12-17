@@ -71,14 +71,20 @@ fun projectDriveTest(snapshot:File,workspace:File){
     fake.rejectKind="revision-v1";reject{drive.publish(snapshot)};check(drive.revisions().isEmpty() && fake.commits.all{it=="blob-v1"})
     fake.rejectKind=null
     val r=drive.publish(snapshot);check(fake.commits.last()=="revision-v1" && drive.revisions()==listOf(r))
+    val catalog=drive.catalog();check(catalog.size==1 && catalog[0].name==JSONObject(File(snapshot,"manifest.json").readText()).getString("name") && catalog[0].revisionId==r.revisionId)
+    val owner=File(workspace,"cloud-owner-kotlin");check(owner.mkdir())
+    ProjectCloudOwner.bind(owner,session.subject);ProjectCloudOwner.bind(owner,session.subject)
+    reject{ProjectCloudOwner.bind(owner,"different-account")}
+    check(File(owner,"cloud-owner").readText()==session.subject)
     val uploads=fake.uploads;check(drive.publish(snapshot)==r && fake.uploads==uploads)
     val dest=File(workspace,"drive-kotlin-download");drive.fetch(r.projectId,r.revisionId,dest)
     check(File(dest,"manifest.json").readBytes().contentEquals(File(snapshot,"manifest.json").readBytes()))
-    fake.tamper=true;val broken=File(workspace,"drive-kotlin-corrupt");reject{drive.fetch(r.projectId,r.revisionId,broken)};check(!broken.exists());fake.tamper=false
+    fake.tamper=true;reject{drive.catalog()};val broken=File(workspace,"drive-kotlin-corrupt");reject{drive.fetch(r.projectId,r.revisionId,broken)};check(!broken.exists());fake.tamper=false
     reject{drive.fetch(r.projectId,r.revisionId,dest)}
     val root=fake.rows.values.first();root.put("shared",true);reject{drive.revisions()};root.put("shared",false)
     reject{ProjectDriveStorage(session,FakeDrive().apply{untrusted=true}).publish(snapshot)}
     reject{ProjectDriveStorage(session,FakeDrive(),{true}).publish(snapshot)}
     val b=FakeDrive().apply{badAck=true};reject{ProjectDriveStorage(session,b).publish(snapshot)};check(b.commits.none{it=="revision-v1"})
+    println("ANDROID_MANUAL_CLOUD_POLICY PASS; verified catalog and account isolation")
     println("ANDROID_PRIVATE_DRIVE_STORAGE PASS; account, quota, chunk acknowledgement, immutable reuse, manifest-last, integrity, no overwrite")
 }

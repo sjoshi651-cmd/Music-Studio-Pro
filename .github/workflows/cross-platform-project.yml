@@ -8,6 +8,7 @@ on:
       - 'macos/Sources/StudioCore/Portable*.swift'
       - 'macos/Sources/StudioCore/ProjectGoogleSession.swift'
       - 'macos/Sources/StudioCore/ProjectDriveStorage.swift'
+      - 'macos/Sources/StudioCore/ProjectCloudOwner.swift'
       - 'macos/engine/project_google_login.py'
       - 'macos/engine/project_drive_storage.py'
       - 'macos/Sources/StudioCore/MacLegacyMigration.swift'
@@ -33,7 +34,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/portable/COpenSSL" evidence
           printf '%s\n' 'module COpenSSL [system] { header "/usr/include/openssl/sha.h" link "crypto" export * }' > "$RUNNER_TEMP/portable/COpenSSL/module.modulemap"
           cp shared/project/tests/SwiftMain.swift "$RUNNER_TEMP/portable/main.swift"
-          swiftc -I "$RUNNER_TEMP/portable/COpenSSL" macos/Sources/StudioCore/PortableProjectManifest.swift macos/Sources/StudioCore/PortableProjectArchive.swift macos/Sources/StudioCore/ProjectGoogleSession.swift macos/Sources/StudioCore/ProjectDriveStorage.swift shared/project/tests/ProjectGoogleTest.swift "$RUNNER_TEMP/portable/main.swift" -o "$RUNNER_TEMP/portable/swift-project"
+          swiftc -I "$RUNNER_TEMP/portable/COpenSSL" macos/Sources/StudioCore/PortableProjectManifest.swift macos/Sources/StudioCore/PortableProjectArchive.swift macos/Sources/StudioCore/ProjectGoogleSession.swift macos/Sources/StudioCore/ProjectDriveStorage.swift macos/Sources/StudioCore/ProjectCloudOwner.swift shared/project/tests/ProjectGoogleTest.swift "$RUNNER_TEMP/portable/main.swift" -o "$RUNNER_TEMP/portable/swift-project"
           command -v kotlinc
           for base in https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2; do
             if curl --fail --location --retry 3 --retry-all-errors "$base/org/json/json/20240303/json-20240303.jar" -o "$RUNNER_TEMP/portable/json.jar"; then break; fi
