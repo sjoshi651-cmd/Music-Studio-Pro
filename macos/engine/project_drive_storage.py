@@ -33,6 +33,8 @@ def transport(method,uri,token,h,b):
             return r.status,dict(r.headers.items()),data
     except urllib.error.HTTPError as e:
         with e:return e.code,dict(e.headers.items()),b""
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        raise DriveError("Cannot reach Google Drive. Check the connection and retry.") from None
 class Drive:
     def __init__(self,email,token,fetch=transport,cancel=lambda:False):
         check(isinstance(token,str) and 0<len(token)<=8192 and not any(c.isspace() or ord(c)<32 or ord(c)==127 for c in token))
@@ -60,21 +62,48 @@ class Drive:
             page=r.get("nextPageToken","")
             if not page:return rows
             check(page not in seen and len(seen)<300);seen.add(page)
+    @staticmethod
+    def _identity_complete(o, *, needs_parent=True):
+        return (all(k in o for k in ("name", "ownedByMe", "shared", "trashed", "mimeType"))
+                and isinstance(o.get("appProperties"), dict) and "msp_kind" in o["appProperties"]
+                and (not needs_parent or "parents" in o))
+
+    def _listed(self, o, parent, name, kind):
+        # A list result may be incomplete. Only fill gaps by reading that exact ID.
+        # Reject conflicts between the two responses, even if the second one is private.
+        check(isinstance(o, dict))
+        fid = ident(o.get("id"))
+        if not self._identity_complete(o, needs_parent=parent is not None):
+            row = self._metadata(fid)
+            for key in ("name", "ownedByMe", "shared", "trashed", "parents"):
+                if key in o:
+                    check(type(o[key]) is type(row.get(key)) and o[key] == row[key],
+                          "Drive metadata identity mismatch")
+            if "appProperties" in o:
+                check(isinstance(o["appProperties"], dict))
+                check(o["appProperties"].get("msp_kind", kind) == kind, "Non-private or unexpected object")
+            o = row
+        self._private(o, parent, name if name is not None else o.get("name"), kind)
+        return o
+
     def _private(self,o,parent,name,kind):
-        check(o["ownedByMe"] is True and o["shared"] is False and o["trashed"] is False and o["name"]==name and o["appProperties"]["msp_kind"]==kind,"Non-private or unexpected object")
-        if parent is not None:check(o["parents"]==[parent])
-        return ident(o["id"])
+        check(self._identity_complete(o, needs_parent=parent is not None) and isinstance(name, str) and o["ownedByMe"] is True
+              and o["shared"] is False and o["trashed"] is False and o["name"] == name
+              and o["appProperties"]["msp_kind"] == kind
+              and (parent is None or o["parents"] == [parent]), "Non-private or unexpected object")
+        return ident(o.get("id"))
     def _root(self,create):
         f=prop("root-v1")+f" and mimeType = '{FOLDER}'";rows=self._list(f)
         if not rows and create:
             self._json("POST",API+"files?"+q(fields=FIELDS),dict(name=ROOT,mimeType=FOLDER,appProperties={"msp_kind":"root-v1"}));rows=self._list(f)
         check(len(rows)<=1,"Duplicate project folders")
         if not rows:return None
-        check(rows[0]["mimeType"]==FOLDER);return self._private(rows[0],None,ROOT,"root-v1")
+        row=self._listed(rows[0],None,ROOT,"root-v1")
+        check(row["mimeType"]==FOLDER);return row["id"]
     def _find(self,root,name,kind):
         rows=self._list(f"'{ident(root)}' in parents and name = '{name}' and "+prop(kind));check(len(rows)<=1,"Duplicate immutable object")
         if not rows:return None
-        self._private(rows[0],root,name,kind);return rows[0]
+        return self._listed(rows[0],root,name,kind)
     @staticmethod
     def _binary_mime(o):
         mime=o.get("mimeType","")
@@ -89,11 +118,11 @@ class Drive:
         return h.lower() if isinstance(h,str) and re.fullmatch(r"[0-9a-fA-F]{64}",h) else None
     def _metadata(self,fid):
         fid=ident(fid);row=self._json("GET",API+"files/"+fid+"?"+q(fields=FIELDS))
-        check(row.get("id")==fid,"Drive metadata identity mismatch");return row
+        check(isinstance(row,dict) and row.get("id")==fid,"Drive metadata identity mismatch");return row
     def _fresh(self,fid):
         row=self._metadata(fid)
         for delay in (.25,1,2):
-            if self._hash(row) is not None and self._size(row) is not None:break
+            if self._identity_complete(row) and self._hash(row) is not None and self._size(row) is not None:break
             self._check();time.sleep(delay);self._check();row=self._metadata(fid)
         return row
     def _verified_bytes(self,o,root,name,kind,h,n):
@@ -107,10 +136,16 @@ class Drive:
         fid=self._private(o,root,name,kind)
         row=o if self._binary_mime(o) and self._hash(o)==digest(h) and self._size(o)==n else self._fresh(fid)
         return self._verified_bytes(row,root,name,kind,h,n)
-    def _revision_metadata(self,o):
-        return o if self._binary_mime(o) and self._hash(o) is not None and self._size(o) is not None else self._fresh(ident(o["id"]))
-    def _checksum(self,o):
-        h=self._hash(o);check(h is not None,"Drive SHA-256 metadata unavailable");return h
+    def _revision_metadata(self, o, root, name):
+        if not self._binary_mime(o) or self._hash(o) is None or self._size(o) is None:
+            o = self._fresh(o["id"])
+        fid = self._private(o, root, name, "revision-v1")
+        check(self._binary_mime(o), "Drive object is not a stored binary file")
+        h, n = self._hash(o), self._size(o)
+        check(h is not None, "Drive SHA-256 metadata unavailable")
+        check(n is not None, "Drive size metadata unavailable")
+        check(0 < n <= 4194304)
+        return fid, h, n
     def _upload(self,root,name,kind,file,h,n):
         existing=self._find(root,name,kind)
         if existing is not None:self._verify(existing,root,name,kind,h,n);return
@@ -162,9 +197,9 @@ class Drive:
         if root is None:return []
         rows=[]
         for entry in self._list(f"'{root}' in parents and "+prop("revision-v1")):
-            o=self._revision_metadata(entry)
-            name=o["name"];p,r=name.removesuffix(".json").split("_");check(rev(p,r)==name)
-            n=int(o["size"]);check(0<n<=4194304);self._verify(o,root,name,"revision-v1",self._checksum(o),n);rows.append(dict(projectId=p,revisionId=r))
+            o=self._listed(entry,root,None,"revision-v1")
+            name=o["name"];p,_,r=name.removesuffix(".json").partition("_");check(rev(p,r)==name)
+            self._revision_metadata(o,root,name);rows.append(dict(projectId=p,revisionId=r))
         check(len({(r["projectId"],r["revisionId"]) for r in rows})==len(rows));return rows
     def catalog(self):
         revisions=self.revisions();check(len(revisions)<=200,"Cloud catalog exceeds 200 revisions")
@@ -173,8 +208,7 @@ class Drive:
         rows=[]
         for r in revisions:
             name=rev(r["projectId"],r["revisionId"]);o=self._find(root,name,"revision-v1");check(o is not None)
-            o=self._revision_metadata(o);n=int(o["size"]);h=self._checksum(o);check(0<n<=4194304)
-            fid=self._verify(o,root,name,"revision-v1",h,n)
+            fid,h,n=self._revision_metadata(o,root,name)
             s,headers,b=self._call("GET",API+"files/"+fid+"?alt=media",{"Range":f"bytes=0-{n-1}"})
             check((s==200 or s==206 and headers.get("content-range")==f"bytes 0-{n-1}/{n}") and len(b)==n and sha(b)==h)
             p,_=self._manifest(b)
@@ -199,7 +233,7 @@ class Drive:
     def download(self,project,revision,dest):
         self.quota();root=self._root(False);check(root is not None)
         name=rev(project,revision);o=self._find(root,name,"revision-v1");check(o is not None)
-        o=self._revision_metadata(o);n=int(o["size"]);h=self._checksum(o);check(0<n<=4194304);fid=self._verify(o,root,name,"revision-v1",h,n)
+        fid,h,n=self._revision_metadata(o,root,name)
         check(not dest.exists() and not dest.is_symlink() and dest.parent.is_dir())
         stage=Path(tempfile.mkdtemp(prefix=".drive-import-",dir=dest.parent))
         try:

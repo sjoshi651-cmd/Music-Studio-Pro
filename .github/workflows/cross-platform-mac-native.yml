@@ -19,6 +19,15 @@ jobs:
           test "$(uname -m)" = arm64
           mkdir -p evidence
           { sw_vers; uname -m; swift --version; xcodebuild -version; git rev-parse HEAD; } | tee evidence/native-environment.txt
+      - name: Verify Mac Drive backup, reuse and recovery with offline fixtures
+        run: |
+          set -euo pipefail
+          work="$(cd "$RUNNER_TEMP" && pwd -P)"
+          python3 shared/project/tests/fixtures.py "$work/fixtures"
+          python3 shared/project/tests/drive_fixture.py "$work/fixtures" "$work/snapshot"
+          python3 shared/project/tests/test_project_drive_storage.py "$work/snapshot" "$work" | tee evidence/native-drive.txt
+          grep -q 'MAC_DRIVE_PARTIAL_LIST PASS' evidence/native-drive.txt
+          grep -q 'MAC_DRIVE_FRESH_METADATA PASS' evidence/native-drive.txt
       - name: Run portable migration fixture against real StudioCore on macOS
         run: |
           set -euo pipefail
@@ -34,6 +43,14 @@ jobs:
           bin="$(swift build --package-path macos -c release --show-bin-path)/MusicStudioPro"
           test "$(lipo -archs "$bin")" = arm64
           shasum -a 256 "$bin" | tee evidence/executable-sha256.txt
+          mkdir -p mac-drive-update
+          cp "$bin" macos/engine/project_drive_storage.py mac-drive-update/
+          (cd mac-drive-update && shasum -a 256 MusicStudioPro project_drive_storage.py > SHA256.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-drive-arm64-update-components
+          path: mac-drive-update/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

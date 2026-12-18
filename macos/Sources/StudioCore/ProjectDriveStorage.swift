@@ -7,8 +7,13 @@ public enum ProjectDriveStorage {
     public struct Revision:Decodable,Equatable,Sendable {public let projectId:String;public let revisionId:String}
     public struct CatalogEntry:Decodable,Equatable,Sendable,Identifiable {public let projectId:String;public let revisionId:String;public let name:String;public let modifiedMs:Int64;public var id:String{projectId+":"+revisionId}}
     private struct Reply<T:Decodable>:Decodable {let ok:Bool;let result:T?;let error:String?}
+    // A Drive failure does not establish that the user's saved project is invalid.
+    private struct DriveFailure: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
     private static func run<T:Decodable>(_ type:T.Type,session:ProjectGoogleSession,python:URL,script:URL,cancelFlag:URL,config:[String:Any])throws->T{
-        guard FileManager.default.isExecutableFile(atPath:python.path),FileManager.default.fileExists(atPath:script.path) else{throw PortableProjectManifest.Invalid.field("Missing Drive worker or runtime")}
+        guard FileManager.default.isExecutableFile(atPath:python.path),FileManager.default.fileExists(atPath:script.path) else{throw DriveFailure(reason:"Missing Drive worker or runtime")}
         if FileManager.default.fileExists(atPath:cancelFlag.path){throw CancellationError()}
         var cfg=config;cfg["email"]=session.email;cfg["token"]=try session.token();cfg["cancel"]=cancelFlag.path
         let data=try JSONSerialization.data(withJSONObject:cfg)
@@ -18,12 +23,23 @@ public enum ProjectDriveStorage {
         try input.fileHandleForWriting.write(contentsOf:data);try input.fileHandleForWriting.close()
         let result=output.fileHandleForReading.readDataToEndOfFile();p.waitUntilExit()
         if FileManager.default.fileExists(atPath:cancelFlag.path){throw CancellationError()}
-        let fallback="Drive request failed; check account, quota, network and integrity"
-        guard result.count<=4*1024*1024,let reply=try? JSONDecoder().decode(Reply<T>.self,from:result) else{throw PortableProjectManifest.Invalid.field(fallback)}
-        let safeErrors:Set<String>=["Invalid Drive response","Invalid identifier","Untrusted Drive endpoint","Google session expired","Drive permission or quota denied","Drive temporarily unavailable","Drive account mismatch","Non-private or unexpected object","Duplicate project folders","Duplicate immutable object","Drive metadata identity mismatch","Drive object is not a stored binary file","Drive SHA-256 metadata unavailable","Cloud SHA-256 mismatch","Drive size metadata unavailable","Cloud file size mismatch","Incomplete upload acknowledgement","Local checksum mismatch","Not enough Drive storage","Cloud catalog exceeds 200 revisions","Invalid download range","Downloaded checksum mismatch","Missing cloud asset"]
+        let fallback="Google Drive could not finish this request. Check Drive Storage and reconnect the project account."
+        guard result.count<=4*1024*1024,let reply=try? JSONDecoder().decode(Reply<T>.self,from:result) else{
+            throw DriveFailure(reason:"No valid response from the Drive worker. Check the Python runtime in AI Engines.")
+        }
+        let safeErrors: Set<String> = [
+            "Invalid Drive response", "Invalid identifier", "Untrusted Drive endpoint", "Google session expired",
+            "Drive permission or quota denied", "Drive temporarily unavailable", "Drive account mismatch",
+            "Cannot reach Google Drive. Check the connection and retry.", "Non-private or unexpected object",
+            "Duplicate project folders", "Duplicate immutable object", "Drive metadata identity mismatch",
+            "Drive object is not a stored binary file", "Drive SHA-256 metadata unavailable", "Cloud SHA-256 mismatch",
+            "Drive size metadata unavailable", "Cloud file size mismatch", "Incomplete upload acknowledgement",
+            "Local checksum mismatch", "Not enough Drive storage", "Cloud catalog exceeds 200 revisions",
+            "Invalid download range", "Downloaded checksum mismatch", "Missing cloud asset"
+        ]
         guard p.terminationStatus==0,reply.ok,let value=reply.result else{
             let reason=reply.error.flatMap{safeErrors.contains($0) ? $0 : nil} ?? fallback
-            throw PortableProjectManifest.Invalid.field(reason)
+            throw DriveFailure(reason:reason)
         }
         return value
     }

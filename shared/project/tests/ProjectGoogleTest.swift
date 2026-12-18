@@ -11,7 +11,40 @@ func projectGoogleTest()throws{
     var invalid=row;invalid["accessToken"]="invalid\nheader"
     let bad=try JSONSerialization.data(withJSONObject:invalid)
     reject{_ = try ProjectGoogleSession.decode(bad,expected:"fixture@example.com",now:now)}
+    try driveFailureTest()
     print("MAC_PROJECT_GOOGLE_POLICY PASS")
+}
+
+private func driveFailureTest() throws {
+    let fm = FileManager.default
+    let temp = fm.temporaryDirectory.appendingPathComponent("msp-drive-" + UUID().uuidString)
+    try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: temp) }
+    let script = temp.appendingPathComponent("reply.sh")
+    let row: [String: Any] = ["subject": "fixture", "email": "fixture@example.com",
+                              "accessToken": "synthetic-token",
+                              "expiresAtMs": Int64(Date().timeIntervalSince1970 * 1000) + 60_000]
+    let session = try ProjectGoogleSession.decode(JSONSerialization.data(withJSONObject: row),
+                                                 expected: "fixture@example.com")
+    for reason in ["Drive size metadata unavailable", "unexpected synthetic-token"] {
+        let stub = """
+        cat > /dev/null
+        echo '{"ok":false,"error":"\(reason)"}'
+        exit 1
+        """
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        do {
+            _ = try ProjectDriveStorage.quota(session: session, python: URL(fileURLWithPath: "/bin/sh"),
+                                              script: script, cancelFlag: temp.appendingPathComponent("cancel"))
+            fatalError("Drive failure accepted")
+        } catch {
+            let message = error.localizedDescription
+            precondition(!message.contains("Invalid portable project") && !message.contains("synthetic-token"))
+            if reason.hasPrefix("Drive") { precondition(message == reason) }
+            else { precondition(message.hasPrefix("Google Drive")) }
+        }
+    }
+    print("MAC_DRIVE_ERROR_FILTER PASS")
 }
 
 func cloudOwnerTest()throws{

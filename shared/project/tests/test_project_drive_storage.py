@@ -1,5 +1,6 @@
 import json,sys,tempfile,re,urllib.parse as url
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[3]/"macos"/"engine"))
 import project_drive_storage as d
 class Fake:
@@ -49,7 +50,59 @@ def reject(f):
     try:f()
     except (ValueError,InterruptedError):return
     raise AssertionError("Invalid operation accepted")
+
+def partial_listing_test(snapshot, workspace):
+    # Previously a missing parent on a list entry raised KeyError before the
+    # metadata refresh. Exercise reuse, catalog and download, not just new PUTs.
+    class PartialList(Fake):
+        conflict = False
+        def __call__(self, method, uri, token, headers, body):
+            code, response, data = super().__call__(method, uri, token, headers, body)
+            if method == "GET" and url.urlsplit(uri).path == "/drive/v3/files":
+                result = json.loads(data)
+                for entry in result["files"]:
+                    if "parents" in entry:
+                        del entry["parents"]
+                        if self.conflict:
+                            entry["shared"] = True
+                    else:
+                        del entry["appProperties"]
+                data = json.dumps(result).encode()
+            return code, response, data
+
+    fake = PartialList()
+    fake.classified = fake.partial = True
+    drive = d.Drive(fake.email, "fixture-token", fake)
+    rev = drive.publish(snapshot)
+    count = fake.uploads
+    assert drive.publish(snapshot) == rev and fake.uploads == count
+    assert drive.catalog()[0]["revisionId"] == rev["revisionId"]
+    dest = workspace / "mac-partial-list"
+    drive.download(rev["projectId"], rev["revisionId"], dest)
+    for blob in (snapshot / "blobs").iterdir():
+        assert (dest / "blobs" / blob.name).read_bytes() == blob.read_bytes()
+    fake.conflict = True
+    reject(drive.catalog)
+    reject(lambda: drive.publish(snapshot))
+    fake.conflict = False
+    manifest = next(x for x in fake.rows.values() if x["name"].endswith(".json"))
+    manifest["shared"] = True
+    reject(drive.catalog)
+    manifest["shared"] = False
+    del manifest["size"]
+    with patch.object(d.time, "sleep") as sleep:
+        try:
+            drive.catalog()
+        except d.DriveError as error:
+            assert str(error) == "Drive size metadata unavailable"
+        else:
+            raise AssertionError("Missing manifest size accepted")
+        assert sleep.call_count == 3
+    assert fake.uploads == count
+    print("MAC_DRIVE_PARTIAL_LIST PASS")
+
 def test(snapshot,workspace):
+    partial_listing_test(snapshot,workspace)
     f=Fake();drive=d.Drive("fixture@example.com","fixture-token",f)
     assert drive.revisions()==[]
     f.email="wrong@example.com";reject(lambda:drive.publish(snapshot));assert not f.rows;f.email="fixture@example.com"
