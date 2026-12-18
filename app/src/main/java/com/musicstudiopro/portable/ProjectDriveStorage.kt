@@ -56,7 +56,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     }
     data class Quota(val limit:Long?,val usage:Long)
     data class Revision(val projectId:String,val revisionId:String)
-    data class RequiredPreset(val name:String,val sha256:String,val bank:Int,val program:Int)
+    data class RequiredPreset(val name:String,val sha256:String,val bank:Int,val program:Int,val cloudBytes:Long?=null)
     data class CatalogEntry(val projectId:String,val revisionId:String,val name:String,val modifiedMs:Long,
         val downloadBytes:Long?=null,val requiredPresets:List<RequiredPreset> = emptyList())
     private fun requiredPresets(manifest:JSONObject):List<RequiredPreset>{
@@ -272,7 +272,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             val m=PortableProjectManifest.decode(data.data);require(m.projectId==r.projectId && m.revisionId==r.revisionId)
             val p=JSONObject(m.json)
             CatalogEntry(r.projectId,r.revisionId,p.getString("name"),p.getLong("modifiedMs"),
-                runCatching{bounded(m)}.getOrNull(),requiredPresets(p))
+                runCatching{bounded(m)}.getOrNull(),requiredPresets(p).map{it.copy(cloudBytes=m.assets[it.sha256])})
         }
         quota();require(root(false)==root)
         return rows.sortedWith(compareByDescending<CatalogEntry>{it.modifiedMs}.thenBy{it.revisionId})
@@ -289,6 +289,34 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             };out.fd.sync()
         }
         require(hex(md.digest())==hash){"Downloaded checksum mismatch"}
+    }
+    /** Download only an exact SoundFont explicitly referenced by the chosen private revision.
+     * No inferred public URL, no arbitrary Drive ID, no sharing and no mutation. */
+    fun fetchRequiredSoundFont(project:String,revision:String,fontSha:String,destination:File):File{
+        val dest=PortableStoragePath.newDestination(destination)
+        val wanted=digest(fontSha)
+        quota();val root=root(false)?:error("No cloud project folder")
+        val name=rev(project,revision)
+        val f=revisionMetadata(find(root,name,"revision-v1")?:error("Revision missing"))
+        val size=f.getString("size").toLong();val hash=checksum(f)
+        require(size in 1..4194304L){"Invalid cloud revision size"}
+        val fid=verify(f,root,name,"revision-v1",hash,size)
+        val stage=Files.createTempDirectory(dest.parentFile.toPath(),".drive-font-").toFile()
+        try{
+            val mf=File(stage,"manifest.json");download(fid,mf,size,hash)
+            val m=PortableProjectManifest.decode(mf.readBytes())
+            require(m.projectId==project && m.revisionId==revision){"Cloud revision identity mismatch"}
+            require(requiredPresets(JSONObject(m.json)).any{it.sha256==wanted}){"SoundFont not required by this revision"}
+            val bytes=m.assets[wanted]?:error("This revision references the SoundFont but does not contain its file. Select the exact SF2 from device or Drive.")
+            require(bytes in 12L..1_500_000_000L){"SoundFont size outside Android limits"}
+            require(stage.usableSpace>=bytes){"Not enough free space for SoundFont download"}
+            val blob=find(root,"blob-$wanted","blob-v1")?:error("Required SoundFont cloud file missing")
+            val file=File(stage,"required.sf2")
+            download(verify(blob,root,"blob-$wanted","blob-v1",wanted,bytes),file,bytes,wanted)
+            quota();require(root(false)==root){"Private Drive folder changed during SoundFont download"}
+            checkCancel();PortableStoragePath.newDestination(dest);Files.move(file.toPath(),dest.toPath())
+            return dest
+        }finally{stage.deleteRecursively()}
     }
     fun fetch(project:String,revision:String,destination:File):PortableProjectManifest{
         val dest=PortableStoragePath.newDestination(destination)

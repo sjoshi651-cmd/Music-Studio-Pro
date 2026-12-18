@@ -482,9 +482,150 @@ class MainActivity : AppCompatActivity() {
             if(row.requiredPresets.size>20)append("  …and ${row.requiredPresets.size-20} more presets, also checked during import.")
         }
     }
+    private data class RestoreFontPick(val row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,
+        val session:com.musicstudiopro.portable.ProjectGoogleSession,val font:CloudRestoreRequirements.Font)
+    private var restoreFontPick:RestoreFontPick?=null
+    private val restoreFontPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        val pick=restoreFontPick
+        restoreFontPick=null
+        if(pick!=null && projectGoogle===pick.session && pick.session.active()){
+            if(uri==null)showCloudRequirementScreen(pick.row,pick.session)
+            else installPickedRestoreFont(pick,uri)
+        }
+    }
+    private fun showCloudRequirementScreen(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,
+        session:com.musicstudiopro.portable.ProjectGoogleSession,notice:String?=null){
+        if(operationBusy())return
+        if(projectGoogle!==session || !session.active()){status.text="Reconnect the project Google account first.";showProjectGoogle();return}
+        advancedBusy=true
+        launchTracked("Check restore requirements"){
+            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            try{
+                val report=withContext(Dispatchers.IO){CloudRestoreRequirements.inspect(this@MainActivity,row){job?.isActive==false}}
+                if(projectGoogle===session && session.active())renderCloudRequirements(row,session,report,notice)
+            }catch(e:Exception){status.text=e.message?:"Unable to check restore requirements"}
+            finally{advancedBusy=false}
+        }
+    }
+    private fun renderCloudRequirements(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,
+        session:com.musicstudiopro.portable.ProjectGoogleSession,report:CloudRestoreRequirements.Report,notice:String?){
+        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;val pad=(16*resources.displayMetrics.density).toInt();setPadding(pad,pad,pad,pad)}
+        val scroll=ScrollView(this).apply{addView(body)}
+        fun line(value:String){body.addView(TextView(this).apply{text=value;setPadding(0,7,0,7)})}
+        fun format(bytes:Long)=android.text.format.Formatter.formatFileSize(this,bytes)
+        fun button(label:String,action:()->Unit):Button=Button(this).apply{text=label;setOnClickListener{action()};body.addView(this)}
+        // A checked status describes a VERIFIED fact; a tickable item only selects a download.
+        fun verified(value:String){body.addView(CheckBox(this).apply{text=value;isChecked=true;isEnabled=false})}
+        line("Account: "+session.email+"\nOnly a new local project will be created.")
+        if(!notice.isNullOrBlank())line(notice)
+        verified("Google account and private revision manifest verified")
+        if(report.localAvailable)verified("No conflicting local project") else line("✗ Project already exists locally. Load it instead; Restore never overwrites.")
+        val storage="Device storage: "+format(report.freeBytes)+" free; "+(report.downloadBytes?.let{format(it)+" download required"}?:"unsupported revision size")
+        if(report.spaceReady)verified(storage)else {
+            line("✗ "+storage+" — free space and refresh.")
+            button("Open device storage settings"){runCatching{startActivity(android.content.Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS))}.onFailure{status.text="Open device Settings → Storage and free space."}}
+        }
+        line("– Audio, stems and MIDI: downloaded and checked during Restore. Additional local-copy space and Android layout compatibility are checked during import.")
+        line("SoundFont requirements — "+report.fonts.count{it.ready}+"/"+report.fonts.size+" verified")
+        if(report.fonts.isEmpty())verified("No SF2 required")
+        val chosen=linkedSetOf<String>()
+        lateinit var dialog:androidx.appcompat.app.AlertDialog
+        val download=Button(this).apply{text="Download selected SoundFonts (0)";isEnabled=false}
+        for(font in report.fonts){
+            val detail=font.name+"\n"+font.presets.joinToString{"Bank ${it.first} / Program ${it.second}"}+"\nSHA-256 "+font.sha
+            when{
+                font.ready->verified(detail+"\n"+font.detail)
+                font.downloadable-> {
+                    body.addView(CheckBox(this).apply{
+                        text="Select download — "+detail+"\n"+format(font.cloudBytes!!)+" · "+font.detail
+                        setOnCheckedChangeListener{_,checked->
+                            if(checked)chosen.add(font.sha)else chosen.remove(font.sha)
+                            download.text="Download selected SoundFonts ("+chosen.size+")"
+                            download.isEnabled=chosen.isNotEmpty()
+                        }
+                    })
+                    button("Choose exact SF2 instead"){dialog.dismiss();chooseRestoreFont(row,session,font)}
+                }
+                else-> {
+                    line("✗ "+detail+"\n"+font.detail)
+                    if(!font.blocked)button("Choose exact SF2 from device / Drive"){dialog.dismiss();chooseRestoreFont(row,session,font)}
+                }
+            }
+        }
+        if(report.fonts.any{it.downloadable}){
+            body.addView(download)
+            download.setOnClickListener{
+                if(chosen.isNotEmpty()){dialog.dismiss();downloadRestoreFonts(row,session,report.fonts.filter{it.downloadable && it.sha in chosen})}
+            }
+        }
+        if(!report.localAvailable)button("Load existing local project"){dialog.dismiss();loadProject()}
+        line("Only verified requirements allow Restore. A checkbox selection does not mark an SF2 as installed.")
+        dialog=androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Restore Requirements — "+row.name)
+            .setView(scroll).setNegativeButton("Close",null)
+            .setNeutralButton("Refresh"){_,_->showCloudRequirementScreen(row,session)}
+            .setPositiveButton("Restore"){_,_->runCloudRestore(row,session)}.create()
+        dialog.show()
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled=report.canRestore
+    }
+    private fun chooseRestoreFont(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,
+        session:com.musicstudiopro.portable.ProjectGoogleSession,font:CloudRestoreRequirements.Font){
+        if(operationBusy() || projectGoogle!==session || !session.active())return
+        restoreFontPick=RestoreFontPick(row,session,font)
+        try{restoreFontPicker.launch(arrayOf("*/*"))}
+        catch(e:Exception){restoreFontPick=null;showCloudRequirementScreen(row,session,"File picker unavailable. "+(e.message?:"Try again."))}
+    }
+    private fun installPickedRestoreFont(pick:RestoreFontPick,uri:Uri){
+        if(operationBusy() || projectGoogle!==pick.session || !pick.session.active())return
+        advancedBusy=true
+        launchTracked("Verify and install exact SoundFont"){
+            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            var notice:String?=null
+            try{
+                withContext(Dispatchers.IO){
+                    val displayName=contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->if(c.moveToFirst())c.getString(0) else null}
+                    require(displayName==null || !com.musicstudiopro.soundpacks.SoundFontPresets.isReservedName(displayName)){"Selected SF2 is excluded from standard replacement"}
+                    val input=contentResolver.openInputStream(uri)?:error("Cannot open selected SF2")
+                    input.use{com.musicstudiopro.soundpacks.SoundPackManager(this@MainActivity).installRestoreSoundFont(it,pick.font.sha,pick.font.cloudBytes,pick.font.presets){job?.isActive==false}}
+                }
+                notice="Selected SoundFont installed with exact SHA-256 and required presets verified."
+            }catch(e:Exception){notice="SoundFont not installed: "+(e.message?:"Unable to verify exact SF2")}
+            finally{advancedBusy=false}
+            if(job?.isActive!=false)showCloudRequirementScreen(pick.row,pick.session,notice)
+        }
+    }
+    private fun downloadRestoreFonts(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,
+        session:com.musicstudiopro.portable.ProjectGoogleSession,fonts:List<CloudRestoreRequirements.Font>){
+        if(operationBusy() || projectGoogle!==session || !session.active() || fonts.isEmpty())return
+        advancedBusy=true
+        launchTracked("Download selected restore SoundFonts"){
+            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            var installed=0
+            var notice:String?=null
+            try{
+                withContext(Dispatchers.IO){
+                    val work=java.nio.file.Files.createTempDirectory(cacheDir.canonicalFile.toPath(),"restore-fonts-").toFile()
+                    try{
+                        val drive=com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false})
+                        val manager=com.musicstudiopro.soundpacks.SoundPackManager(this@MainActivity)
+                        for(font in fonts){
+                            require(font.downloadable)
+                            ProcessingProgress.report("Download SoundFont "+(installed+1)+"/"+fonts.size)
+                            val file=drive.fetchRequiredSoundFont(row.projectId,row.revisionId,font.sha,File(work,font.sha+".sf2"))
+                            try{file.inputStream().use{manager.installRestoreSoundFont(it,font.sha,font.cloudBytes,font.presets){job?.isActive==false}};installed++}
+                            finally{file.delete()}
+                        }
+                    }finally{work.deleteRecursively()}
+                }
+                notice="Installed and verified $installed selected SoundFont(s)."
+            }catch(e:Exception){notice="$installed installed; download stopped: "+(e.message?:"Unknown download error")+". Select exact SF2 from device / Drive or retry."}
+            finally{advancedBusy=false}
+            if(job?.isActive!=false && projectGoogle===session)showCloudRequirementScreen(row,session,notice)
+        }
+    }
+
     private fun showCloudRestore(){
         if(operationBusy())return
-        val session=projectGoogle?.takeIf{it.active()}?:run{status.text="Connect the project Google account first.";return}
+        val session=projectGoogle?.takeIf{it.active()}?:run{status.text="Connect the project Google account first.";showProjectGoogle();return}
         advancedBusy=true
         launchTracked("List private Drive backups"){
             try{
@@ -498,10 +639,7 @@ class MainActivity : AppCompatActivity() {
                 }.toTypedArray()
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Restore a cloud revision").setItems(labels){_,index->
                     val row=rows[index]
-                    if(row.projectId in existing){status.text="Project already exists locally. Restore will not overwrite it.";return@setItems}
-                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Restore "+row.name+"?")
-                        .setMessage("Account: "+session.email+"\nA new local project will be created. No existing project will be replaced.\n\n"+cloudRestoreRequirements(row))
-                        .setNegativeButton("Cancel",null).setPositiveButton("Restore"){_,_->runCloudRestore(row,session)}.show()
+                    showCloudRequirementScreen(row,session)
                 }.setNegativeButton("Close",null).show()
             }catch(e:Exception){status.text=e.message?:"Unable to list cloud backups"}
             finally{advancedBusy=false}
@@ -520,7 +658,7 @@ class MainActivity : AppCompatActivity() {
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val loaded=withContext(Dispatchers.IO){
                     val store=ProjectStore(this@MainActivity)
-                    require(store.list().none{it.id==row.projectId}){"Project already exists locally"}
+                    require(!store.hasLocalIdentity(row.projectId)){"Project already exists locally"}
                     localSlotVerified=true
                     val snapshot=File(work,"snapshot")
                     stage="download and verify"
@@ -548,7 +686,7 @@ class MainActivity : AppCompatActivity() {
                         append("Existing projects and cloud backups were not overwritten.")
                     }
                     androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Cloud Restore — requirement failed")
-                        .setMessage(report).setPositiveButton("OK",null).show()
+                        .setMessage(report).setNegativeButton("Close",null).setPositiveButton("Requirements / Fix"){_,_->showCloudRequirementScreen(row,session,detail)}.show()
                 }
             }
             finally{dir?.deleteRecursively();advancedBusy=false}

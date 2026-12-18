@@ -55,6 +55,7 @@ jobs:
           grep -q 'ANDROID_DRIVE_RESTORE_ALIAS PASS' "$p/android-cloud.txt"
           grep -q 'ANDROID_DRIVE_RESTORE_PARTIAL_LIST PASS' "$p/android-cloud.txt"
           grep -q 'ANDROID_DRIVE_RESTORE_REQUIREMENTS PASS' "$p/android-cloud.txt"
+          grep -q 'ANDROID_RESTORE_SELECTED_SF2 PASS' "$p/android-cloud.txt"
 
       - name: Install Python dependencies
         run: |
@@ -355,7 +356,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.1.7-Android-CloudRestoreFix-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.1.7-Android-RestoreRequirements-signed-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:

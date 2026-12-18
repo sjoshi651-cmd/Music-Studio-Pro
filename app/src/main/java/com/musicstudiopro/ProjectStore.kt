@@ -28,6 +28,8 @@ internal class ProjectStore(private val context: Context) {
         }.getOrNull()
     }.sortedByDescending { it.modified }
 
+    fun hasLocalIdentity(id:String):Boolean = directory(id).exists()
+
     fun hasSavedPending(raw:String):Boolean {
         fun identity(value:String):String = JSONObject(value).apply { remove("source") }.toString()
         return list().any { entry -> runCatching {

@@ -161,6 +161,21 @@ class SoundPackManager(private val context: Context) {
         val prefix = if (SoundFontPresets.isReservedName(originalName)) "sscanindia-" else ""
         return save(input, "local-" + prefix + id, null, null)
     }
+    /** Installs only the exact required SF2, with every required preset verified BEFORE
+     * committing a new managed copy. Never renames or overwrites an existing bank. */
+    @Synchronized fun installRestoreSoundFont(input:InputStream,sha256:String,bytes:Long?,
+        presets:Set<Pair<Int,Int>>,cancelled:()->Boolean={false}):File {
+        require(sha256.matches(Regex("[a-f0-9]{64}")) && !ReservedSoundFonts.isReservedDigest(sha256))
+        require(bytes==null || bytes in 12L..MAX_BYTES){"Invalid required SoundFont size"}
+        require(presets.isNotEmpty() && presets.none{it.first==128}){"No compatible required presets"}
+        val name="restore-"+sha256.take(16)+"-"+java.util.UUID.randomUUID().toString().take(8)
+        return save(input,name,bytes,sha256,validate={temp ->
+            require(ReservedSoundFonts(context).allows(temp,cancelled)){"Required SoundFont is excluded from standard replacement"}
+            val found=SoundFontPresets.read(temp).map{it.bank to it.program}.toSet()
+            val missing=presets-found
+            require(missing.isEmpty()){"Required preset missing: "+missing.joinToString{ "bank ${it.first}, program ${it.second}" }}
+        },cancelled=cancelled)
+    }
     @Synchronized fun copyToSelectedStorage(source:File):File {
         require(installed().any { it.canonicalFile==source.canonicalFile })
         require(source.length() in 12L..MAX_BYTES)
@@ -196,7 +211,7 @@ class SoundPackManager(private val context: Context) {
             return target
         } finally { temp.delete() }
     }
-    private fun save(input: InputStream, name: String, expected: Long?, hash: String?, directory:File=destination(), globalUnique:Boolean=true): File {
+    private fun save(input: InputStream, name: String, expected: Long?, hash: String?, directory:File=destination(), globalUnique:Boolean=true,validate:(File)->Unit={},cancelled:()->Boolean={false}): File {
         val requested = File(directory, name + ".sf2")
         fun exists(name:String)=if(globalUnique) installed().any {it.name.equals(name,true)} else directory.listFiles().orEmpty().any {it.name.equals(name,true)}
         check(!exists(requested.name)) { "Sound pack already exists" }
@@ -208,6 +223,7 @@ class SoundPackManager(private val context: Context) {
             temp.outputStream().use { out ->
                 val buffer = ByteArray(65536)
                 while (true) {
+                    if(cancelled())throw java.util.concurrent.CancellationException()
                     val n = input.read(buffer)
                     if (n < 0) break
                     total += n
@@ -226,11 +242,13 @@ class SoundPackManager(private val context: Context) {
             java.io.DataInputStream(temp.inputStream()).use { it.readFully(header) }
             require(String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
                 String(header, 8, 4, Charsets.US_ASCII) == "sfbk") { "Invalid SF2 header" }
+            validate(temp)
+            if(cancelled())throw java.util.concurrent.CancellationException()
             val reservedName = if (ReservedSoundFonts.isReservedDigest(actual) && !SoundFontPresets.isReservedName(requested.name)) "sscanindia-" + requested.name else requested.name
             val target = File(directory,reservedName)
             check(!exists(target.name)) { "Sound pack already exists" }
             if (SoundFontPresets.isReservedName(target.name)) ReservedSoundFonts(context).rememberNamed(target.name,actual)
-            check(temp.renameTo(target)) { "Unable to install sound pack" }
+            java.nio.file.Files.move(temp.toPath(),target.toPath())
             return target
         } finally { temp.delete() }
     }
@@ -241,3 +259,4 @@ class SoundPackManager(private val context: Context) {
         }
     }
 }
+

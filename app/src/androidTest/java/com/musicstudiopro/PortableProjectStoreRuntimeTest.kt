@@ -134,6 +134,54 @@ class PortableProjectStoreRuntimeTest {
                 assertTrue(runCatching{restoredStore.importPortable(destination)}.isFailure)
                 assertEquals(1,restoredStore.list().size)
             } finally { Files.deleteIfExists(alias.toPath()) }
+            // Missing selectable SF2 -> exact private blob -> verified installed
+            // presets -> actual project import. Wrong bytes and wrong presets
+            // never create an installed SoundFont.
+            val packed=File(root,"font-snapshot");check(packed.mkdir())
+            val packedBlobs=File(packed,"blobs");check(packedBlobs.mkdir())
+            File(snapshot,"blobs").listFiles()!!.forEach{it.copyTo(File(packedBlobs,it.name))}
+            // Small parser fixture (preset headers only; no synthesis is requested).
+            val bank=ByteBuffer.allocate(12+8+4+8+76).order(ByteOrder.LITTLE_ENDIAN)
+            fun tag(t:String){bank.put(t.toByteArray(Charsets.US_ASCII))}
+            fun phdr(n:String,program:Int,b:Int){
+                bank.put(n.toByteArray(Charsets.US_ASCII).copyOf(20))
+                bank.putShort(program.toShort());bank.putShort(b.toShort());bank.put(ByteArray(14))
+            }
+            tag("RIFF");bank.putInt(bank.capacity()-8);tag("sfbk")
+            tag("LIST");bank.putInt(4+8+76);tag("pdta");tag("phdr");bank.putInt(76)
+            phdr("Fixture piano",12,5);phdr("EOP",0,0)
+            val bankBytes=bank.array();val digest=ProjectDriveStorage.sha(bankBytes)
+            File(packed,PortableProjectManifest.assetRelativePath(digest)).writeBytes(bankBytes)
+            val pm=JSONObject(File(snapshot,"manifest.json").readText())
+            pm.getJSONObject("assets").put(digest,bankBytes.size)
+            pm.put("lastPreset",JSONObject().put("font",digest).put("name","Fixture piano").put("bank",5).put("program",12))
+            File(packed,"manifest.json").writeText(pm.toString())
+            val m=PortableProjectManifest.decode(File(packed,"manifest.json").readBytes())
+            m.verifyAssets(packed)
+            val fontRoot=File(root,"font-projects");check(fontRoot.mkdir())
+            val fontContext=object:ContextWrapper(target){override fun getFilesDir():File=fontRoot}
+            val session=ProjectGoogleSession.validateIdentity(JSONObject().put("sub","fixture-account").put("email","fixture@example.com").put("email_verified",true),"fixture@example.com","fixture-token",listOf(ProjectGoogleSession.DRIVE_SCOPE))
+            val fontCloud=ProjectDriveStorage(session,ReadOnlyDrive(packed,m))
+            val row=fontCloud.catalog().single()
+            val readiness=CloudRestoreRequirements.inspect(fontContext,row)
+            assertFalse(readiness.canRestore);assertTrue(readiness.fonts.single().downloadable)
+            val download=fontCloud.fetchRequiredSoundFont(row.projectId,row.revisionId,digest,File(root,"downloaded-font.sf2"))
+            assertArrayEquals(bankBytes,download.readBytes())
+            val manager=com.musicstudiopro.soundpacks.SoundPackManager(fontContext)
+            val before=manager.installed().size
+            assertTrue(runCatching{bankBytes.copyOf().apply{this[lastIndex]=1}.inputStream().use{manager.installRestoreSoundFont(it,digest,bankBytes.size.toLong(),setOf(5 to 12))}}.isFailure)
+            assertTrue(runCatching{download.inputStream().use{manager.installRestoreSoundFont(it,digest,bankBytes.size.toLong(),setOf(5 to 13))}}.isFailure)
+            assertEquals(before,manager.installed().size)
+            assertTrue(runCatching{download.inputStream().use{manager.installRestoreSoundFont(it,digest,bankBytes.size.toLong(),setOf(5 to 12)){true}}}.isFailure)
+            assertEquals(before,manager.installed().size)
+            download.inputStream().use{manager.installRestoreSoundFont(it,digest,bankBytes.size.toLong(),setOf(5 to 12))}
+            val checked=CloudRestoreRequirements.inspect(fontContext,row)
+            assertTrue(checked.fonts.single().ready);assertTrue(checked.canRestore)
+            val fontSnapshot=File(root,"with-font-cloud-restore")
+            fontCloud.fetch(row.projectId,row.revisionId,fontSnapshot)
+            val completed=ProjectStore(fontContext).importPortable(fontSnapshot,cloudOwner=session.subject)
+            assertEquals(saved.id,completed.id);assertArrayEquals(bytes,completed.audio.readBytes())
+            assertFalse(CloudRestoreRequirements.inspect(fontContext,row).localAvailable)
             val c=store("cancelled")
             assertTrue(runCatching{c.importPortable(restored,cancelled={true})}.isFailure)
             assertTrue(c.list().isEmpty())

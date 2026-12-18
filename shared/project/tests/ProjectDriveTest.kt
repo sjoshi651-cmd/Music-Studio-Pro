@@ -127,6 +127,42 @@ fun projectDriveTest(snapshot:File,workspace:File){
             {_,_,_,_,_->},{true},{_,_,_,_->error("Install the exact SoundFont before importing")},{it})
     }.exceptionOrNull()?.message.orEmpty()
     check("Fixture Grand Piano.sf2" in failure && "bank 5" in failure && "program 12" in failure && fontHash in failure)
+    check(required.cloudBytes==null)
+    val missingDestination=File(workspace,"font-not-in-revision.sf2")
+    reject{fontDrive.fetchRequiredSoundFont(fontDrive.catalog().single().projectId,fontDrive.catalog().single().revisionId,fontHash,missingDestination)}
+    check(!missingDestination.exists())
+    // An exact selected font asset can be fetched without downloading the audio.
+    val packed=File(workspace,"packed-restore-font");check(packed.mkdir())
+    val packedBlobs=File(packed,"blobs");check(packedBlobs.mkdir())
+    File(snapshot,"blobs").listFiles()!!.forEach{it.copyTo(File(packedBlobs,it.name))}
+    val fontData="RIFFfixture-sfbk-preset".toByteArray()
+    val packedHash=ProjectDriveStorage.sha(fontData)
+    File(packed,PortableProjectManifest.assetRelativePath(packedHash)).writeBytes(fontData)
+    val pm=JSONObject(presetManifest.toString())
+    pm.getJSONObject("lastPreset").put("font",packedHash)
+    pm.getJSONObject("assets").put(packedHash,fontData.size)
+    File(packed,"manifest.json").writeText(pm.toString())
+    val fontFake=FakeDrive()
+    val selectedDrive=ProjectDriveStorage(session,fontFake)
+    val packedRevision=selectedDrive.publish(packed)
+    val entry=selectedDrive.catalog().single()
+    check(entry.requiredPresets.single().cloudBytes==fontData.size.toLong())
+    val selectedFont=File(workspace,"selected-font.sf2")
+    val unrelated=PortableProjectManifest.decode(File(packed,"manifest.json").readBytes()).assets.keys.first{it!=packedHash}
+    reject{selectedDrive.fetchRequiredSoundFont(packedRevision.projectId,packedRevision.revisionId,unrelated,selectedFont)}
+    check(!selectedFont.exists())
+    fontFake.tamper=true
+    reject{selectedDrive.fetchRequiredSoundFont(packedRevision.projectId,packedRevision.revisionId,packedHash,selectedFont)}
+    check(!selectedFont.exists());fontFake.tamper=false
+    selectedDrive.fetchRequiredSoundFont(packedRevision.projectId,packedRevision.revisionId,packedHash,selectedFont)
+    check(selectedFont.readBytes().contentEquals(fontData))
+    reject{selectedDrive.fetchRequiredSoundFont(packedRevision.projectId,packedRevision.revisionId,packedHash,selectedFont)}
+    check(selectedFont.readBytes().contentEquals(fontData))
+    val badAccount=File(workspace,"wrong-account-font.sf2")
+    fontFake.email="wrong@example.com"
+    reject{selectedDrive.fetchRequiredSoundFont(packedRevision.projectId,packedRevision.revisionId,packedHash,badAccount)}
+    check(!badAccount.exists())
+    println("ANDROID_RESTORE_SELECTED_SF2 PASS; exact revision membership, cloud bytes, checksum, account, non-overwrite, reference-only rejection")
     println("ANDROID_DRIVE_RESTORE_REQUIREMENTS PASS; verified download size and exact preset, detailed missing prerequisite")
     val owner=File(workspace,"cloud-owner-kotlin");check(owner.mkdir())
     ProjectCloudOwner.bind(owner,session.subject);ProjectCloudOwner.bind(owner,session.subject)
