@@ -85,6 +85,24 @@ public final class ProjectStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try RecoverableIndex.write(encoder.encode(project),to:folder(project.id).appendingPathComponent("project.json"))
     }
+    /// A display-name edit keeps the existing project UUID and all of its assets.
+    /// Use the same name byte limit and text rules as the portable manifest.
+    public static func validatedProjectName(_ name: String) throws -> String {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.utf8.count <= 400,
+              !title.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else {
+            throw StudioError.invalid("Enter a project name (up to 400 UTF-8 bytes, without control characters).")
+        }
+        return title
+    }
+    public func saveNamed(_ project: SongProject, name: String, editingState: ProjectEditingState) throws -> SongProject {
+        var saved = project
+        saved.name = try Self.validatedProjectName(name)
+        saved.editingState = editingState
+        saved.modified = Date()
+        try save(saved)
+        return saved
+    }
     public func load(_ id: UUID) throws -> SongProject {
         return try RecoverableIndex.read(folder(id).appendingPathComponent("project.json")) {data in
             let p=try JSONDecoder().decode(SongProject.self,from:data)

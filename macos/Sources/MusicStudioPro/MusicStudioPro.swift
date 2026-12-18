@@ -149,6 +149,50 @@ import StudioCore
         snapshot.detectedLabels=detectedLabels
         return snapshot
     }
+    private func saveCurrentProject() {
+        guard !busy, let project = current else { return }
+        let alert = NSAlert()
+        alert.messageText = "Save Project"
+        let prompt = "Enter a name for this project. Your audio and processing results will remain in the same project."
+        alert.informativeText = prompt
+        let input = NSTextField(string: project.name)
+        input.frame = NSRect(x: 0, y: 0, width: 340, height: 24)
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = input
+        while alert.runModal() == .alertFirstButtonReturn {
+            let name: String
+            do {
+                name = try ProjectStore.validatedProjectName(input.stringValue)
+            } catch {
+                alert.informativeText = error.localizedDescription
+                continue
+            }
+            do {
+                let store = try projectStore()
+                let saved = try store.saveNamed(project, name: name, editingState: editingSnapshot())
+                current = saved
+                lastProjectID = saved.id.uuidString
+                if !projectSearch.isEmpty && !saved.name.localizedCaseInsensitiveContains(projectSearch) {
+                    projectSearch = ""
+                }
+                // Update the visible saved-project list immediately, without reloading audio or edits.
+                projects.removeAll { $0.id == saved.id }
+                projects.insert(saved, at: 0)
+                status = "Project saved: " + saved.name
+            } catch {
+                status = error.localizedDescription
+                let failure = NSAlert()
+                failure.alertStyle = .warning
+                failure.messageText = "Could not save project"
+                failure.informativeText = error.localizedDescription
+                failure.addButton(withTitle: "OK")
+                failure.runModal()
+            }
+            return
+        }
+    }
     private func inspectAudio(){
         guard !busy,let p=current else{return}
         do{
@@ -1509,11 +1553,7 @@ import StudioCore
         HStack {
             Button("Import Audio",action:importSong).disabled(busy)
             Button("Inspect Audio (BPM / Key)",action:inspectAudio).disabled(busy || current==nil)
-            Button("Save Project") {
-                guard var p=current else {return}
-                do { p.modified=Date();p.editingState=editingSnapshot();try projectStore().save(p);current=p;refresh();status="Project saved." }
-                catch {status=error.localizedDescription}
-            }.disabled(current == nil || busy)
+            Button("Save Project…",action:saveCurrentProject).disabled(current == nil || busy)
             Button("Play") { resumePlayback() }.disabled(player == nil)
             Button("Pause") { pausePlayback() }.disabled(player == nil)
         }

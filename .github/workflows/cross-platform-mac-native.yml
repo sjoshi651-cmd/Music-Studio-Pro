@@ -2,7 +2,10 @@ name: Cross-platform Mac native ARM64 migration and application compile
 on:
   push:
     branches: [cross-platform-macos-build11]
-    paths: ['.github/workflows/cross-platform-mac-native.yml']
+    paths:
+      - '.github/workflows/cross-platform-mac-native.yml'
+      - 'macos/Sources/**'
+      - 'shared/project/tests/MacMigrationMain.swift'
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +38,7 @@ jobs:
           swift test --package-path macos --filter CrossPlatformNativeMigrationTests 2>&1 | tee evidence/native-migration.txt
           grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/native-migration.txt
           grep -q 'MAC_PORTABLE_MATERIALIZATION PASS' evidence/native-migration.txt
+          grep -q 'MAC_PROJECT_NAMED_SAVE PASS' evidence/native-migration.txt
           grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' evidence/native-migration.txt
       - name: Compile release SwiftUI executable and verify ARM64
         run: |

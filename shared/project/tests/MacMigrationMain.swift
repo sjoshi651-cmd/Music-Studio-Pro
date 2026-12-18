@@ -70,6 +70,43 @@ try check(importedRecords[importedPiano]?.midiPath != nil,"MIDI lost")
 try check(try ReplacementStore.currentState(project:importedRoot).confirmed[importedPiano] != nil,"Confirmed render lost")
 try check(try FinalMixStore.load(project:importedRoot) != nil,"Final mix lost")
 try check(imported.editingState?.midiGroup.contains(importedPiano)==true,"Group selection lost")
+// The Save Project dialog must rename the existing project in place, preserving
+// the project UUID, local cloud ownership, audio, indexes and UI editing state.
+let namedStore = try ProjectStore(root: importRoot)
+let stored = try namedStore.load(imported.id)
+let trackedPaths = [
+    "source.wav", "ai-result.json", "stem-analysis.json", "cloud-owner"
+]
+let trackedBytes = try trackedPaths.map { try Data(contentsOf: importedRoot.appendingPathComponent($0)) }
+let initialState = stored.editingState!
+var editedState = initialState
+editedState.bpm = 127
+let titled = try namedStore.saveNamed(stored, name: "  नया गीत 🎵  ", editingState: editedState)
+let reopened = try namedStore.load(imported.id)
+try check(titled == reopened && reopened.name == "नया गीत 🎵" && reopened.id == stored.id,"Named save did not persist")
+try check(reopened.sourceName == stored.sourceName && reopened.audioFile == stored.audioFile
+    && reopened.editingState == editedState && reopened.lastPreset == stored.lastPreset,"Named save changed existing project details")
+try check(try namedStore.list().filter { $0.id == stored.id }.count == 1,"Named save created a duplicate project")
+try check(try trackedPaths.map { try Data(contentsOf: importedRoot.appendingPathComponent($0)) } == trackedBytes,
+    "Named save changed project audio, indexes or ownership")
+try check(try ReplacementStore.currentState(project: importedRoot).confirmed[importedPiano] != nil
+    && FinalMixStore.load(project: importedRoot) != nil,"Named save lost processing results")
+let savedIndex = importedRoot.appendingPathComponent("project.json")
+let savedIndexBytes = try Data(contentsOf: savedIndex)
+for invalidName in ["  \n\t", "name\nline", String(repeating: "a", count: 401), String(repeating: "🎵", count: 101)] {
+    var badNameRejected = false
+    do { _ = try namedStore.saveNamed(reopened, name: invalidName, editingState: initialState) }
+    catch { badNameRejected = true }
+    try check(try badNameRejected && Data(contentsOf: savedIndex) == savedIndexBytes,"Invalid name changed the saved project")
+}
+let renameSnapshot = workspace.appendingPathComponent("mac-renamed-snapshot")
+let renamedPortable = try MacLegacyMigration.snapshot(project: reopened, source: namedStore.audioURL(reopened),
+    destination: renameSnapshot, allowedFonts: [font])
+try renamedPortable.verifyAssets(in: renameSnapshot)
+let renamedJSON = try JSONSerialization.jsonObject(with: renamedPortable.data) as! [String:Any]
+try check(renamedJSON["name"] as? String == reopened.name && renamedPortable.projectID == reopened.id.uuidString.lowercased(),
+    "Portable backup lost the saved name or identity")
+print("MAC_PROJECT_NAMED_SAVE PASS; persistent Unicode name, existing identity and assets preserved, invalid names rejected, portable name verified")
 var duplicateRejected=false
 do{_ = try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{_,_,_,_ in font},validateSource:{_ in})}catch{duplicateRejected=true}
 try check(duplicateRejected,"Existing project overwritten")

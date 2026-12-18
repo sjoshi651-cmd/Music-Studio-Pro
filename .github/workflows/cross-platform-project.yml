@@ -12,6 +12,8 @@ on:
       - 'macos/engine/project_google_login.py'
       - 'macos/engine/project_drive_storage.py'
       - 'macos/Sources/StudioCore/MacLegacyMigration.swift'
+      - 'macos/Sources/StudioCore/StudioStore.swift'
+      - 'macos/Sources/MusicStudioPro/MusicStudioPro.swift'
       - '.github/workflows/cross-platform-project.yml'
   workflow_dispatch:
 permissions:
@@ -128,11 +130,13 @@ jobs:
         run: |
           set -euo pipefail
           p="$RUNNER_TEMP/portable"
+          swiftc -frontend -parse macos/Sources/MusicStudioPro/MusicStudioPro.swift
           python3 shared/project/tests/prepare-mac-migration-linux.py "$p/mac-core"
           swiftc -I "$p/mac-core/COpenSSL" "$p/mac-core/"*.swift -o "$p/mac-migration"
           "$p/mac-migration" "$p" | tee evidence/mac-migration.txt
           grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/mac-migration.txt
           grep -q 'MAC_PORTABLE_MATERIALIZATION PASS' evidence/mac-migration.txt
+          grep -q 'MAC_PROJECT_NAMED_SAVE PASS' evidence/mac-migration.txt
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt unpack "$p/mac-legacy.msproject" "$p/mac-legacy-import"
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$p/mac-legacy-import/manifest.json" "$p/mac-legacy-verified.json" verify "$p/mac-legacy-import"
       - uses: actions/upload-artifact@v4
