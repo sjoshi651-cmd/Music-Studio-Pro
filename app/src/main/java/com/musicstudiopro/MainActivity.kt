@@ -465,6 +465,23 @@ class MainActivity : AppCompatActivity() {
             finally{dir?.deleteRecursively();advancedBusy=false}
         }
     }
+    private fun cloudRestoreRequirements(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry):String=buildString{
+        appendLine("Restore requirements:")
+        appendLine("• Same connected project Google account, with access to this private revision.")
+        appendLine("• No existing local project with the same identity (no overwrite).")
+        appendLine("• Complete revision and all audio/MIDI assets with exact size and SHA-256.")
+        val size=row.downloadBytes?.let{android.text.format.Formatter.formatFileSize(this@MainActivity,it)}
+        appendLine("• Free device storage: "+(if(size!=null)"$size download, plus space for the restored local files." else "Enough space for downloaded and restored files."))
+        appendLine("• Original audio must be decodable; saved stems, MIDI and model targets must be compatible with Android.")
+        if(row.requiredPresets.isEmpty())append("• No SoundFont presets required by this revision.")
+        else{
+            appendLine("• Exact SoundFont files and presets must be installed (${row.requiredPresets.size} required):")
+            row.requiredPresets.take(20).forEach{p->
+                appendLine("  – ${p.name} · bank ${p.bank} / program ${p.program} · SHA ${p.sha256.take(12)}…")
+            }
+            if(row.requiredPresets.size>20)append("  …and ${row.requiredPresets.size-20} more presets, also checked during import.")
+        }
+    }
     private fun showCloudRestore(){
         if(operationBusy())return
         val session=projectGoogle?.takeIf{it.active()}?:run{status.text="Connect the project Google account first.";return}
@@ -483,7 +500,7 @@ class MainActivity : AppCompatActivity() {
                     val row=rows[index]
                     if(row.projectId in existing){status.text="Project already exists locally. Restore will not overwrite it.";return@setItems}
                     androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Restore "+row.name+"?")
-                        .setMessage("Account: "+session.email+"\nA new local project will be created. Exact required SoundFonts must be installed. No existing project will be replaced.")
+                        .setMessage("Account: "+session.email+"\nA new local project will be created. No existing project will be replaced.\n\n"+cloudRestoreRequirements(row))
                         .setNegativeButton("Cancel",null).setPositiveButton("Restore"){_,_->runCloudRestore(row,session)}.show()
                 }.setNegativeButton("Close",null).show()
             }catch(e:Exception){status.text=e.message?:"Unable to list cloud backups"}
@@ -496,23 +513,42 @@ class MainActivity : AppCompatActivity() {
         launchTracked("Restore project from private Drive"){
             var dir:File?=null
             var stage="prepare restore"
+            var localSlotVerified=false
+            var downloadVerified=false
             try{
                 val work=java.nio.file.Files.createTempDirectory(cacheDir.canonicalFile.toPath(),"cloud-restore-").toFile();dir=work
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val loaded=withContext(Dispatchers.IO){
                     val store=ProjectStore(this@MainActivity)
                     require(store.list().none{it.id==row.projectId}){"Project already exists locally"}
+                    localSlotVerified=true
                     val snapshot=File(work,"snapshot")
                     stage="download and verify"
                     com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).fetch(row.projectId,row.revisionId,snapshot)
+                    downloadVerified=true
                     stage="import local project"
                     store.importPortable(snapshot,cloudOwner=session.subject){job?.isActive==false}
                 }
                 status.text="Restored "+loaded.state.getString("name")+". Use Load Project to continue."
             }catch(e:Exception){
-                status.text=if(e is java.util.concurrent.CancellationException)"Restore cancelled." else {
+                if(e is java.util.concurrent.CancellationException)status.text="Restore cancelled." else {
                     val detail=e.message?.takeIf{it.isNotBlank() && it!="Failed requirement."} ?: "Project validation failed"
-                    "Restore failed ($stage): $detail. Existing projects preserved."
+                    status.text="Restore failed ($stage): $detail. Existing projects preserved."
+                    val report=buildString{
+                        appendLine("Failed requirement: $detail")
+                        appendLine("Failed stage: $stage")
+                        appendLine()
+                        appendLine("Checks in this attempt:")
+                        appendLine("✓ Project account session connected.")
+                        appendLine(if(localSlotVerified)"✓ No conflicting saved project found." else "✗ Local project destination not verified.")
+                        appendLine(if(downloadVerified)"✓ Private Drive revision, downloadable assets and checksums verified." else if(stage=="download and verify")"✗ Cloud download/verification failed." else "– Cloud download not yet checked.")
+                        appendLine(if(stage=="import local project")"✗ Local import failed (audio, storage, compatible layout or exact preset)." else "– Local audio and required presets not yet checked.")
+                        appendLine()
+                        appendLine(cloudRestoreRequirements(row))
+                        append("Existing projects and cloud backups were not overwritten.")
+                    }
+                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Cloud Restore — requirement failed")
+                        .setMessage(report).setPositiveButton("OK",null).show()
                 }
             }
             finally{dir?.deleteRecursively();advancedBusy=false}

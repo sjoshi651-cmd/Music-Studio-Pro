@@ -121,6 +121,8 @@ class PortableProjectStoreRuntimeTest {
                 val session=ProjectGoogleSession.validateIdentity(JSONObject().put("sub","fixture-account").put("email","fixture@example.com").put("email_verified",true),"fixture@example.com","fixture-token",listOf(ProjectGoogleSession.DRIVE_SCOPE))
                 val cloud=ProjectDriveStorage(session,ReadOnlyDrive(snapshot,staged))
                 val revision=cloud.catalog().single()
+                assertTrue(revision.requiredPresets.isEmpty())
+                assertEquals(bytes.size.toLong(),revision.downloadBytes ?: -1L)
                 val destination=File(alias,"cloud-restored")
                 assertNotEquals(destination.absoluteFile,destination.canonicalFile)
                 cloud.fetch(revision.projectId,revision.revisionId,destination)

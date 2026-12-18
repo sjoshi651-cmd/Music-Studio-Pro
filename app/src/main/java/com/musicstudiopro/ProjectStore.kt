@@ -117,18 +117,18 @@ internal class ProjectStore(private val context: Context) {
 
     fun importPortable(snapshot:File,cloudOwner:String?=null,cancelled:()->Boolean={false}):Loaded {
         val manifestFile=File(snapshot,"manifest.json")
-        require(manifestFile.length() in 1L..4194304L)
+        require(manifestFile.length() in 1L..4194304L){"Missing or invalid project manifest"}
         val portable=com.musicstudiopro.portable.PortableProjectManifest.decode(manifestFile.readBytes())
         val id=portable.projectId
         val dir=directory(id)
         require(!dir.exists()) {"Project already exists; keep both versions until conflict handling is available"}
-        check(root.isDirectory || root.mkdirs())
+        check(root.isDirectory || root.mkdirs()){"Cannot create local projects folder"}
         val stage=java.nio.file.Files.createTempDirectory(root.toPath(),".portable-").toFile()
         val stemRoot=File(context.filesDir,"stems");val midiRoot=File(context.filesDir,"midi")
         val stemFolder=File(stemRoot,"portable-"+UUID.randomUUID());val midiFolder=File(midiRoot,"portable-"+UUID.randomUUID())
         var committed=false
         try {
-            check(stemFolder.mkdirs() && midiFolder.mkdirs())
+            check(stemFolder.mkdirs() && midiFolder.mkdirs()){"Cannot create local stems or MIDI folders"}
             val synthesis=com.musicstudiopro.replacement.InstrumentSynthesis(context)
             val registry=com.musicstudiopro.soundpacks.ReservedSoundFonts(context)
             val fonts by lazy { synthesis.soundFonts(cancelled).associateBy{registry.digest(it,cancelled)} }

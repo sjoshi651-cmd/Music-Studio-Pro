@@ -104,6 +104,30 @@ fun projectDriveTest(snapshot:File,workspace:File){
     fake.rejectKind=null
     val r=drive.publish(snapshot);check(fake.commits.last()=="revision-v1" && drive.revisions()==listOf(r))
     val catalog=drive.catalog();check(catalog.size==1 && catalog[0].name==JSONObject(File(snapshot,"manifest.json").readText()).getString("name") && catalog[0].revisionId==r.revisionId)
+    check(catalog.single().requiredPresets.isEmpty() && catalog.single().downloadBytes==PortableProjectManifest.decode(File(snapshot,"manifest.json").readBytes()).assets.values.sum())
+    // Verify that requirements shown before restore come from the actual
+    // authenticated manifest, and that a missing preset identifies the name,
+    // bank, program and exact content digest.
+    val withPreset=File(workspace,"restore-preset-fixture");check(withPreset.mkdir())
+    val presetBlobs=File(withPreset,"blobs");check(presetBlobs.mkdir())
+    File(snapshot,"blobs").listFiles()!!.forEach{it.copyTo(File(presetBlobs,it.name))}
+    val fontHash="e".repeat(64)
+    val presetManifest=JSONObject(File(snapshot,"manifest.json").readText())
+        .put("lastPreset",JSONObject().put("font",fontHash).put("name","Fixture Grand Piano.sf2").put("bank",5).put("program",12))
+    File(withPreset,"manifest.json").writeText(presetManifest.toString())
+    val fontDrive=ProjectDriveStorage(session,FakeDrive())
+    fontDrive.publish(withPreset)
+    val required=fontDrive.catalog().single().requiredPresets.single()
+    check(required.name=="Fixture Grand Piano.sf2" && required.sha256==fontHash && required.bank==5 && required.program==12)
+    val local=File(workspace,"missing-preset-project");check(local.mkdir())
+    val localStems=File(workspace,"missing-preset-stems");check(localStems.mkdir())
+    val localMidi=File(workspace,"missing-preset-midi");check(localMidi.mkdir())
+    val failure=runCatching{
+        AndroidPortableImport.materialize(withPreset,local,localStems,localMidi,{JSONArray()},
+            {_,_,_,_,_->},{true},{_,_,_,_->error("Install the exact SoundFont before importing")},{it})
+    }.exceptionOrNull()?.message.orEmpty()
+    check("Fixture Grand Piano.sf2" in failure && "bank 5" in failure && "program 12" in failure && fontHash in failure)
+    println("ANDROID_DRIVE_RESTORE_REQUIREMENTS PASS; verified download size and exact preset, detailed missing prerequisite")
     val owner=File(workspace,"cloud-owner-kotlin");check(owner.mkdir())
     ProjectCloudOwner.bind(owner,session.subject);ProjectCloudOwner.bind(owner,session.subject)
     reject{ProjectCloudOwner.bind(owner,"different-account")}

@@ -56,7 +56,27 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     }
     data class Quota(val limit:Long?,val usage:Long)
     data class Revision(val projectId:String,val revisionId:String)
-    data class CatalogEntry(val projectId:String,val revisionId:String,val name:String,val modifiedMs:Long)
+    data class RequiredPreset(val name:String,val sha256:String,val bank:Int,val program:Int)
+    data class CatalogEntry(val projectId:String,val revisionId:String,val name:String,val modifiedMs:Long,
+        val downloadBytes:Long?=null,val requiredPresets:List<RequiredPreset> = emptyList())
+    private fun requiredPresets(manifest:JSONObject):List<RequiredPreset>{
+        val presets=linkedMapOf<String,RequiredPreset>()
+        fun add(p:JSONObject?){
+            if(p==null)return
+            val sha=p.getString("font");val bank=p.getInt("bank");val program=p.getInt("program")
+            val name=p.getString("name").ifBlank{"SoundFont "+sha.take(12)}
+            presets.putIfAbsent("$sha:$bank:$program",RequiredPreset(name,sha,bank,program))
+        }
+        add(manifest.optJSONObject("lastPreset"))
+        val tracks=manifest.getJSONObject("tracks")
+        for(key in tracks.keys()){
+            val t=tracks.getJSONObject(key)
+            add(t.getJSONObject("replacement").optJSONObject("preset"))
+            val ranked=t.getJSONObject("history").getJSONArray("ranked")
+            for(i in 0 until ranked.length())add(ranked.getJSONObject(i))
+        }
+        return presets.values.sortedWith(compareBy({it.name.lowercase(java.util.Locale.ROOT)},{it.sha256},{it.bank},{it.program}))
+    }
     private fun checkCancel(){if(cancelled())throw java.util.concurrent.CancellationException()}
     private fun call(method:String,url:String,h:Map<String,String> = emptyMap(),b:ByteArray?=null):Response{
         checkCancel();val r=http.request(method,url,session.accessToken(),h,b)
@@ -251,7 +271,8 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             require((data.code==200 || data.code==206 && data.header("Content-Range")=="bytes 0-"+(size-1)+"/"+size) && data.data.size.toLong()==size && sha(data.data)==hash)
             val m=PortableProjectManifest.decode(data.data);require(m.projectId==r.projectId && m.revisionId==r.revisionId)
             val p=JSONObject(m.json)
-            CatalogEntry(r.projectId,r.revisionId,p.getString("name"),p.getLong("modifiedMs"))
+            CatalogEntry(r.projectId,r.revisionId,p.getString("name"),p.getLong("modifiedMs"),
+                runCatching{bounded(m)}.getOrNull(),requiredPresets(p))
         }
         quota();require(root(false)==root)
         return rows.sortedWith(compareByDescending<CatalogEntry>{it.modifiedMs}.thenBy{it.revisionId})

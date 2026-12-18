@@ -54,6 +54,7 @@ jobs:
           grep -q 'MAC_DRIVE_FRESH_METADATA PASS' "$p/mac-cloud.txt"
           grep -q 'ANDROID_DRIVE_RESTORE_ALIAS PASS' "$p/android-cloud.txt"
           grep -q 'ANDROID_DRIVE_RESTORE_PARTIAL_LIST PASS' "$p/android-cloud.txt"
+          grep -q 'ANDROID_DRIVE_RESTORE_REQUIREMENTS PASS' "$p/android-cloud.txt"
 
       - name: Install Python dependencies
         run: |

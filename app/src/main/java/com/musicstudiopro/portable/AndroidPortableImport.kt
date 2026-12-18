@@ -65,7 +65,12 @@ internal object AndroidPortableImport {
         val originalGroup=mutableSetOf<String>();val selected=mutableSetOf<String>();val midiGroup=mutableSetOf<String>();val included=mutableSetOf<String>()
         fun preset(v:JSONObject):JSONObject{
             val hash=v.getString("font");val bank=v.getInt("bank");val program=v.getInt("program")
-            val font=resolveFont(hash,if(hash in manifest.assets)blob(hash) else null,bank,program)
+            val name=v.getString("name").ifBlank{"SoundFont "+hash.take(12)}
+            val font=try{resolveFont(hash,if(hash in manifest.assets)blob(hash) else null,bank,program)}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                throw IllegalArgumentException("Required SoundFont/preset: $name (bank $bank, program $program, SHA-256 $hash). "+(e.message ?: "Not available or invalid"),e)
+            }
             return JSONObject().put("font",font.canonicalPath).put("bank",bank).put("program",program)
         }
         for(name in active.keys.sorted()){
