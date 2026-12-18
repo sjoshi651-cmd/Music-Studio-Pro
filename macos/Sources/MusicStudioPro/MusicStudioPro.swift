@@ -1564,7 +1564,11 @@ import StudioCore
         if let p=current {
             Text(p.name).font(.title2)
             Text(info).foregroundStyle(.secondary)
-            if let inspection=p.inspection {Text("Estimated BPM: "+(inspection.bpm.map{String(format:"%.1f",$0)} ?? "uncertain")+" · Key: "+(inspection.key ?? "uncertain")).font(.caption)}
+            if let inspection = p.inspection {
+                let tempo = inspection.bpm.map { String(format: "%.1f", $0) } ?? "uncertain"
+                let key = inspection.key ?? "uncertain"
+                Text("Estimated BPM: \(tempo) · Key: \(key)").font(.caption)
+            }
         }
         originalIdentificationControls
         Text("Load Project").font(.headline)

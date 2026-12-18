@@ -84,8 +84,8 @@ editedState.bpm = 127
 let titled = try namedStore.saveNamed(stored, name: "  नया गीत 🎵  ", editingState: editedState)
 let reopened = try namedStore.load(imported.id)
 try check(titled == reopened && reopened.name == "नया गीत 🎵" && reopened.id == stored.id,"Named save did not persist")
-try check(reopened.sourceName == stored.sourceName && reopened.audioFile == stored.audioFile
-    && reopened.editingState == editedState && reopened.lastPreset == stored.lastPreset,"Named save changed existing project details")
+try check(reopened.sourceName == stored.sourceName && reopened.audioFile == stored.audioFile,"Named save changed the source")
+try check(reopened.editingState == editedState && reopened.lastPreset == stored.lastPreset,"Named save changed existing project details")
 try check(try namedStore.list().filter { $0.id == stored.id }.count == 1,"Named save created a duplicate project")
 try check(try trackedPaths.map { try Data(contentsOf: importedRoot.appendingPathComponent($0)) } == trackedBytes,
     "Named save changed project audio, indexes or ownership")
