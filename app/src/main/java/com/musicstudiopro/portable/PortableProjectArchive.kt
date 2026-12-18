@@ -30,14 +30,14 @@ object PortableProjectArchive {
     }
     fun write(directory:File,destination:File,cancelled:()->Boolean={false}){
         val root=directory.canonicalFile
-        val dest=destination.absoluteFile
-        require(dest.extension.equals("msproject",true) && !dest.exists() && !Files.isSymbolicLink(dest.toPath()))
-        require(dest.canonicalFile==dest && !dest.path.startsWith(root.path+File.separator))
+        val dest=PortableStoragePath.newDestination(destination)
+        require(dest.extension.equals("msproject",true)){"Choose an .msproject filename"}
+        require(!dest.path.startsWith(root.path+File.separator)){"Export destination must be outside the source project"}
         val manifestFile=File(root,"manifest.json")
         require(manifestFile.canonicalFile==manifestFile && manifestFile.isFile && manifestFile.length() in 1L..maxManifest.toLong())
         val data=manifestFile.readBytes();val manifest=PortableProjectManifest.decode(data)
         val length=total(manifest)
-        require(dest.parentFile.isDirectory && dest.parentFile.usableSpace>=length+data.size+12L)
+        require(dest.parentFile.usableSpace>=length+data.size+12L){"Not enough free storage to export this project"}
         val temp=File.createTempFile(".msproject-",".part",dest.parentFile)
         try{
             FileOutputStream(temp).use{raw->
@@ -52,13 +52,13 @@ object PortableProjectArchive {
             }
             checkCancel(cancelled)
             require(temp.length()==length+data.size+12L)
+            PortableStoragePath.newDestination(dest)
             Files.move(temp.toPath(),dest.toPath())
         }finally{temp.delete()}
     }
     fun read(source:File,destination:File,cancelled:()->Boolean={false}):PortableProjectManifest{
-        val dest=destination.absoluteFile
-        require(source.isFile && !Files.isSymbolicLink(source.toPath()) && !dest.exists() && !Files.isSymbolicLink(dest.toPath()))
-        require(dest.canonicalFile==dest && dest.parentFile.isDirectory)
+        require(source.isFile && !Files.isSymbolicLink(source.toPath())){"Missing or unsafe project archive"}
+        val dest=PortableStoragePath.newDestination(destination)
         val stage=Files.createTempDirectory(dest.parentFile.toPath(),".msproject-import-").toFile()
         try{
             val result=DataInputStream(source.inputStream().buffered()).use{input->
@@ -78,6 +78,7 @@ object PortableProjectArchive {
                 m
             }
             checkCancel(cancelled)
+            PortableStoragePath.newDestination(dest)
             Files.move(stage.toPath(),dest.toPath())
             return result
         }finally{stage.deleteRecursively()}

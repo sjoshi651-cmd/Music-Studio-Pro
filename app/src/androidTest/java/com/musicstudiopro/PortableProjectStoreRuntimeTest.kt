@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.musicstudiopro.portable.PortableProjectArchive
+import com.musicstudiopro.portable.PortableProjectManifest
+import com.musicstudiopro.portable.ProjectDriveStorage
+import com.musicstudiopro.portable.ProjectGoogleSession
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -13,10 +16,61 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
+import java.net.URL
+import java.net.URLDecoder
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class PortableProjectStoreRuntimeTest {
+    /** No live Google access: serve only the exact verified snapshot bytes. */
+    private class ReadOnlyDrive(snapshot:File,manifest:PortableProjectManifest):ProjectDriveStorage.Transport {
+        private val root="fixture-root"
+        private val rows=linkedMapOf<String,JSONObject>()
+        private val files=linkedMapOf<String,ByteArray>()
+        init {
+            fun add(name:String,kind:String,data:ByteArray?){
+                val id=if(data==null)root else "fixture-"+rows.size
+                val row=JSONObject().put("id",id).put("name",name)
+                    .put("mimeType",if(data==null)ProjectDriveStorage.FOLDER else "application/octet-stream")
+                    .put("ownedByMe",true).put("shared",false).put("trashed",false)
+                    .put("appProperties",JSONObject().put("msp_kind",kind))
+                if(data!=null){
+                    row.put("parents",JSONArray(listOf(root))).put("size",data.size.toString())
+                        .put("sha256Checksum",ProjectDriveStorage.sha(data))
+                    files[id]=data
+                }
+                rows[id]=row
+            }
+            add(ProjectDriveStorage.ROOT,"root-v1",null)
+            add(ProjectDriveStorage.rev(manifest.projectId,manifest.revisionId),"revision-v1",File(snapshot,"manifest.json").readBytes())
+            for(hash in manifest.assets.keys)add("blob-$hash","blob-v1",File(snapshot,PortableProjectManifest.assetRelativePath(hash)).readBytes())
+        }
+        override fun request(method:String,url:String,token:String,headers:Map<String,String>,body:ByteArray?):ProjectDriveStorage.Response {
+            check(method=="GET" && token=="fixture-token")
+            val u=URL(url)
+            val query=u.query.orEmpty().split('&').filter{it.contains('=')}.associate{it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='),"UTF-8")}
+            fun json(o:JSONObject)=ProjectDriveStorage.Response(200,emptyMap(),o.toString().toByteArray())
+            if(u.path.endsWith("/about"))return json(JSONObject().put("user",JSONObject().put("emailAddress","fixture@example.com")).put("storageQuota",JSONObject().put("usage","0")))
+            if(u.path=="/drive/v3/files"){
+                val q=query.getValue("q")
+                val kind=Regex("value='([^']+)'").find(q)!!.groupValues[1]
+                val name=Regex("name = '([^']+)'").find(q)?.groupValues?.get(1)
+                val parent=Regex("'([^']+)' in parents").find(q)?.groupValues?.get(1)
+                val listed=rows.values.filter{it.getJSONObject("appProperties").getString("msp_kind")==kind && (name==null || it.getString("name")==name) && (parent==null || it.optJSONArray("parents")?.optString(0)==parent)}
+                    .map{JSONObject(it.toString()).apply{if(has("parents"))remove("parents")}}
+                return json(JSONObject().put("files",JSONArray(listed)))
+            }
+            val id=u.path.substringAfterLast('/')
+            if(query["alt"]=="media"){
+                val bytes=files.getValue(id)
+                val range=Regex("bytes=(\\d+)-(\\d+)").matchEntire(headers.getValue("Range"))!!
+                val start=range.groupValues[1].toInt();val end=range.groupValues[2].toInt()
+                return ProjectDriveStorage.Response(206,mapOf("Content-Range" to "bytes $start-$end/"+bytes.size),bytes.copyOfRange(start,end+1))
+            }
+            return json(rows.getValue(id))
+        }
+    }
     @Test fun originalAudioArchiveRoundTripAndConflictProtection() {
         val target=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(target.cacheDir,"portable-store-"+UUID.randomUUID()).canonicalFile
@@ -58,6 +112,26 @@ class PortableProjectStoreRuntimeTest {
             assertEquals(1,b.list().size)
             assertArrayEquals(bytes,b.load(saved.id).audio.readBytes())
             assertArrayEquals(bytes,a.load(saved.id).audio.readBytes())
+            // Use a real Android directory alias, verified cloud data, then
+            // materialize and decode the original WAV through ProjectStore.
+            val cache=File(root,"restore-real-cache");check(cache.mkdir())
+            val alias=File(root,"restore-cache-alias")
+            Files.createSymbolicLink(alias.toPath(),cache.toPath())
+            try {
+                val session=ProjectGoogleSession.validateIdentity(JSONObject().put("sub","fixture-account").put("email","fixture@example.com").put("email_verified",true),"fixture@example.com","fixture-token",listOf(ProjectGoogleSession.DRIVE_SCOPE))
+                val cloud=ProjectDriveStorage(session,ReadOnlyDrive(snapshot,staged))
+                val revision=cloud.catalog().single()
+                val destination=File(alias,"cloud-restored")
+                assertNotEquals(destination.absoluteFile,destination.canonicalFile)
+                cloud.fetch(revision.projectId,revision.revisionId,destination)
+                val restoredStore=store("cloud-destination")
+                val cloudLoaded=restoredStore.importPortable(destination,cloudOwner=session.subject)
+                assertEquals(saved.id,cloudLoaded.id)
+                assertArrayEquals(bytes,cloudLoaded.audio.readBytes())
+                assertEquals("fixture-account",File(cloudLoaded.audio.parentFile,"cloud-owner").readText())
+                assertTrue(runCatching{restoredStore.importPortable(destination)}.isFailure)
+                assertEquals(1,restoredStore.list().size)
+            } finally { Files.deleteIfExists(alias.toPath()) }
             val c=store("cancelled")
             assertTrue(runCatching{c.importPortable(restored,cancelled={true})}.isFailure)
             assertTrue(c.list().isEmpty())

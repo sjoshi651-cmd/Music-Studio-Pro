@@ -3,6 +3,7 @@ import java.io.File
 import java.net.URL
 import java.net.URLDecoder
 import java.io.ByteArrayOutputStream
+import java.nio.file.Files
 import org.json.JSONObject
 import org.json.JSONArray
 
@@ -24,6 +25,8 @@ private class FakeDrive:ProjectDriveStorage.Transport{
     var wrongSize=false
     var nativeObject=false
     var delayedSha=false
+    var partialList=false
+    var conflictingList=false
     private val seenMetadata=mutableSetOf<String>()
     private var meta:JSONObject?=null
     private var buffer=ByteArrayOutputStream()
@@ -50,7 +53,15 @@ private class FakeDrive:ProjectDriveStorage.Transport{
             val name=Regex("name = '([^']+)'").find(q)?.groupValues?.get(1)
             val parent=Regex("'([^']+)' in parents").find(q)?.groupValues?.get(1)
             val result=rows.values.filter{it.getJSONObject("appProperties").getString("msp_kind")==kind && (name==null || it.getString("name")==name) && (parent==null || it.optJSONArray("parents")?.optString(0)==parent)}
-            return response(200,JSONObject().put("files",JSONArray(result)))
+            val listed=result.map{original->
+                JSONObject(original.toString()).apply {
+                    if(partialList){
+                        if(has("parents")){remove("parents");if(conflictingList)put("shared",true)}
+                        else remove("appProperties")
+                    }
+                }
+            }
+            return response(200,JSONObject().put("files",JSONArray(listed)))
         }
         if(method=="POST" && u.path=="/drive/v3/files")return response(200,add(JSONObject(body!!.toString(Charsets.UTF_8)),null))
         if(method=="POST" && u.path=="/upload/drive/v3/files"){
@@ -100,6 +111,50 @@ fun projectDriveTest(snapshot:File,workspace:File){
     val uploads=fake.uploads;check(drive.publish(snapshot)==r && fake.uploads==uploads)
     val dest=File(workspace,"drive-kotlin-download");drive.fetch(r.projectId,r.revisionId,dest)
     check(File(dest,"manifest.json").readBytes().contentEquals(File(snapshot,"manifest.json").readBytes()))
+    // /data/user/0 and /data/data may alias the same Android private folder.
+    // Reproduce the old generic requirement failure without relying on a device.
+    val parent=File(workspace,"real-restore-parent").canonicalFile;check(parent.mkdir())
+    val alias=File(workspace,"alias-restore-parent")
+    Files.createSymbolicLink(alias.toPath(),parent.toPath())
+    val aliasedDestination=File(alias,"restored")
+    check(aliasedDestination.absoluteFile!=aliasedDestination.canonicalFile)
+    check(drive.fetch(r.projectId,r.revisionId,aliasedDestination).projectId==r.projectId)
+    check(File(aliasedDestination,"manifest.json").readBytes().contentEquals(File(snapshot,"manifest.json").readBytes()))
+    PortableProjectManifest.decode(File(aliasedDestination,"manifest.json").readBytes()).verifyAssets(aliasedDestination)
+    reject{drive.fetch(r.projectId,r.revisionId,aliasedDestination)}
+    val missing=File(parent,"missing-target")
+    val dangling=File(parent,"dangling")
+    Files.createSymbolicLink(dangling.toPath(),missing.toPath())
+    reject{drive.fetch(r.projectId,r.revisionId,dangling)}
+    check(Files.isSymbolicLink(dangling.toPath()) && !missing.exists())
+    val linked=File(parent,"linked")
+    Files.createSymbolicLink(linked.toPath(),aliasedDestination.canonicalFile.toPath())
+    reject{drive.fetch(r.projectId,r.revisionId,linked)}
+    check(File(linked,"manifest.json").readBytes().contentEquals(File(snapshot,"manifest.json").readBytes()))
+    val archive=File(alias,"test.msproject")
+    PortableProjectArchive.write(aliasedDestination,archive)
+    val offline=File(alias,"offline-restored")
+    PortableProjectArchive.read(archive,offline).verifyAssets(offline)
+    check(File(offline,"manifest.json").readBytes().contentEquals(File(snapshot,"manifest.json").readBytes()))
+    reject{PortableProjectArchive.read(archive,dangling)}
+    reject{PortableProjectArchive.write(snapshot,archive)}
+    check(fake.uploads==uploads)
+    println("ANDROID_DRIVE_RESTORE_ALIAS PASS; canonical cache parent accepted, existing targets and destination links rejected, offline archive round trip")
+
+    // Mac/Android private Drive listing metadata may be partial even when the
+    // immutable object itself has complete metadata. Never relax privacy.
+    fake.partialList=true
+    val before=fake.metadataReads
+    check(drive.catalog().single().revisionId==r.revisionId)
+    val partial=File(workspace,"drive-kotlin-restore-partial")
+    drive.fetch(r.projectId,r.revisionId,partial).verifyAssets(partial)
+    check(fake.metadataReads>before && fake.uploads==uploads)
+    fake.conflictingList=true
+    val conflict=File(workspace,"drive-kotlin-restore-conflict")
+    reject{drive.fetch(r.projectId,r.revisionId,conflict)}
+    check(!conflict.exists())
+    fake.conflictingList=false;fake.partialList=false
+    println("ANDROID_DRIVE_RESTORE_PARTIAL_LIST PASS; exact metadata refresh, conflicting privacy rejected")
     fake.tamper=true;reject{drive.catalog()};val broken=File(workspace,"drive-kotlin-corrupt");reject{drive.fetch(r.projectId,r.revisionId,broken)};check(!broken.exists());fake.tamper=false
     reject{drive.fetch(r.projectId,r.revisionId,dest)}
     val root=fake.rows.values.first();root.put("shared",true);reject{drive.revisions()};root.put("shared",false)

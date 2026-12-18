@@ -16,13 +16,13 @@ internal object AndroidPortableImport {
         validateMIDI:(File)->Boolean,resolveFont:(String,File?,Int,Int)->File,resolveTarget:(String)->String,
         cancelled:()->Boolean={false}):JSONObject{
         val manifestFile=File(snapshot,"manifest.json")
-        require(manifestFile.length() in 1L..4194304L)
+        require(manifestFile.length() in 1L..4194304L){"Missing or invalid project manifest"}
         val manifest=PortableProjectManifest.decode(manifestFile.readBytes())
         manifest.verifyAssets(snapshot,cancelled)
         val p=JSONObject(manifest.json)
         fun blob(hash:String)=File(snapshot,PortableProjectManifest.assetRelativePath(hash)).also{require(hash in manifest.assets)}
         fun copy(hash:String,dest:File):File{
-            require(!dest.exists() && dest.parentFile.isDirectory)
+            require(!dest.exists() && dest.parentFile.isDirectory){"Cannot create local project asset"}
             val size=manifest.assets.getValue(hash)
             val md=MessageDigest.getInstance("SHA-256")
             var total=0L
@@ -31,12 +31,13 @@ internal object AndroidPortableImport {
                 while(true){
                     if(cancelled())throw CancellationException()
                     val n=input.read(buf);if(n<0)break
-                    total+=n;require(total<=size && dest.parentFile.usableSpace>=n.toLong())
+                    total+=n;require(total<=size){"Project asset size changed"}
+                    require(dest.parentFile.usableSpace>=n.toLong()){"Not enough free device storage to import this project"}
                     md.update(buf,0,n);out.write(buf,0,n)
                 }
                 out.fd.sync()
             }}
-            require(total==size && md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}==hash)
+            require(total==size && md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}==hash){"Local project asset checksum or size mismatch"}
             return dest.canonicalFile
         }
         fun array(v:Collection<String>)=JSONArray(v.sorted())

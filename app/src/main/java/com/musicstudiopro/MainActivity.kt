@@ -495,18 +495,26 @@ class MainActivity : AppCompatActivity() {
         advancedBusy=true
         launchTracked("Restore project from private Drive"){
             var dir:File?=null
+            var stage="prepare restore"
             try{
-                val work=java.nio.file.Files.createTempDirectory(cacheDir.toPath(),"cloud-restore-").toFile();dir=work
+                val work=java.nio.file.Files.createTempDirectory(cacheDir.canonicalFile.toPath(),"cloud-restore-").toFile();dir=work
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val loaded=withContext(Dispatchers.IO){
                     val store=ProjectStore(this@MainActivity)
                     require(store.list().none{it.id==row.projectId}){"Project already exists locally"}
                     val snapshot=File(work,"snapshot")
+                    stage="download and verify"
                     com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).fetch(row.projectId,row.revisionId,snapshot)
+                    stage="import local project"
                     store.importPortable(snapshot,cloudOwner=session.subject){job?.isActive==false}
                 }
                 status.text="Restored "+loaded.state.getString("name")+". Use Load Project to continue."
-            }catch(e:Exception){status.text=if(e is java.util.concurrent.CancellationException)"Restore cancelled." else e.message?:"Restore failed; existing projects preserved."}
+            }catch(e:Exception){
+                status.text=if(e is java.util.concurrent.CancellationException)"Restore cancelled." else {
+                    val detail=e.message?.takeIf{it.isNotBlank() && it!="Failed requirement."} ?: "Project validation failed"
+                    "Restore failed ($stage): $detail. Existing projects preserved."
+                }
+            }
             finally{dir?.deleteRecursively();advancedBusy=false}
         }
     }

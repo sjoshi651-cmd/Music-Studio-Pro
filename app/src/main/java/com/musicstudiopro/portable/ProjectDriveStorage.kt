@@ -30,7 +30,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
                 val code=c.responseCode
                 val bytes=if(code in 200..299)c.inputStream.use{input->
                     val out=java.io.ByteArrayOutputStream();val b=ByteArray(65536)
-                    while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=CHUNK+1048576);out.write(b,0,n)}
+                    while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=CHUNK+1048576){"Drive response exceeds the expected download size"};out.write(b,0,n)}
                     out.toByteArray()
                 }else ByteArray(0)
                 return Response(code,c.headerFields.filterKeys{it!=null}.mapKeys{it.key!!}.mapValues{it.value.firstOrNull().orEmpty()},bytes)
@@ -81,16 +81,43 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             val params=mutableListOf("q" to "trashed = false and $filter","spaces" to "drive","pageSize" to "100","fields" to "nextPageToken,incompleteSearch,files($FIELDS)")
             if(page.isNotEmpty())params.add("pageToken" to page)
             val o=json("GET",API+"files?"+q(*params.toTypedArray()))
-            require(!o.optBoolean("incompleteSearch"))
+            require(!o.optBoolean("incompleteSearch")){"Drive search was incomplete; retry"}
             val rows=o.getJSONArray("files");for(i in 0 until rows.length())result.add(rows.getJSONObject(i))
-            require(result.size<=20000);page=o.optString("nextPageToken");require(page.isEmpty() || seen.add(page) && seen.size<=300)
+            require(result.size<=20000){"Too many Drive objects"};page=o.optString("nextPageToken");require(page.isEmpty() || seen.add(page) && seen.size<=300){"Invalid Drive page sequence"}
         }while(page.isNotEmpty())
         return result
     }
     private fun privateID(o:JSONObject,parent:String?,name:String,kind:String):String{
-        require(o.getBoolean("ownedByMe") && !o.getBoolean("shared") && !o.getBoolean("trashed") && o.getString("name")==name && o.getJSONObject("appProperties").getString("msp_kind")==kind){"Non-private or unexpected Drive object"}
-        if(parent!=null){val p=o.getJSONArray("parents");require(p.length()==1 && p.getString(0)==parent)}
+        require(o.opt("ownedByMe")==true && o.opt("shared")==false && o.opt("trashed")==false && o.opt("name")==name && o.optJSONObject("appProperties")?.opt("msp_kind")==kind){"Non-private or unexpected Drive object"}
+        if(parent!=null){val p=o.optJSONArray("parents");require(p!=null && p.length()==1 && p.opt(0)==parent){"Unexpected Drive object folder"}}
         return id(o.getString("id"))
+    }
+    /** Some list responses omit identity fields. Read that exact ID, and
+     * reject any conflicting identity/privacy data before using the object. */
+    private fun listed(entry:JSONObject,parent:String?,name:String?,kind:String):JSONObject {
+        val fid=id(entry.getString("id"))
+        val identity=listOf("name","mimeType","ownedByMe","shared","trashed")
+        val incomplete=identity.any{!entry.has(it)} ||
+            entry.optJSONObject("appProperties")?.has("msp_kind")!=true ||
+            (parent!=null && !entry.has("parents"))
+        val row=if(incomplete){
+            val fresh=metadata(fid)
+            for(key in identity){
+                if(entry.has(key))require(entry.opt(key)==fresh.opt(key)){"Drive metadata identity mismatch"}
+            }
+            if(entry.has("parents")){
+                val old=entry.optJSONArray("parents");val current=fresh.optJSONArray("parents")
+                require(old!=null && current!=null && old.length()==current.length() &&
+                    (0 until old.length()).all{old.opt(it)==current.opt(it)}){"Drive metadata identity mismatch"}
+            }
+            if(entry.has("appProperties")){
+                val properties=entry.optJSONObject("appProperties")
+                require(properties!=null && (!properties.has("msp_kind") || properties.opt("msp_kind")==kind)){"Non-private or unexpected Drive object"}
+            }
+            fresh
+        }else entry
+        privateID(row,parent,name ?: (row.opt("name") as? String ?: error("Drive object name missing")),kind)
+        return row
     }
     private fun root(create:Boolean):String?{
         val f=prop("root-v1")+" and mimeType = '$FOLDER'"
@@ -100,12 +127,16 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             rows=list(f)
         }
         require(rows.size<=1){"Duplicate project folders; stop sync"}
-        return rows.firstOrNull()?.let{require(it.getString("mimeType")==FOLDER);privateID(it,null,ROOT,"root-v1")}
+        return rows.firstOrNull()?.let{
+            val row=listed(it,null,ROOT,"root-v1")
+            require(row.getString("mimeType")==FOLDER){"Unexpected Drive project folder type"}
+            privateID(row,null,ROOT,"root-v1")
+        }
     }
     private fun find(root:String,name:String,kind:String):JSONObject?{
         val rows=list("'"+id(root)+"' in parents and name = '$name' and "+prop(kind))
         require(rows.size<=1){"Duplicate immutable object"}
-        return rows.firstOrNull()?.also{privateID(it,root,name,kind)}
+        return rows.firstOrNull()?.let{listed(it,root,name,kind)}
     }
     // Drive may classify stored byte files by content. Never accept native Docs, shortcuts,
     // folders or an invalid MIME type; content identity is the exact SHA-256 and byte count.
@@ -178,7 +209,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             }
         }
     }
-    private fun bounded(m:PortableProjectManifest):Long{var total=0L;for(n in m.assets.values){require(n<=LIMIT-total);total+=n};return total}
+    private fun bounded(m:PortableProjectManifest):Long{var total=0L;for(n in m.assets.values){require(n<=LIMIT-total){"Project exceeds the portable storage limit"};total+=n};return total}
     fun publish(snapshot:File):Revision{
         val quota=quota();val f=File(snapshot,"manifest.json")
         require(f.isFile && f.length() in 1..4194304L)
@@ -200,7 +231,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     fun revisions():List<Revision>{
         quota();val root=root(false)?:return emptyList()
         return list("'$root' in parents and "+prop("revision-v1")).map{entry->
-            val o=revisionMetadata(entry)
+            val o=revisionMetadata(listed(entry,root,null,"revision-v1"))
             val name=o.getString("name");val parts=name.removeSuffix(".json").split('_');require(parts.size==2 && rev(parts[0],parts[1])==name)
             val n=o.getString("size").toLong();require(n in 1..4194304L)
             verify(o,root,name,"revision-v1",checksum(o),n)
@@ -239,21 +270,25 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
         require(hex(md.digest())==hash){"Downloaded checksum mismatch"}
     }
     fun fetch(project:String,revision:String,destination:File):PortableProjectManifest{
+        val dest=PortableStoragePath.newDestination(destination)
         quota();val root=root(false)?:error("No cloud project folder")
         val name=rev(project,revision);val f=revisionMetadata(find(root,name,"revision-v1")?:error("Revision missing"))
-        val size=f.getString("size").toLong();val hash=checksum(f);require(size in 1..4194304L)
+        val size=f.getString("size").toLong();val hash=checksum(f);require(size in 1..4194304L){"Invalid cloud revision size"}
         val fid=verify(f,root,name,"revision-v1",hash,size)
-        val dest=destination.absoluteFile;require(!dest.exists() && dest.canonicalFile==dest && dest.parentFile.isDirectory)
         val stage=Files.createTempDirectory(dest.parentFile.toPath(),".drive-import-").toFile()
         try{
             val mf=File(stage,"manifest.json");download(fid,mf,size,hash)
-            val m=PortableProjectManifest.decode(mf.readBytes());require(m.projectId==project && m.revisionId==revision && stage.usableSpace>=bounded(m))
+            val m=PortableProjectManifest.decode(mf.readBytes())
+            require(m.projectId==project && m.revisionId==revision){"Cloud revision identity mismatch"}
+            require(stage.usableSpace>=bounded(m)){"Not enough free device storage to download this project"}
             check(File(stage,"blobs").mkdir())
             for((h,n) in m.assets.toSortedMap()){
                 val o=find(root,"blob-$h","blob-v1")?:error("Asset missing")
                 download(verify(o,root,"blob-$h","blob-v1",h,n),File(stage,PortableProjectManifest.assetRelativePath(h)),n,h)
             }
-            m.verifyAssets(stage,cancelled);quota();require(root(false)==root);checkCancel()
+            m.verifyAssets(stage,cancelled);quota();require(root(false)==root){"Private Drive project folder changed during restore"};checkCancel()
+            // Recheck the leaf after the transfer. Files.move also refuses an existing target.
+            PortableStoragePath.newDestination(dest)
             Files.move(stage.toPath(),dest.toPath());return m
         }finally{stage.deleteRecursively()}
     }
