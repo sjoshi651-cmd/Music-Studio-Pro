@@ -125,6 +125,8 @@ jobs:
           if kotlin_project "$p/fixtures/valid-complete.json" "$p/tampered.json" verify "$p/fixtures"; then exit 1; fi
           echo 'COMMON_PROJECT_CONTRACT PASS; Swift and Kotlin, both directions, invalid manifests and SHA-256; no native app or cloud verification'
           } 2>&1 | tee evidence/common-project-contract.txt
+          grep -q 'MAC_DRIVE_RESUME_UPLOAD PASS' evidence/common-project-contract.txt
+          grep -q 'MAC_DRIVE_SNAPSHOT_ALIAS PASS' evidence/common-project-contract.txt
       - name: Mac legacy project migration with actual Swift stores
         if: github.ref_name == 'cross-platform-macos-build11'
         run: |

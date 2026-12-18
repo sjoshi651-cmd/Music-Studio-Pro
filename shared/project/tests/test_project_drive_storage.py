@@ -33,7 +33,7 @@ class Fake:
         if m=="PUT":
             start,end,total=map(int,re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",h["Content-Range"]).groups());assert len(self.buffer)==start and len(b)==end-start+1
             self.buffer.extend(b)
-            if end+1<total:return response(s=308,headers={"Range":"bytes=0-0" if self.bad_ack else f"bytes=0-{end}"})
+            if end+1<total:return response(s=308,headers={"Range":f"bytes=0-{end+1}" if self.bad_ack else f"bytes=0-{end}"})
             row=self.add(self.meta,bytes(self.buffer))
             return response({"id":row["id"],"sha256Checksum":"0"*64} if self.partial else row)
         if m=="GET" and q.get("alt")==["media"]:
@@ -101,8 +101,151 @@ def partial_listing_test(snapshot, workspace):
     assert fake.uploads == count
     print("MAC_DRIVE_PARTIAL_LIST PASS")
 
+def resumable_upload_test(snapshot,workspace):
+    class Interrupted(Fake):
+        def __init__(self):
+            super().__init__();self.probes=0;self.partial_ack=False;self.interrupted=False;self.lost_final=False
+            self.last_row=None;self.retry_status=0
+        def __call__(self,m,u,t,h,b):
+            if m=="POST" and url.urlsplit(u).path=="/upload/drive/v3/files":
+                self.last_row=None
+            if m=="PUT":
+                if h["Content-Range"].startswith("bytes */"):
+                    self.probes+=1;assert b==b""
+                    if self.last_row:return 200,{},json.dumps({"id":self.last_row["id"]}).encode()
+                    if self.retry_status==0:
+                        self.retry_status+=1;return 503,{},b""
+                    return 308,{"Range":f"bytes=0-{len(self.buffer)-1}"} if self.buffer else {},b""
+                start,end,total=map(int,re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",h["Content-Range"]).groups())
+                kind=self.meta["appProperties"]["msp_kind"]
+                if kind=="blob-v1" and not self.partial_ack:
+                    # Google accepted only part of a chunk. Continue from the ACK.
+                    self.partial_ack=True;count=262144
+                    self.buffer.extend(b[:count])
+                    return 308,{"Range":f"bytes=0-{count-1}"},b""
+                if kind=="blob-v1" and not self.interrupted:
+                    self.interrupted=True
+                    # Connection interrupted after bytes reached Drive.
+                    count=262144;assert len(self.buffer)==start
+                    self.buffer.extend(b[:count])
+                    raise d.DriveNetworkError("Cannot reach Google Drive. Check the connection and retry.")
+                if kind=="revision-v1" and not self.lost_final:
+                    self.lost_final=True
+                    response=super().__call__(m,u,t,h,b)
+                    self.last_row=json.loads(response[2])
+                    # Server committed the revision, but client missed its response.
+                    raise d.DriveNetworkError("Cannot reach Google Drive. Check the connection and retry.")
+            return super().__call__(m,u,t,h,b)
+    with patch.object(d.time,"sleep"):
+        fake=Interrupted()
+        drive=d.Drive(fake.email,"fixture-token",fake)
+        revision=drive.publish(snapshot)
+        assert fake.partial_ack and fake.interrupted and fake.lost_final and fake.probes>=3
+        assert fake.uploads==2 and fake.commits==["blob-v1","revision-v1"]
+        assert drive.publish(snapshot)==revision and fake.uploads==2
+        restored=workspace/"mac-resumable-restored"
+        drive.download(revision["projectId"],revision["revisionId"],restored)
+        assert (restored/"manifest.json").read_bytes()==(snapshot/"manifest.json").read_bytes()
+        for blob in (snapshot/"blobs").iterdir():
+            assert (restored/"blobs"/blob.name).read_bytes()==blob.read_bytes()
+
+        class FinalIncomplete(Fake):
+            def __init__(self):
+                super().__init__();self.final_pending=False
+            def __call__(self,m,u,t,h,b):
+                if m=="PUT" and self.meta["appProperties"]["msp_kind"]=="revision-v1":
+                    if h["Content-Range"].startswith("bytes */"):
+                        assert self.final_pending
+                        row=self.add(self.meta,bytes(self.buffer));return 201,{},json.dumps({"id":row["id"]}).encode()
+                    self.buffer.extend(b);self.final_pending=True
+                    return 308,{"Range":f"bytes=0-{len(self.buffer)-1}"},b""
+                return super().__call__(m,u,t,h,b)
+        pending=FinalIncomplete()
+        assert d.Drive(pending.email,"fixture-token",pending).publish(snapshot)==revision
+        assert pending.commits==["blob-v1","revision-v1"] and pending.uploads==2
+
+        class Expired(Fake):
+            def __init__(self):
+                super().__init__();self.expired=False
+            def __call__(self,m,u,t,h,b):
+                if m=="PUT" and not self.expired:
+                    self.expired=True;return 404,{},b""
+                return super().__call__(m,u,t,h,b)
+        expired=Expired()
+        assert d.Drive(expired.email,"fixture-token",expired).publish(snapshot)==revision
+        assert expired.uploads==3 and expired.commits==["blob-v1","revision-v1"]
+
+        class MissingCompletionID(Fake):
+            def __call__(self,m,u,t,h,b):
+                code,headers,data=super().__call__(m,u,t,h,b)
+                return (code,headers,b"{}") if m=="PUT" and code in (200,201) else (code,headers,data)
+        missing=MissingCompletionID()
+        assert d.Drive(missing.email,"fixture-token",missing).publish(snapshot)==revision
+        assert missing.commits==["blob-v1","revision-v1"]
+
+        class FinalExpired(Fake):
+            def __call__(self,m,u,t,h,b):
+                if m=="PUT" and self.meta["appProperties"]["msp_kind"]=="revision-v1":
+                    return 404,{},b""
+                return super().__call__(m,u,t,h,b)
+        ambiguous=FinalExpired()
+        client=d.Drive(ambiguous.email,"fixture-token",ambiguous)
+        reject(lambda:client.publish(snapshot))
+        assert ambiguous.uploads==2 and ambiguous.commits==["blob-v1"]
+        assert client.last_http_status==404 and client.phase=="final upload session unavailable"
+        d.write_backup_diagnostic(workspace,client,False)
+        report=(workspace/"DriveBackupDiagnostic.txt").read_text()
+        assert "HTTP status: 404" in report and "final upload session unavailable" in report
+        assert "fixture-token" not in report and "fixture@example.com" not in report and "upload_id" not in report
+        assert (workspace/"DriveBackupDiagnostic.txt").stat().st_mode & 0o777==0o600
+
+        class BadStart(Fake):
+            def __call__(self,m,u,t,h,b):
+                if m=="POST" and "/upload/" in u:return 400,{},b""
+                return super().__call__(m,u,t,h,b)
+        rejected=BadStart()
+        denied=d.Drive(rejected.email,"fixture-token",rejected)
+        reject(lambda:denied.publish(snapshot))
+        assert not rejected.commits and denied.phase=="start asset upload" and denied.last_http_status==400
+        d.write_backup_diagnostic(workspace,denied,False)
+        assert "Stage: start asset upload\nHTTP status: 400" in (workspace/"DriveBackupDiagnostic.txt").read_text()
+
+        class NoProgress(Fake):
+            def __call__(self,m,u,t,h,b):
+                if m=="PUT":return 308,{},b""
+                return super().__call__(m,u,t,h,b)
+        stuck=NoProgress()
+        reject(lambda:d.Drive(stuck.email,"fixture-token",stuck).publish(snapshot))
+        assert stuck.uploads==1 and not stuck.commits
+
+        # A system parent alias must not prevent a valid backup, but an asset
+        # or snapshot that is itself a symlink must still be rejected.
+        alias=workspace/"snapshot-parent-alias";alias.symlink_to(snapshot.resolve().parent,target_is_directory=True)
+        alias_snapshot=alias/snapshot.name
+        valid=Fake()
+        assert d.Drive(valid.email,"fixture-token",valid).publish(alias_snapshot)==revision
+        linked=workspace/"linked-snapshot";linked.symlink_to(snapshot.resolve(),target_is_directory=True)
+        reject(lambda:d.Drive(valid.email,"fixture-token",valid).publish(linked))
+        damaged=workspace/"linked-blob-snapshot";damaged.mkdir()
+        (damaged/"manifest.json").write_bytes((snapshot/"manifest.json").read_bytes())
+        (damaged/"blobs").symlink_to((snapshot/"blobs").resolve(),target_is_directory=True)
+        reject(lambda:d.Drive(valid.email,"fixture-token",valid).publish(damaged))
+        tiny=workspace/"tiny-snapshot";tiny.mkdir();(tiny/"blobs").mkdir()
+        data=b"small test audio"*512;key=d.sha(data)
+        (tiny/"blobs"/key).write_bytes(data)
+        manifest=json.loads((snapshot/"manifest.json").read_text())
+        manifest["assets"]={key:len(data)};manifest["source"]["blob"]=key
+        (tiny/"manifest.json").write_text(json.dumps(manifest))
+        tiny_parent=workspace/"tiny-parent-alias";tiny_parent.symlink_to(workspace.resolve(),target_is_directory=True)
+        small=Fake()
+        assert d.Drive(small.email,"fixture-token",small).publish(tiny_parent/tiny.name)==revision
+        assert small.commits==["blob-v1","revision-v1"]
+    print("MAC_DRIVE_RESUME_UPLOAD PASS; partial acknowledgement, interrupted PUT, delayed final acknowledgement, expired session, exact completion recovery and safe diagnostics")
+    print("MAC_DRIVE_SNAPSHOT_ALIAS PASS; canonical parent paths allowed, linked snapshots/blobs rejected")
+
 def test(snapshot,workspace):
     partial_listing_test(snapshot,workspace)
+    resumable_upload_test(snapshot,workspace)
     f=Fake();drive=d.Drive("fixture@example.com","fixture-token",f)
     assert drive.revisions()==[]
     f.email="wrong@example.com";reject(lambda:drive.publish(snapshot));assert not f.rows;f.email="fixture@example.com"

@@ -1,5 +1,5 @@
 """Mac project Drive storage. Private immutable blob/revision protocol, same as Android."""
-import hashlib,json,os,re,shutil,tempfile,time,urllib.parse as url,urllib.request as req,urllib.error
+import hashlib,http.client,json,os,re,shutil,tempfile,time,urllib.parse as url,urllib.request as req,urllib.error
 from pathlib import Path
 API="https://www.googleapis.com/drive/v3/"
 UP="https://www.googleapis.com/upload/drive/v3/files"
@@ -9,6 +9,7 @@ FIELDS="id,name,mimeType,parents,ownedByMe,shared,trashed,size,sha256Checksum,ap
 CHUNK=4194304
 LIMIT=68719476736
 class DriveError(ValueError):pass
+class DriveNetworkError(DriveError):pass
 def check(x,msg="Invalid Drive response"):
     if not x:raise DriveError(msg)
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -33,27 +34,33 @@ def transport(method,uri,token,h,b):
             return r.status,dict(r.headers.items()),data
     except urllib.error.HTTPError as e:
         with e:return e.code,dict(e.headers.items()),b""
-    except (urllib.error.URLError, TimeoutError, ConnectionError):
-        raise DriveError("Cannot reach Google Drive. Check the connection and retry.") from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
+        raise DriveNetworkError("Cannot reach Google Drive. Check the connection and retry.") from None
 class Drive:
     def __init__(self,email,token,fetch=transport,cancel=lambda:False):
         check(isinstance(token,str) and 0<len(token)<=8192 and not any(c.isspace() or ord(c)<32 or ord(c)==127 for c in token))
         self.email=email;self._token=token;self.fetch=fetch;self.cancel=cancel
+        self.phase="initialize worker";self.last_http_status=None
     def _check(self):
         if self.cancel():raise InterruptedError("Cancelled")
-    def _call(self,m,u,h=None,b=None):
-        self._check();s,h,b=self.fetch(m,u,self._token,h or {},b)
-        check(s!=401,"Google session expired");check(s!=403,"Drive permission or quota denied");check(s!=429 and not 500<=s<=599,"Drive temporarily unavailable")
+    def _call(self,m,u,h=None,b=None,*,resume=False):
+        self._check();self.last_http_status=None
+        s,h,b=self.fetch(m,u,self._token,h or {},b)
+        self.last_http_status=s if type(s) is int and 100<=s<=599 else None
+        check(s!=401,"Google session expired");check(s!=403,"Drive permission or quota denied")
+        if not resume:check(s!=429 and not 500<=s<=599,"Drive temporarily unavailable")
         return s,{k.lower():v for k,v in h.items()},b
     def _json(self,m,u,obj=None):
         s,_,b=self._call(m,u,{"Content-Type":"application/json"} if obj is not None else {},json.dumps(obj).encode() if obj is not None else None)
         check(200<=s<300);return json.loads(b)
     def quota(self):
+        self.phase="check account and quota"
         a=self._json("GET",API+"about?"+q(fields="user(emailAddress),storageQuota(limit,usage)"))
         check(a["user"]["emailAddress"].casefold()==self.email.casefold(),"Drive account mismatch")
         v=a["storageQuota"];limit=int(v["limit"]) if "limit" in v else None;usage=int(v["usage"])
         check(usage>=0 and (limit is None or limit>=0));return {"limit":limit,"usage":usage}
     def _list(self,f):
+        self.phase="list private Drive objects"
         rows=[];seen=set();page=""
         while True:
             p=dict(q="trashed = false and "+f,spaces="drive",pageSize="100",fields="nextPageToken,incompleteSearch,files("+FIELDS+")")
@@ -95,6 +102,7 @@ class Drive:
     def _root(self,create):
         f=prop("root-v1")+f" and mimeType = '{FOLDER}'";rows=self._list(f)
         if not rows and create:
+            self.phase="create private project folder"
             self._json("POST",API+"files?"+q(fields=FIELDS),dict(name=ROOT,mimeType=FOLDER,appProperties={"msp_kind":"root-v1"}));rows=self._list(f)
         check(len(rows)<=1,"Duplicate project folders")
         if not rows:return None
@@ -117,6 +125,7 @@ class Drive:
         h=o.get("sha256Checksum","")
         return h.lower() if isinstance(h,str) and re.fullmatch(r"[0-9a-fA-F]{64}",h) else None
     def _metadata(self,fid):
+        self.phase="verify remote file identity and metadata"
         fid=ident(fid);row=self._json("GET",API+"files/"+fid+"?"+q(fields=FIELDS))
         check(isinstance(row,dict) and row.get("id")==fid,"Drive metadata identity mismatch");return row
     def _fresh(self,fid):
@@ -146,23 +155,93 @@ class Drive:
         check(n is not None, "Drive size metadata unavailable")
         check(0 < n <= 4194304)
         return fid, h, n
+    @staticmethod
+    def _acknowledged(headers,n,previous,sent):
+        # Drive may have received only a prefix of the previous request.
+        # Missing Range means no bytes have been stored in the session yet.
+        value=headers.get("range")
+        m=re.fullmatch(r"bytes=0-([0-9]{1,20})",value.strip(),re.I) if isinstance(value,str) else None
+        check(value is None or m is not None,"Incomplete upload acknowledgement")
+        offset=int(m[1])+1 if m else 0
+        check(previous<=offset<=min(n,sent),"Incomplete upload acknowledgement")
+        return offset
+
+    def _find_completed(self,root,name,kind,h,n):
+        # A completion response can be lost or contain no file ID. Only accept
+        # the exact private immutable object with independently verified bytes.
+        for delay in (0,.25,1,2):
+            self._check()
+            if delay:time.sleep(delay)
+            existing=self._find(root,name,kind)
+            if existing is not None:
+                self._verify(existing,root,name,kind,h,n)
+                return True
+        return False
+
+    def _finish_upload(self,data,root,name,kind,h,n):
+        self.phase="verify completed upload"
+        try:row=json.loads(data)
+        except (ValueError,UnicodeError):row={}
+        if isinstance(row,dict) and row.get("id") is not None:
+            self._verified_bytes(self._fresh(ident(row["id"])),root,name,kind,h,n)
+        else:
+            check(self._find_completed(root,name,kind,h,n),"Drive temporarily unavailable")
+
     def _upload(self,root,name,kind,file,h,n):
         existing=self._find(root,name,kind)
         if existing is not None:self._verify(existing,root,name,kind,h,n);return
         meta=dict(name=name,mimeType="application/octet-stream",parents=[root],appProperties={"msp_kind":kind})
-        s,headers,_=self._call("POST",UP+"?"+q(uploadType="resumable",fields=FIELDS),{"Content-Type":"application/json","X-Upload-Content-Type":"application/octet-stream","X-Upload-Content-Length":str(n)},json.dumps(meta).encode())
-        check(s in (200,201));location=headers["location"];endpoint(location,True)
-        with file.open("rb") as f:
-            check(file.stat().st_size==n);pos=0
-            while pos<n:
-                count=min(CHUNK,n-pos);b=f.read(count);check(len(b)==count);end=pos+count-1
-                s,headers,data=self._call("PUT",location,{"Content-Type":"application/octet-stream","Content-Range":f"bytes {pos}-{end}/{n}"},b)
-                if end+1<n:check(s==308 and headers.get("range")==f"bytes=0-{end}","Incomplete upload acknowledgement")
-                else:
-                    check(s in (200,201))
-                    # Completion metadata can be partial; independently read final metadata.
-                    self._verified_bytes(self._fresh(ident(json.loads(data)["id"])),root,name,kind,h,n)
-                pos=end+1
+        label="revision" if kind=="revision-v1" else "asset"
+        for attempt in range(2):
+            self.phase="start "+label+" upload"
+            s,headers,_=self._call("POST",UP+"?"+q(uploadType="resumable",fields=FIELDS),{"Content-Type":"application/json","X-Upload-Content-Type":"application/octet-stream","X-Upload-Content-Length":str(n)},json.dumps(meta).encode())
+            check(s in (200,201));location=headers.get("location")
+            check(isinstance(location,str),"Invalid Drive response");endpoint(location,True)
+            with file.open("rb") as f:
+                check(file.stat().st_size==n,"Local checksum mismatch")
+                pos=sent=stalls=0;probe=False
+                while True:
+                    self._check()
+                    probing=probe or pos==n
+                    if probing:
+                        self.phase="check "+label+" upload status"
+                        body=b"";content_range=f"bytes */{n}"
+                    else:
+                        self.phase="send "+label+" upload bytes"
+                        f.seek(pos);count=min(CHUNK,n-pos);body=f.read(count)
+                        check(len(body)==count,"Local checksum mismatch")
+                        sent=max(sent,pos+count);content_range=f"bytes {pos}-{pos+count-1}/{n}"
+                    try:
+                        s,headers,data=self._call("PUT",location,{"Content-Type":"application/octet-stream","Content-Range":content_range},body,resume=True)
+                    except DriveNetworkError:
+                        s,headers,data=503,{},b""
+                    if s in (200,201):
+                        check(sent==n,"Incomplete upload acknowledgement")
+                        self._finish_upload(data,root,name,kind,h,n)
+                        return
+                    if s==308:
+                        following=self._acknowledged(headers,n,pos,sent)
+                        stalls=0 if following>pos else stalls+1
+                        pos=following;probe=pos==n
+                    elif s in (404,410):
+                        # Never restart an ambiguous final upload blindly; an
+                        # already committed object could otherwise be duplicated.
+                        if sent==n:
+                            if self._find_completed(root,name,kind,h,n):return
+                            self.phase="final upload session unavailable"
+                            self.last_http_status=s
+                            raise DriveError("Drive temporarily unavailable")
+                        # No full file has been sent; safely restart once.
+                        break
+                    elif s==429 or 500<=s<=599:
+                        stalls+=1;probe=True
+                    else:
+                        raise DriveError("Invalid Drive response")
+                    check(stalls<=3,"Incomplete upload acknowledgement")
+                    if stalls:
+                        self._check();time.sleep((.25,1,2)[stalls-1])
+            self._check()
+        raise DriveError("Drive temporarily unavailable")
     def _manifest(self,raw):
         # Full schema is validated by the Swift caller; independently constrain file paths and sizes.
         check(0<len(raw)<=4194304);p=json.loads(raw);check(p["format"]=="music-studio-project" and type(p["version"]) is int and p["version"]==1)
@@ -171,7 +250,14 @@ class Drive:
         for h,n in assets.items():digest(h);check(type(n) is int and 0<n<=LIMIT-total);total+=n
         return p,total
     def publish(self,snapshot):
-        quota=self.quota();f=snapshot/"manifest.json";check(f.is_file() and not f.is_symlink() and 0<f.stat().st_size<=4194304)
+        quota=self.quota()
+        self.phase="validate local snapshot";self.last_http_status=None
+        # macOS temporary directories can be reached through system aliases.
+        # Canonicalize the parent once, but still reject linked snapshot assets.
+        check(snapshot.is_dir() and not snapshot.is_symlink())
+        snapshot=snapshot.resolve(strict=True)
+        f=snapshot/"manifest.json";check(f.is_file() and not f.is_symlink() and 0<f.stat().st_size<=4194304)
+        blobs=snapshot/"blobs";check(blobs.is_dir() and not blobs.is_symlink() and blobs.resolve()==blobs)
         raw=f.read_bytes();p,_=self._manifest(raw);assets=p["assets"]
         for h,n in assets.items():
             path=snapshot/"blobs"/h;check(path.is_file() and path.resolve()==path.absolute() and path.stat().st_size==n)
@@ -190,7 +276,8 @@ class Drive:
             else:self._verify(o,root,"blob-"+key,"blob-v1",key,n)
         check(quota["limit"] is None or missing<=quota["limit"]-quota["usage"],"Not enough Drive storage")
         for key,n in sorted(assets.items()):self._upload(root,"blob-"+key,"blob-v1",snapshot/"blobs"/key,key,n)
-        self.quota();check(self._root(False)==root and f.read_bytes()==raw)
+        self.quota();self.phase="recheck private project folder"
+        check(self._root(False)==root and f.read_bytes()==raw)
         self._upload(root,name,"revision-v1",f,h,len(raw));return result
     def revisions(self):
         self.quota();root=self._root(False)
@@ -247,8 +334,24 @@ class Drive:
             stage.rename(dest);return dict(projectId=project,revisionId=revision)
         finally:
             if stage.exists():shutil.rmtree(stage)
+def write_backup_diagnostic(directory,drive,success):
+    """Local, fixed-field diagnostic. Never include credentials, filenames or URLs."""
+    try:
+        if not directory.is_dir() or directory.is_symlink():return
+        phase=drive.phase if drive is not None else "initialize worker"
+        status=drive.last_http_status if drive is not None else None
+        text="Music Studio Pro Cloud Backup\nResult: "+("complete" if success else "failed")+"\nStage: "+phase+"\nHTTP status: "+(str(status) if status is not None else "none")+"\n"
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=directory,prefix=".drive-diagnostic-",delete=False) as f:
+            path=Path(f.name);f.write(text)
+        try:os.replace(path,directory/"DriveBackupDiagnostic.txt")
+        finally:
+            if path.exists():path.unlink()
+    except OSError:
+        pass
+
 if __name__=="__main__":
     import sys
+    mode=None;d=None;success=False
     try:
         c=json.loads(sys.stdin.read(65537));d=Drive(c["email"],c["token"],cancel=lambda:Path(c["cancel"]).exists())
         mode=c["mode"]
@@ -258,9 +361,13 @@ if __name__=="__main__":
         elif mode=="publish":r=d.publish(Path(c["snapshot"]))
         elif mode=="download":r=d.download(c["project"],c["revision"],Path(c["snapshot"]))
         else:raise ValueError("Invalid operation")
+        success=True
         print(json.dumps({"ok":True,"result":r}))
     except DriveError as e:
         # Only fixed messages produced by check(); never request bodies, URLs or tokens.
         print(json.dumps({"ok":False,"error":str(e)}));sys.exit(1)
     except Exception:
         print(json.dumps({"ok":False,"error":"Drive request failed; check account, quota, network and integrity"}));sys.exit(1)
+    finally:
+        if mode=="publish" and sys.platform=="darwin":
+            write_backup_diagnostic(Path.home()/"Library/Application Support/Music Studio Pro Mac",d,success)
