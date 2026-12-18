@@ -79,6 +79,11 @@ public final class ProjectStore {
         }
         return file
     }
+    /// The validated local project folder, shared by the audio and project.json.
+    /// Display this location rather than deriving a folder name from the title.
+    public func projectDirectory(_ project: SongProject) throws -> URL {
+        try audioURL(project).deletingLastPathComponent().standardizedFileURL
+    }
     public func save(_ project: SongProject) throws {
         _ = try audioURL(project)
         let encoder = JSONEncoder()

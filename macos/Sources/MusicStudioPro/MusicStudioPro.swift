@@ -151,9 +151,18 @@ import StudioCore
     }
     private func saveCurrentProject() {
         guard !busy, let project = current else { return }
+        let store: ProjectStore
+        let location: URL
+        do {
+            store = try projectStore()
+            location = try store.projectDirectory(project)
+        } catch {
+            showProjectSaveError(error)
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "Save Project"
-        let prompt = "Enter a name for this project. Your audio and processing results will remain in the same project."
+        let prompt = "Enter a name for this project. Your audio and processing results will remain in the same project.\n\nLocal save location:\n" + location.path
         alert.informativeText = prompt
         let input = NSTextField(string: project.name)
         input.frame = NSRect(x: 0, y: 0, width: 340, height: 24)
@@ -166,11 +175,10 @@ import StudioCore
             do {
                 name = try ProjectStore.validatedProjectName(input.stringValue)
             } catch {
-                alert.informativeText = error.localizedDescription
+                alert.informativeText = error.localizedDescription + "\n\n" + prompt
                 continue
             }
             do {
-                let store = try projectStore()
                 let saved = try store.saveNamed(project, name: name, editingState: editingSnapshot())
                 current = saved
                 lastProjectID = saved.id.uuidString
@@ -182,15 +190,42 @@ import StudioCore
                 projects.insert(saved, at: 0)
                 status = "Project saved: " + saved.name
             } catch {
-                status = error.localizedDescription
-                let failure = NSAlert()
-                failure.alertStyle = .warning
-                failure.messageText = "Could not save project"
-                failure.informativeText = error.localizedDescription
-                failure.addButton(withTitle: "OK")
-                failure.runModal()
+                showProjectSaveError(error)
             }
             return
+        }
+    }
+    private func showProjectSaveError(_ error: Error) {
+        status = error.localizedDescription
+        let failure = NSAlert()
+        failure.alertStyle = .warning
+        failure.messageText = "Could not save project"
+        failure.informativeText = error.localizedDescription
+        failure.addButton(withTitle: "OK")
+        failure.runModal()
+    }
+    @ViewBuilder private func projectLocation(_ project: SongProject) -> some View {
+        if let location = try? projectStore().projectDirectory(project) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Local project folder").font(.caption).foregroundStyle(.secondary)
+                Text(location.path).font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Show in Finder") {
+                        if !NSWorkspace.shared.open(location) {
+                            status = "Could not open project folder."
+                        }
+                    }
+                    Button("Copy Path") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(location.path, forType: .string)
+                        status = "Project path copied."
+                    }
+                }
+            }
+        } else {
+            Text("Local project folder unavailable.").font(.caption).foregroundStyle(.secondary)
         }
     }
     private func inspectAudio(){
@@ -1563,6 +1598,7 @@ import StudioCore
         }
         if let p=current {
             Text(p.name).font(.title2)
+            projectLocation(p)
             Text(info).foregroundStyle(.secondary)
             if let inspection = p.inspection {
                 let tempo = inspection.bpm.map { String(format: "%.1f", $0) } ?? "uncertain"

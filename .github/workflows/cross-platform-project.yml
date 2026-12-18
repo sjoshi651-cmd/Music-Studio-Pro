@@ -137,6 +137,7 @@ jobs:
           grep -q 'MAC_LEGACY_SNAPSHOT PASS' evidence/mac-migration.txt
           grep -q 'MAC_PORTABLE_MATERIALIZATION PASS' evidence/mac-migration.txt
           grep -q 'MAC_PROJECT_NAMED_SAVE PASS' evidence/mac-migration.txt
+          grep -q 'MAC_PROJECT_LOCATION PASS' evidence/mac-migration.txt
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt unpack "$p/mac-legacy.msproject" "$p/mac-legacy-import"
           java -cp "$p/kotlin-project.jar:$p/json.jar" KotlinMainKt "$p/mac-legacy-import/manifest.json" "$p/mac-legacy-verified.json" verify "$p/mac-legacy-import"
       - uses: actions/upload-artifact@v4

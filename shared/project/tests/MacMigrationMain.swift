@@ -74,6 +74,12 @@ try check(imported.editingState?.midiGroup.contains(importedPiano)==true,"Group 
 // the project UUID, local cloud ownership, audio, indexes and UI editing state.
 let namedStore = try ProjectStore(root: importRoot)
 let stored = try namedStore.load(imported.id)
+let actualProjectFolder = try namedStore.projectDirectory(stored)
+try check(actualProjectFolder.path == importedRoot.resolvingSymlinksInPath().standardizedFileURL.path,
+    "Displayed project folder does not match the saved project")
+try check(fm.fileExists(atPath: actualProjectFolder.appendingPathComponent("project.json").path)
+    && fm.fileExists(atPath: actualProjectFolder.appendingPathComponent(stored.audioFile).path),
+    "Displayed folder does not contain the saved project and audio")
 let trackedPaths = [
     "source.wav", "ai-result.json", "stem-analysis.json", "cloud-owner"
 ]
@@ -83,6 +89,8 @@ var editedState = initialState
 editedState.bpm = 127
 let titled = try namedStore.saveNamed(stored, name: "  नया गीत 🎵  ", editingState: editedState)
 let reopened = try namedStore.load(imported.id)
+try check(try namedStore.projectDirectory(reopened) == actualProjectFolder,
+    "Changing a project name must not change the displayed storage location")
 try check(titled == reopened && reopened.name == "नया गीत 🎵" && reopened.id == stored.id,"Named save did not persist")
 try check(reopened.sourceName == stored.sourceName && reopened.audioFile == stored.audioFile,"Named save changed the source")
 try check(reopened.editingState == editedState && reopened.lastPreset == stored.lastPreset,"Named save changed existing project details")
@@ -107,6 +115,7 @@ let renamedJSON = try JSONSerialization.jsonObject(with: renamedPortable.data) a
 try check(renamedJSON["name"] as? String == reopened.name && renamedPortable.projectID == reopened.id.uuidString.lowercased(),
     "Portable backup lost the saved name or identity")
 print("MAC_PROJECT_NAMED_SAVE PASS; persistent Unicode name, existing identity and assets preserved, invalid names rejected, portable name verified")
+print("MAC_PROJECT_LOCATION PASS; actual project folder and assets verified, location unchanged after rename")
 var duplicateRejected=false
 do{_ = try MacPortableImport.materialize(snapshot:output,projectRoot:importRoot,resolveFont:{_,_,_,_ in font},validateSource:{_ in})}catch{duplicateRejected=true}
 try check(duplicateRejected,"Existing project overwritten")
