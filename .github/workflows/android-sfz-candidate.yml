@@ -237,6 +237,7 @@ jobs:
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","favoritesPersistAndDoNotAlias"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","egmdModelRunsInAndroidOrt"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","nativeSfizzMidiTimingAndZipSafety"),
+              ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","knownDrumKitNoteMappingPreservesTiming"),
               ("com.musicstudiopro.PortableProjectStoreRuntimeTest","originalAudioArchiveRoundTripAndConflictProtection")
           }
           cases=[]
@@ -479,3 +480,4 @@ jobs:
             ${{ runner.temp }}/final-apk-sha256.txt
             ${{ runner.temp }}/final-apk-source-commit.txt
           if-no-files-found: warn
+

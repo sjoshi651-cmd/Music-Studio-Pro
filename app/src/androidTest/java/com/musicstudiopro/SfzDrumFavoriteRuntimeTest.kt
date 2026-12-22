@@ -55,6 +55,29 @@ class SfzDrumFavoriteRuntimeTest {
             }
         }
     }
+    @Test fun knownDrumKitNoteMappingPreservesTiming(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val rock=DrumKitMappings.defaultsForDigest("410e17d984b52ab9323b103324ea99e8021cc7631469d81b772ff6d1c4c0f93b")
+        val edm=DrumKitMappings.defaultsForDigest("4128b1ba608227afcdfc5e1f9c5e965c1e419d929fa6b0977b12cddb30cc40f5")
+        val gm=DrumKitMappings.defaultsForDigest("other")
+        val input=listOf(DrumMidi.Event(1234,36,72,true),DrumMidi.Event(1900,36,0,false),
+            DrumMidi.Event(2345,38,91,true),DrumMidi.Event(3000,38,0,false))
+        val mapped=rock.render(input)
+        assertEquals(listOf(48,48,50,50),mapped.map{it.note})
+        assertEquals(input.map{Triple(it.frame,it.velocity,it.on)},mapped.map{Triple(it.frame,it.velocity,it.on)})
+        assertEquals(input,gm.render(input))
+        assertTrue(runCatching{rock.render(listOf(DrumMidi.Event(0,75,100,true)))}.isFailure)
+        assertEquals(66,edm.render(listOf(DrumMidi.Event(0,75,100,true))).single().note)
+        val file=File(context.cacheDir,"mapping-"+UUID.randomUUID()+".sfz")
+        try{
+            file.writeText("<region> key=48 sample=Kick.wav")
+            val custom=gm.keys.toMutableMap().apply{put(36,48)}
+            DrumKitMappings.save(context,file,custom)
+            assertEquals(48,DrumKitMappings.resolve(context,file).render(input).first().note)
+            DrumKitMappings.reset(context,file)
+            assertEquals(36,DrumKitMappings.resolve(context,file).render(input).first().note)
+        }finally{DrumKitMappings.reset(context,file);file.delete()}
+    }
     @Test fun nativeSfizzMidiTimingAndZipSafety(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val dir=File(context.cacheDir,"sfz-test-"+UUID.randomUUID());assertTrue(dir.mkdir())
@@ -77,7 +100,7 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(runCatching{store.importZip(zip(mapOf("../escape.sfz" to byteArrayOf(1))).inputStream(),"unsafe")}.isFailure)
             assertEquals(before,store.installed().size)
             val label="Runtime kit "+UUID.randomUUID()
-            val sfz="<control>\n<region> key=36 sample=Samples/Kick.wav loop_mode=one_shot amp_veltrack=100\n"
+            val sfz="<control>\n<region> key=36 sample=Samples/Kick.wav loop_mode=one_shot amp_veltrack=100\n<region> key=48 sample=Samples/Kick.wav loop_mode=one_shot amp_veltrack=100\n"
             assertEquals(1,store.importZip(zip(mapOf("Kit.sfz" to sfz.toByteArray(),"Samples/Kick.wav" to raw.array())).inputStream(),label))
             val preset=store.installed().single {it.pack.name.startsWith(label)};pack=preset.pack
             val file=store.validate(preset)
@@ -98,6 +121,11 @@ class SfzDrumFavoriteRuntimeTest {
             assertEquals(0,peak(0,5000))
             assertTrue(peak(5400,8000)>0)
             assertTrue(peak(28300,31000)>peak(5400,8000))
+            val mapped=DrumKitMappings.defaultsForDigest("410e17d984b52ab9323b103324ea99e8021cc7631469d81b772ff6d1c4c0f93b").render(events)
+            val mappedWave=File(dir,"mapped.wav")
+            SfizzEngine.render(file,mapped,frames,mappedWave)
+            assertTrue(AlignedWav.valid(mappedWave,44100,frames))
+            assertArrayEquals(wave.readBytes(),mappedWave.readBytes())
             val unsupported=File(dir,"unmapped.wav")
             assertTrue(runCatching{SfizzEngine.render(file,listOf(DrumMidi.Event(0,49,90,true)),frames,unsupported)}.isFailure)
             assertFalse(unsupported.exists())

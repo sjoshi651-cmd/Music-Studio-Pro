@@ -64,7 +64,8 @@ class SoundStoreActivity : AppCompatActivity() {
                             val frames=44100L*2
                             val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                             var rendered:File?=null
-                            for(key in listOf(60,36,38,42,48)){
+                            val mapped=com.musicstudiopro.sfz.DrumKitMappings.resolve(applicationContext,sfz).keys
+                            for(key in (listOf(36,38,42,48).mapNotNull{mapped[it]}+listOf(60,36,38,42,48)).distinct()){
                                 val events=listOf(com.musicstudiopro.sfz.DrumMidi.Event(0,key,92,true),
                                     com.musicstudiopro.sfz.DrumMidi.Event(22050,key,0,false))
                                 val file=File(cacheDir,"sfz-preview-"+java.util.UUID.randomUUID()+".wav")

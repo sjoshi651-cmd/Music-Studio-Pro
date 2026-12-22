@@ -704,10 +704,14 @@ class ReplacementPanel(
         if(disposed)return
         drumDialog?.dismiss()
         val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
-        val message=TextView(activity).apply{text="Same AI-transcribed rhythm and velocity. Install Studio, Rock, Jazz, Pop, Vintage or EDM from Instrument Library. Select a compatible GM preset, preview and apply to the current final WAV mix."}
+        val message=TextView(activity).apply{text="Same AI-transcribed rhythm and velocity. Select an installed SFZ kit, preview and apply to the current final WAV mix."}
         root.addView(message)
         val list=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,kits.map{it.name})}
         root.addView(list)
+        val mappingStatus=TextView(activity)
+        root.addView(mappingStatus)
+        val mappingButton=Button(activity).apply{text="MIDI Note Mapping"}
+        root.addView(mappingButton)
         val playButton=Button(activity).apply{text="Preview selected kit"}
         val apply=Button(activity).apply{text="Apply selected drum kit";isEnabled=false}
         root.addView(playButton);root.addView(apply)
@@ -717,29 +721,76 @@ class ReplacementPanel(
         drumDialog=dialog
         var renderedIndex=-1
         var rendering=false
+        val context=activity.applicationContext
+        fun mappingSummary(){
+            val preset=kits.getOrNull(list.selectedItemPosition)?:return
+            mappingStatus.text=runCatching{
+                val map=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
+                val missing=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{map.keys[it.note]==null}.map{it.name}
+                map.title+(if(missing.isEmpty())"" else " — unmapped: "+missing.joinToString())
+            }.getOrElse{it.message?:"Invalid kit mapping"}
+        }
         fun discard(){
             stopPlayback();controls.removeAllViews()
             candidateDrum?.delete();candidateDrum=null;renderedIndex=-1;apply.isEnabled=false
+        }
+        mappingButton.setOnClickListener{
+            if(rendering||!usable())return@setOnClickListener
+            val preset=kits.getOrNull(list.selectedItemPosition)?:return@setOnClickListener
+            val mapping=runCatching{com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)}
+                .getOrElse{message.text=it.message?:"Invalid kit mapping";return@setOnClickListener}
+            val form=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(24,12,24,12)}
+            form.addView(TextView(activity).apply{text="Enter the MIDI key used by this kit for each original drum type (0–127). Blank means unavailable. Original MIDI timing and velocity are unchanged."})
+            val fields=com.musicstudiopro.sfz.DrumKitMappings.voices.associate{voice->
+                form.addView(TextView(activity).apply{text=voice.name+" (GM "+voice.note+")"})
+                val field=EditText(activity).apply{
+                    inputType=android.text.InputType.TYPE_CLASS_NUMBER
+                    setSingleLine(true)
+                    hint="Unavailable"
+                    setText(mapping.keys[voice.note]?.toString().orEmpty())
+                }
+                form.addView(field);voice.note to field
+            }
+            val editor=AlertDialog.Builder(activity).setTitle("MIDI Note Mapping")
+                .setView(android.widget.ScrollView(activity).apply{addView(form)})
+                .setNegativeButton("Cancel",null).setNeutralButton("Reset",null).setPositiveButton("Save",null).create()
+            editor.setOnShowListener{
+                editor.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener{
+                    val result=runCatching{
+                        val keys=fields.mapValues{(_,field)->field.text.toString().trim().let{s->if(s.isEmpty())null else s.toInt().also{require(it in 0..127)}}}
+                        com.musicstudiopro.sfz.DrumKitMappings.save(context,preset.file,keys)
+                    }
+                    if(result.isSuccess){discard();mappingSummary();message.text="Mapping saved. Preview again before applying.";editor.dismiss()}
+                    else form.getChildAt(0).let{(it as TextView).text="Enter only numbers from 0 to 127, or leave the field blank."}
+                }
+                editor.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener{
+                    runCatching{com.musicstudiopro.sfz.DrumKitMappings.reset(context,preset.file)}.onSuccess{
+                        discard();mappingSummary();message.text="Default mapping restored. Preview again.";editor.dismiss()
+                    }.onFailure{message.text=it.message?:"Could not reset mapping"}
+                }
+            }
+            editor.show()
         }
         playButton.setOnClickListener{
             if(rendering || !usable())return@setOnClickListener
             discard();val index=list.selectedItemPosition
             if(index !in kits.indices)return@setOnClickListener
-            val preset=kits[index];rendering=true;list.isEnabled=false;playButton.isEnabled=false
+            val preset=kits[index];rendering=true;list.isEnabled=false;playButton.isEnabled=false;mappingButton.isEnabled=false
             message.text="Rendering "+preset.name+" with the cached Drum MIDI..."
             val expected=revision
             worker("SFZ drum preview",{cancelled->
                 val file=store.validate(preset)
-                val events=com.musicstudiopro.sfz.DrumMidi.read(requireNotNull(drumMidi),frames)
+                val events=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,file)
+                    .render(com.musicstudiopro.sfz.DrumMidi.read(requireNotNull(drumMidi),frames))
                 val dest=File(activity.cacheDir,"drum-replacement-"+java.util.UUID.randomUUID()+".wav")
                 com.musicstudiopro.sfz.SfizzEngine.render(file,events,frames,dest,cancelled)
             },{error->
                 rendering=false
-                if(dialog.isShowing){list.isEnabled=true;playButton.isEnabled=true;message.text=error}
+                if(dialog.isShowing){list.isEnabled=true;playButton.isEnabled=true;mappingButton.isEnabled=true;message.text=error}
             }){wav->
                 rendering=false
                 if(!dialog.isShowing || disposed || expected!=revision || index!=list.selectedItemPosition){wav.delete();return@worker}
-                candidateDrum=wav;renderedIndex=index;list.isEnabled=true;playButton.isEnabled=true;apply.isEnabled=true
+                candidateDrum=wav;renderedIndex=index;list.isEnabled=true;playButton.isEnabled=true;mappingButton.isEnabled=true;apply.isEnabled=true
                 message.text="Preview ready. Apply to replace original drums in the final WAV mix."
                 playInline(wav,controls)
             }
@@ -748,6 +799,7 @@ class ReplacementPanel(
             override fun onNothingSelected(parent:AdapterView<*>?){}
             override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
                 if(renderedIndex!=-1 && renderedIndex!=position)discard()
+                mappingSummary()
             }
         }
         apply.setOnClickListener{
@@ -764,6 +816,7 @@ class ReplacementPanel(
             discard();if(drumDialog===dialog)drumDialog=null
         }
         dialog.show()
+        mappingSummary()
     }
 
     private fun previewTrack(id: String) {

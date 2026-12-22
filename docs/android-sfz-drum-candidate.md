@@ -38,3 +38,7 @@ Gates: original cloud regressions, checkpoint parity, native MIDI timing and
 velocity fixture, missing mapping rejection, zip path rejection, favorite
 persistence and unsigned ARM64 compile. A physical Android ARM64 test and
 all six actual sample-package audits are still necessary before final release.
+
+## Audited kit-native MIDI mapping
+
+The uploaded Muldjord and SynthesizerPercussion archives have factory keys 48–66, not the GM drum keyboard. The exact definition checksums identify the reviewed layouts, and only render events are remapped. The cached GM MIDI, frame timestamps and velocities remain unchanged. Gogodze's full kit has kick, snare, three toms and hats only (the closed hi-hat is key 46 using the default CC4 value). Muldjord has no claves region. SynthesizerPercussion provides two synthesized cymbal sounds, not separate ride and bell articulations. Missing categories cause an explicit error, not a dropped hit. An editable persistent per-definition note mapping is available for other factory or user kits; an intentional substitute is the user's choice. Native rendering still rejects silent target notes. Three other large sample archives have not been audited and must be validated with actual samples before calling the six-kit workflow fully verified.
