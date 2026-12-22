@@ -1,7 +1,7 @@
 # Android SFZ / E-GMD drum replacement development candidate
 
 Based on the existing verified Android cloud-restore branch. No Mac code changes.
-This is a development candidate, not a production signed APK.
+This is an Android v1.1.8 signed **test candidate** (versionCode 12), not a production release. The separate feature branch and the previous installed app/release are preserved. The workflow uses the existing personal signing identity, retains every previous verified production asset byte except the additive asset hash manifest, and saves a new candidate to private Drive only after the model, native runtime, old cloud regression, signature and package checks succeed. The first unsigned candidate (run 51034809819) passed E-GMD checkpoint parity, all four x86_64 Android runtime tests and ARM64 compilation.
 
 * The six-kit workflow uses **installed SFZ presets**, not dummy waveforms.
   The source archive and all kit samples must retain their relative hierarchy.
