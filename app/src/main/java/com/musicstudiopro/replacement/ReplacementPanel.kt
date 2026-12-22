@@ -779,11 +779,12 @@ class ReplacementPanel(
             message.text="Rendering "+preset.name+" with the cached Drum MIDI..."
             val expected=revision
             worker("SFZ drum preview",{cancelled->
-                val file=store.validate(preset)
-                val events=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,file)
+                val events=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
                     .render(com.musicstudiopro.sfz.DrumMidi.read(requireNotNull(drumMidi),frames))
-                val dest=File(activity.cacheDir,"drum-replacement-"+java.util.UUID.randomUUID()+".wav")
-                com.musicstudiopro.sfz.SfizzEngine.render(file,events,frames,dest,cancelled)
+                store.withValidated(preset,cancelled){file->
+                    val dest=File(activity.cacheDir,"drum-replacement-"+java.util.UUID.randomUUID()+".wav")
+                    com.musicstudiopro.sfz.SfizzEngine.render(file,events,frames,dest,cancelled)
+                }
             },{error->
                 rendering=false
                 if(dialog.isShowing){list.isEnabled=true;playButton.isEnabled=true;mappingButton.isEnabled=true;message.text=error}

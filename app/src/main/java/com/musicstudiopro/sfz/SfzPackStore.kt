@@ -29,7 +29,7 @@ internal class SfzPackStore(private val context:Context) {
         val name get()=style+" — "+label+" / "+file.relativeTo(pack).invariantSeparatorsPath
     }
     fun installed():List<Preset> = root.listFiles().orEmpty().filter{it.isDirectory && !it.name.startsWith(".")}.flatMap{pack->
-        pack.walkTopDown().maxDepth(24).filter{it.isFile && it.extension.equals("sfz",true) &&
+        pack.walkTopDown().maxDepth(24).filter{it.isFile && !it.name.startsWith(".msp-validated-") && it.extension.equals("sfz",true) &&
             it.canonicalPath.startsWith(pack.canonicalPath+File.separator) &&
             it.relativeTo(pack).parentFile?.path.orEmpty().split(File.separator).none{part->part.equals("mappings",true)||part.equals("includes",true)}}
             .map{Preset(pack,it)}.toList()
@@ -123,56 +123,24 @@ internal class SfzPackStore(private val context:Context) {
         walk(DocumentsContract.getTreeDocumentId(tree),"",0)
     }
 
-    /** Check the paths before any native parsing. Unsupported dynamic path
-     * macros fail closed rather than reading outside the managed kit. */
-    fun validate(preset:Preset):File {
+    /** Check macro expansion and file paths before native parsing. The
+     * temporary file is in the original root definition directory, so relative
+     * sample paths retain their meaning. Never modify the installed originals. */
+    fun validate(preset:Preset,cancelled:()->Boolean={false}):File {
         val pack=preset.pack.canonicalFile
         require(pack.parentFile==root.canonicalFile && preset.file.canonicalPath.startsWith(pack.path+File.separator))
         val main=preset.file.canonicalFile
         require(main.isFile && main.extension.equals("sfz",true))
-        val visited=HashSet<File>();var defaultPath=""
-        val includes=Regex("""(?i)^\s*#include\s+"([^"]+)"\s*$""")
-        val opcodes=Regex("""(?i)(?:^|\s|>)(sample|default_path)\s*=\s*(.*?)(?=\s+[a-zA-Z0-9_]+\s*=|\s*<|$)""")
-        fun path(value:String):String {
-            val v=value.trim().trim('"').replace('\\','/')
-            require(v.isNotEmpty() && !v.startsWith("/") && ':' !in v && '$' !in v && v.none{it.isISOControl()}) {"Unsupported SFZ path: $value"}
-            return v
-        }
-        fun inside(base:File,value:String):File=File(base,value).canonicalFile.also{
-            require(it==pack || it.path.startsWith(pack.path+File.separator)) {"SFZ reference escapes its package"}
-        }
-        fun verify(file:File,depth:Int){
-            require(depth<=16 && file.isFile && file.length() in 1..4L*1024*1024) {"Missing or oversized SFZ include: "+file.name}
-            if(!visited.add(file))return
-            require(visited.size<=1000) {"Too many SFZ includes"}
-            file.useLines { lines ->
-                for(raw in lines){
-                    val line=raw.substringBefore("//").trim()
-                    require('$' !in line && !line.startsWith("#define",true)) {"SFZ path macros require compatibility validation before use"}
-                    require(!line.contains("#include",true)||line.startsWith("#include",true)) {"SFZ include must be on its own line"}
-                    if(line.startsWith("#include",true)){
-                        val name=path(includes.matchEntire(line)?.groupValues?.get(1)?:error("Unsupported SFZ include"))
-                        // sfizz uses root-SFZ relative include paths.
-                        verify(inside(main.parentFile!!,name),depth+1)
-                    }
-                    for(match in opcodes.findAll(line)){
-                        val kind=match.groupValues[1].lowercase(java.util.Locale.ROOT)
-                        val rawValue=match.groupValues[2].trim()
-                        if(kind=="sample" && rawValue.startsWith("*"))continue
-                        val value=path(rawValue)
-                        if(kind=="default_path"){
-                            inside(main.parentFile!!,value)
-                            defaultPath=value
-                        }else{
-                            val base=if(defaultPath.isBlank())main.parentFile!! else inside(main.parentFile!!,defaultPath)
-                            val sample=inside(base,value)
-                            require(sample.isFile) {"Missing SFZ sample: $value"}
-                        }
-                    }
-                }
-            }
-        }
-        verify(main,0)
-        return main
+        val text=SfzDefinitionCompiler.compile(pack,main,cancelled)
+        val output=File.createTempFile(".msp-validated-",".sfz",main.parentFile)
+        try{
+            output.writeText(text,Charsets.UTF_8)
+            if(cancelled())throw java.util.concurrent.CancellationException()
+            return output
+        }catch(e:Throwable){output.delete();throw e}
+    }
+    fun <T> withValidated(preset:Preset,cancelled:()->Boolean={false},action:(File)->T):T{
+        val file=validate(preset,cancelled)
+        return try{action(file)}finally{file.delete()}
     }
 }

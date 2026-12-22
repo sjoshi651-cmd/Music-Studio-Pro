@@ -78,6 +78,33 @@ class SfzDrumFavoriteRuntimeTest {
             assertEquals(36,DrumKitMappings.resolve(context,file).render(input).first().note)
         }finally{DrumKitMappings.reset(context,file);file.delete()}
     }
+    @Test fun sfzMacroIncludesAndPathSafety(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val pack=File(context.cacheDir,"macro-fixture-"+UUID.randomUUID())
+        val presets=File(pack,"Programs");val data=File(pack,"Data");val samples=File(pack,"Samples")
+        assertTrue(presets.mkdirs());assertTrue(data.mkdirs());assertTrue(samples.mkdirs())
+        val main=File(presets,"Kit.sfz")
+        try{
+            File(samples,"Kick.wav").writeBytes(byteArrayOf(1,2,3))
+            val keys=File(data,"keys.txt")
+            val regions=File(data,"regions.txt")
+            val dollar='$'
+            keys.writeText("#define ${dollar}base ../Samples\n#define ${dollar}K 48\n")
+            regions.writeText("<region> key=${dollar}K sample=${dollar}base/Kick.wav\n")
+            main.writeText("#include \"../Data/keys.txt\" #include \"../Data/regions.txt\"\n#include \"../Data/regions.txt\"\n")
+            val expanded=SfzDefinitionCompiler.compile(pack,main)
+            assertEquals(2,expanded.lineSequence().count{it=="<region>"})
+            assertEquals(2,expanded.lineSequence().count{it=="key=48"})
+            assertEquals(2,expanded.lineSequence().count{it=="sample=../Samples/Kick.wav"})
+            assertFalse(expanded.contains(dollar));assertFalse(expanded.contains("#include"))
+            keys.writeText("#define ${dollar}base ../../escape\n#define ${dollar}K 48\n")
+            assertTrue(runCatching{SfzDefinitionCompiler.compile(pack,main)}.isFailure)
+            keys.writeText("#define ${dollar}base ${dollar}base\n#define ${dollar}K 48\n")
+            assertTrue(runCatching{SfzDefinitionCompiler.compile(pack,main)}.isFailure)
+            main.writeText("#include \"Kit.sfz\"")
+            assertTrue(runCatching{SfzDefinitionCompiler.compile(pack,main)}.isFailure)
+        }finally{pack.deleteRecursively()}
+    }
     @Test fun nativeSfizzMidiTimingAndZipSafety(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val dir=File(context.cacheDir,"sfz-test-"+UUID.randomUUID());assertTrue(dir.mkdir())
@@ -100,8 +127,11 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(runCatching{store.importZip(zip(mapOf("../escape.sfz" to byteArrayOf(1))).inputStream(),"unsafe")}.isFailure)
             assertEquals(before,store.installed().size)
             val label="Runtime kit "+UUID.randomUUID()
-            val sfz="<control>\n<region> key=36 sample=Samples/Kick.wav loop_mode=one_shot amp_veltrack=100\n<region> key=48 sample=Samples/Kick.wav loop_mode=one_shot amp_veltrack=100\n"
-            assertEquals(1,store.importZip(zip(mapOf("Kit.sfz" to sfz.toByteArray(),"Samples/Kick.wav" to raw.array())).inputStream(),label))
+            val dollar='$'
+            val sfz="#include \"Data/keys.txt\" #include \"Data/regions.txt\"\n"
+            val keys="#define ${dollar}dir Samples\n#define ${dollar}k 36\n"
+            val regions="<control>\n<region> key=${dollar}k sample=${dollar}dir/Kick.wav loop_mode=one_shot amp_veltrack=100\n<region> key=48 sample=${dollar}dir/Kick.wav loop_mode=one_shot amp_veltrack=100\n"
+            assertEquals(1,store.importZip(zip(mapOf("Kit.sfz" to sfz.toByteArray(),"Data/keys.txt" to keys.toByteArray(),"Data/regions.txt" to regions.toByteArray(),"Samples/Kick.wav" to raw.array())).inputStream(),label))
             val preset=store.installed().single {it.pack.name.startsWith(label)};pack=preset.pack
             val file=store.validate(preset)
             assertTrue(SfizzEngine.available)

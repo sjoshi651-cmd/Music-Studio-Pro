@@ -13,8 +13,8 @@ This is an Android v1.1.8 signed **test candidate** (versionCode 12), not a prod
   2 seconds of context on either side bounds RAM. This is not beat quantization.
 * Eight model categories are not a full articulation-level drum transcription.
   A kit that does not play a required GM note is rejected rather than dropping
-  hits silently. Advanced SFZ path macros are not supported by this first
-  safe validation policy. Round robin and velocity layers are performed by
+  hits silently. Bounded ARIA-style macros and ordered nested includes are expanded
+  into a checked temporary definition; unsupported syntax and path escapes are rejected. Round robin and velocity layers are performed by
   sfizz when the installed preset supplies them. Kit-specific acoustic attack
   delay still needs real audio verification.
 * Cached MIDI from the original six-stem drum track is reused across kit
@@ -42,3 +42,9 @@ all six actual sample-package audits are still necessary before final release.
 ## Audited kit-native MIDI mapping
 
 The uploaded Muldjord and SynthesizerPercussion archives have factory keys 48–66, not the GM drum keyboard. The exact definition checksums identify the reviewed layouts, and only render events are remapped. The cached GM MIDI, frame timestamps and velocities remain unchanged. Gogodze's full kit has kick, snare, three toms and hats only (the closed hi-hat is key 46 using the default CC4 value). Muldjord has no claves region. SynthesizerPercussion provides two synthesized cymbal sounds, not separate ride and bell articulations. Missing categories cause an explicit error, not a dropped hit. An editable persistent per-definition note mapping is available for other factory or user kits; an intentional substitute is the user's choice. Native rendering still rejects silent target notes. Three other large sample archives have not been audited and must be validated with actual samples before calling the six-kit workflow fully verified.
+
+## Larger factory kits and macro support
+
+The upstream DRSKit, Naked Drums and Virtuosity source repositories show macro-based and nested include definitions. The compiler expands a bounded subset of sfizz 1.2.3-compatible directives, validates sample/image paths within the installed package, repeats includes in order, and passes only the flattened checked file to the native sampler. No original preset is modified. Factory note-map selection checks the main definition and external keymap digests together; use Jazz Basic for fixed closed-hat notes and Naked Drums GM where available. Supported source structures do not imply full runtime compatibility with all ARIA-specific features. The three large user archives still require actual asset and runtime audits; upstream text was reviewed but their binary archives were not fetched.
+
+Public source references: https://github.com/sfzinstruments/DrumGizmo.DRSKit ; https://github.com/sfzinstruments/WilkinsonAudio.NakedDrums ; https://github.com/sfzinstruments/virtuosity_drums .

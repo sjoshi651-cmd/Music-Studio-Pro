@@ -238,6 +238,7 @@ jobs:
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","egmdModelRunsInAndroidOrt"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","nativeSfizzMidiTimingAndZipSafety"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","knownDrumKitNoteMappingPreservesTiming"),
+              ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","sfzMacroIncludesAndPathSafety"),
               ("com.musicstudiopro.PortableProjectStoreRuntimeTest","originalAudioArchiveRoundTripAndConflictProtection")
           }
           cases=[]

@@ -45,10 +45,35 @@ internal object DrumKitMappings {
         return md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
     }
     private fun prefs(context:Context)=context.getSharedPreferences("sfz-drum-note-map-v1",Context.MODE_PRIVATE)
-    fun defaults(file:File)=defaultsForDigest(digest(file))
+    /** The larger upstream packs use external keymap includes. Accept their
+     * reviewed mapping only when BOTH actual installed definitions match. */
+    private fun factory(file:File,sha:String):Mapping{
+        fun matches(relative:String,expected:String)=runCatching{
+            digest(File(requireNotNull(file.parentFile),relative))==expected
+        }.getOrDefault(false)
+        return when {
+            sha=="14634014dcea45235de643d854d77197334ac702f06c68a9a2cd7f8f97828a48" &&
+                matches("../Data/keymap.txt","c97ab5cf43e2a5f639efe1f6c666cd9cfd21ede30c79f7002c7c968e5d49809b")->
+                mapping("DRSKit Studio — factory keymap; no claves",36,38,47,42,51,53,49,null)
+            sha=="1df78f3d9c63102a8a8ee8d70958915945831f1a8d7a0cc6166ccc0ab83ee732" &&
+                matches("Naked Drums GM keymap.txt","228f82c66522ffc8ceab3689dce104b059944ab92c290892df22061982cf76c6")->
+                mapping("Naked Drums — GM factory keymap; no claves",36,38,48,42,51,53,49,null)
+            sha=="09bd1519eb2a5a560bb420f2a47caf229cb57616c0af4512082002728efd2d2a" &&
+                matches("../Data/keymap.txt","3acfdc371c8226999a58591b74052d3d03e0f1bdaa6239421e9ee55d80712a5b")->
+                mapping("Naked Drums — default factory keymap; no claves",36,38,48,42,51,53,55,null)
+            sha=="a04683d87ad820bcb6045b8accf199fbcf69cb7b151674a7fd6c3df5ec526906" &&
+                matches("keymaps/keymap_basic.sfz","e0141c67d9943b33525a2b96d669f677f94241c1c5a7e39b47937a7bea1900fc")->
+                mapping("Virtuosity Jazz Basic — GM factory keymap",36,38,48,42,51,53,49,75)
+            sha=="805034d3b0f9352bfaeb1dd49d6ab15c313289d2b83f64fe1cd5a695ecd0a732" &&
+                matches("keymaps/keymap.sfz","07047e2e4b94d46b09da5f9eb9f6fd07e7dcca6cb41a73fef95af4c757cc2a5a")->
+                mapping("Virtuosity Jazz Full — pedal-controlled hats; choose Basic for closed hi-hat",36,38,48,null,51,53,49,75)
+            else->defaultsForDigest(sha)
+        }
+    }
+    fun defaults(file:File)=factory(file,digest(file))
     fun resolve(context:Context,file:File):Mapping{
         val sha=digest(file)
-        val custom=prefs(context).getString(sha,null)?:return defaultsForDigest(sha)
+        val custom=prefs(context).getString(sha,null)?:return factory(file,sha)
         val values=custom.split(",")
         require(values.size==voices.size){"Invalid custom mapping"}
         return mapping("Custom MIDI note mapping",*values.map{if(it=="-")null else it.toInt()}.toTypedArray())

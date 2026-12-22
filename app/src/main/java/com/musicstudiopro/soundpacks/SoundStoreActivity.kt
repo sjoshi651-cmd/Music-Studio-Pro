@@ -59,12 +59,12 @@ class SoundStoreActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     try {
                         val wav=withContext(Dispatchers.IO){
-                            val sfz=sfzStore.validate(preset)
+                            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                            sfzStore.withValidated(preset,{job?.isActive==false}){sfz->
                             com.musicstudiopro.sfz.SfizzEngine.inspect(sfz)
                             val frames=44100L*2
-                            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                             var rendered:File?=null
-                            val mapped=com.musicstudiopro.sfz.DrumKitMappings.resolve(applicationContext,sfz).keys
+                            val mapped=com.musicstudiopro.sfz.DrumKitMappings.resolve(applicationContext,preset.file).keys
                             for(key in (listOf(36,38,42,48).mapNotNull{mapped[it]}+listOf(60,36,38,42,48)).distinct()){
                                 val events=listOf(com.musicstudiopro.sfz.DrumMidi.Event(0,key,92,true),
                                     com.musicstudiopro.sfz.DrumMidi.Event(22050,key,0,false))
@@ -76,6 +76,7 @@ class SoundStoreActivity : AppCompatActivity() {
                                 catch(e:IllegalStateException){file.delete()}
                             }
                             rendered?:error("No playable preview note found. Check the SFZ sample mapping.")
+                            }
                         }
                         sfzPreview=wav
                         val player=android.media.MediaPlayer()
