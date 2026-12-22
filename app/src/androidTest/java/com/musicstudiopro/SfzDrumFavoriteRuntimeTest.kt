@@ -1,0 +1,109 @@
+package com.musicstudiopro
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.musicstudiopro.sfz.*
+import com.musicstudiopro.soundpacks.FavoritePresetStore
+import com.musicstudiopro.replacement.AlignedWav
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(AndroidJUnit4::class)
+class SfzDrumFavoriteRuntimeTest {
+    @Test fun favoritesPersistAndDoNotAlias(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val one=File(context.filesDir,"favorite-fixture-"+UUID.randomUUID()+".sf2")
+        val two=File(context.filesDir,"favorite-fixture-"+UUID.randomUUID()+".sf2")
+        val a=FavoritePresetStore.key(one,0,10,"Preset")
+        val b=FavoritePresetStore.key(two,0,10,"Preset")
+        val c=FavoritePresetStore.key(one,1,10,"Preset")
+        assertNotEquals(a,b);assertNotEquals(a,c)
+        val store=FavoritePresetStore(context)
+        try{
+            assertTrue(a in store.toggle(a))
+            assertTrue(a in FavoritePresetStore(context).keys())
+            assertFalse(b in store.keys());assertFalse(c in store.keys())
+            assertFalse(a in store.toggle(a))
+            assertFalse(a in FavoritePresetStore(context).keys())
+        }finally{store.removed(one);store.removed(two)}
+    }
+    @Test fun egmdModelRunsInAndroidOrt(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val model=BundledAssetCache.get(context,"models/oaf_drums.onnx",File(context.cacheDir,"egmd-runtime-test.onnx")){false}
+        val env=ai.onnxruntime.OrtEnvironment.getEnvironment()
+        ai.onnxruntime.OrtSession.SessionOptions().use { opts->
+            env.createSession(model.absolutePath,opts).use { session->
+                val wave=FloatArray(44100){i->if(i in 11025..11300)(0.25*kotlin.math.sin(i*0.27)).toFloat() else 0f}
+                ai.onnxruntime.OnnxTensor.createTensor(env,java.nio.FloatBuffer.wrap(wave),longArrayOf(1,44100)).use { input->
+                    session.run(mapOf("waveform" to input)).use { result->
+                        for(name in listOf("onset_probs","velocity")){
+                            val batch=result.get(name).get().value as Array<*>
+                            assertEquals(1,batch.size)
+                            val rows=batch[0] as Array<*>
+                            assertEquals(101,rows.size)
+                            for(row in rows){val values=row as FloatArray;assertEquals(8,values.size);assertTrue(values.all{it.isFinite()})}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    @Test fun nativeSfizzMidiTimingAndZipSafety(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"sfz-test-"+UUID.randomUUID());assertTrue(dir.mkdir())
+        val store=SfzPackStore(context)
+        var pack:File?=null
+        try{
+            val samples=2205
+            val raw=ByteBuffer.allocate(44+samples*2).order(ByteOrder.LITTLE_ENDIAN)
+            fun text(s:String){raw.put(s.toByteArray(Charsets.US_ASCII))}
+            text("RIFF");raw.putInt(36+samples*2);text("WAVEfmt ");raw.putInt(16)
+            raw.putShort(1);raw.putShort(1);raw.putInt(44100);raw.putInt(88200);raw.putShort(2);raw.putShort(16)
+            text("data");raw.putInt(samples*2)
+            for(i in 0 until samples)raw.putShort((4000*kotlin.math.sin(i*0.13)*kotlin.math.exp(-i/1000.0)).toInt().toShort())
+            fun zip(entries:Map<String,ByteArray>):ByteArray {
+                val bytes=ByteArrayOutputStream()
+                ZipOutputStream(bytes).use {z->for((path,value) in entries){z.putNextEntry(ZipEntry(path));z.write(value);z.closeEntry()}}
+                return bytes.toByteArray()
+            }
+            val before=store.installed().size
+            assertTrue(runCatching{store.importZip(zip(mapOf("../escape.sfz" to byteArrayOf(1))).inputStream(),"unsafe")}.isFailure)
+            assertEquals(before,store.installed().size)
+            val label="Runtime kit "+UUID.randomUUID()
+            val sfz="<control>\n<region> key=36 sample=Samples/Kick.wav loop_mode=one_shot amp_veltrack=100\n"
+            assertEquals(1,store.importZip(zip(mapOf("Kit.sfz" to sfz.toByteArray(),"Samples/Kick.wav" to raw.array())).inputStream(),label))
+            val preset=store.installed().single {it.pack.name.startsWith(label)};pack=preset.pack
+            val file=store.validate(preset)
+            assertTrue(SfizzEngine.available)
+            assertTrue(SfizzEngine.inspect(file)>0)
+            val midi=File(dir,"drums.mid")
+            val frames=44100L
+            DrumMidi.write(listOf(DrumMidi.Hit(0.123,36,45),DrumMidi.Hit(0.643,36,110)),midi,frames)
+            val events=DrumMidi.read(midi,frames)
+            val hits=events.filter{it.on}
+            assertEquals(listOf(45,110),hits.map{it.velocity})
+            assertTrue(kotlin.math.abs(hits.first().frame-5424)<25)
+            val wave=File(dir,"render.wav")
+            SfizzEngine.render(file,events,frames,wave)
+            assertTrue(AlignedWav.valid(wave,44100,frames))
+            val b=ByteBuffer.wrap(wave.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            fun peak(from:Int,to:Int):Int=(from until to).maxOf {i->maxOf(kotlin.math.abs(b.getShort(44+i*4).toInt()),kotlin.math.abs(b.getShort(46+i*4).toInt()))}
+            assertEquals(0,peak(0,5000))
+            assertTrue(peak(5400,8000)>0)
+            assertTrue(peak(28300,31000)>peak(5400,8000))
+            val unsupported=File(dir,"unmapped.wav")
+            assertTrue(runCatching{SfizzEngine.render(file,listOf(DrumMidi.Event(0,49,90,true)),frames,unsupported)}.isFailure)
+            assertFalse(unsupported.exists())
+            val cancel=File(dir,"cancel.wav")
+            assertTrue(runCatching{SfizzEngine.render(file,events,frames,cancel){true}}.isFailure)
+            assertFalse(cancel.exists())
+        }finally{pack?.deleteRecursively();dir.deleteRecursively()}
+    }
+}

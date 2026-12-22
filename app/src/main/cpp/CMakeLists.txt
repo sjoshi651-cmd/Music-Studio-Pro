@@ -17,3 +17,20 @@ target_link_libraries(musicstudio_synth PRIVATE fluidsynth)
 
 add_library(musicstudio_dsp SHARED audio_dsp.cpp)
 target_compile_options(musicstudio_dsp PRIVATE -O3 -fno-fast-math -ffp-contract=off)
+
+# Optional development feature. A verified full source archive is staged by CI,
+# not downloaded from CMake or silently substituted with another sampler.
+set(SFIZZ_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/sfizz-1.2.3")
+if(EXISTS "${SFIZZ_SOURCE}/CMakeLists.txt")
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(ENABLE_LTO OFF CACHE BOOL "" FORCE)
+    set(SFIZZ_JACK OFF CACHE BOOL "" FORCE)
+    set(SFIZZ_RENDER OFF CACHE BOOL "" FORCE)
+    set(SFIZZ_SHARED OFF CACHE BOOL "" FORCE)
+    set(SFIZZ_TESTS OFF CACHE BOOL "" FORCE)
+    set(SFIZZ_DEMOS OFF CACHE BOOL "" FORCE)
+    set(SFIZZ_DEVTOOLS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${SFIZZ_SOURCE}" "${CMAKE_BINARY_DIR}/sfizz")
+    add_library(musicstudio_sfizz SHARED sfizz_bridge.cpp)
+    target_link_libraries(musicstudio_sfizz PRIVATE sfizz::static)
+endif()

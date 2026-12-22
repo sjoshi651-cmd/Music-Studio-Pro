@@ -4,6 +4,7 @@ import android.widget.*
 import android.text.TextWatcher
 import android.text.Editable
 import com.musicstudiopro.soundpacks.InstrumentLabels
+import com.musicstudiopro.soundpacks.FavoritePresetStore
 import com.musicstudiopro.soundpacks.PresetBrowserCatalog
 import com.musicstudiopro.soundpacks.PresetBrowserCatalog.Entry
 import com.musicstudiopro.soundpacks.PresetBrowserCatalog.Sort
@@ -83,6 +84,20 @@ class ReplacementPanel(
     private var disposed = false
     private var browser: AlertDialog? = null
     private var finalMix: File? = null
+    // Rendered, session-only audio. The immutable project's SF2 recipes and
+    // original stem files are never rewritten to represent an SFZ instrument.
+    private var sfzDrum:File?=null
+    private var sfzDrumName:String?=null
+    private var drumMidi:File?=null
+    private var drumDialog:AlertDialog?=null
+    private var candidateDrum:File?=null
+    fun hasSfzDrumReplacement()=sfzDrum!=null
+    private fun clearSfzDrum(){
+        if(sfzDrum!=null||candidateDrum!=null)stopPlayback()
+        sfzDrum?.delete();sfzDrum=null;sfzDrumName=null
+        candidateDrum?.delete();candidateDrum=null
+    }
+
     private var revision = 0L
     private val progressText = android.widget.TextView(activity).apply { textSize=15f }
     private val cancelButton = Button(activity).apply {
@@ -99,7 +114,7 @@ class ReplacementPanel(
         require(this.midi.keys.all { it in this.originals })
         parent.addView(TextView(activity).apply { text = "6. Replace instruments (experimental)" })
         parent.addView(TextView(activity).apply {
-            text = "Only converted MIDI stems can be replaced. Originals are retained. Render each replacement before confirming it. Listening is optional; seek freely."
+            text = "Replace converted MIDI stems or transcribe the original drums for SFZ kits. Originals are retained. Render each replacement before confirming it."
         })
         parent.addView(cancelButton)
         parent.addView(progressText)
@@ -112,6 +127,8 @@ class ReplacementPanel(
     fun dispose() {
         disposed = true
         browser?.dismiss()
+        drumDialog?.dismiss()
+        clearSfzDrum()
         revision++
         job?.cancel()
         parent.removeAllViews()
@@ -172,13 +189,25 @@ class ReplacementPanel(
     private fun refresh() {
         if (disposed) return
         rows.removeAllViews()
+        if("drums" in originals) {
+            val summary=sfzDrumName
+            button(rows,if(summary==null)"AI Drum Transcription / SFZ Drum Kit Replacement" else "Change SFZ Drum Kit — "+summary){chooseDrumKit()}
+            if(summary!=null){
+                rows.addView(TextView(activity).apply{text="SFZ replacement is active for final WAV export in this session. Saved and cloud projects retain their original drums."})
+                button(rows,"Undo SFZ Drum Replacement"){
+                    if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
+                    clearSfzDrum();invalidatePreview();refresh();status("Original drums restored.")
+                }
+            }
+        }
         for (track in session.snapshot()) {
             val id = track.id
             val instrument = track.instrument
+            val sfzApplied=id=="drums" && sfzDrum!=null
             rows.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(TextView(activity).apply {
-                    text = InstrumentLabels.label(id) + ": " + (instrument?.let { choices[it]?.preset?.let { preset -> InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name } ?: "Replacement" } ?: "Original") +
+                    text = InstrumentLabels.label(id) + ": " + (if(sfzApplied)"SFZ — "+sfzDrumName else instrument?.let { choices[it]?.preset?.let { preset -> InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name } ?: "Replacement" } ?: "Original") +
                         if (track.confirmed) " — confirmed" else " — not confirmed"
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 if (id in midi) addView(CheckBox(activity).apply {
@@ -200,7 +229,7 @@ class ReplacementPanel(
                     }
                 })
             })
-            if (id !in midi) continue
+            if (id !in midi || sfzApplied) continue
             button(rows, "Replace with Best Instrument — "+InstrumentLabels.label(id)) { best(id) }
             button(rows, "Choose SoundFont for "+InstrumentLabels.label(id)) { choose(id) }
             if (instrument != null) {
@@ -226,17 +255,22 @@ class ReplacementPanel(
             button(rows, "Play Group") { previewGroup() }
         }
         button(rows, "Undo selection") {
-            if (session.undo()) { persistChoices(); invalidatePreview(); refresh() }
+            if (sfzDrum!=null){
+                if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
+                clearSfzDrum();invalidatePreview();refresh();status("SFZ drum replacement undone.")
+            }
+            else if (session.undo()) { persistChoices(); invalidatePreview(); refresh() }
         }
         button(rows, "Redo selection") {
-            if (session.redo()) { persistChoices(); invalidatePreview(); refresh() }
+            if (sfzDrum!=null){status("Undo SFZ drums first to redo SF2 selections.")}
+            else if (session.redo()) { persistChoices(); invalidatePreview(); refresh() }
         }
         button(rows, if (selectionVisible) "7. Preview updated mix" else "7. Preview complete mix", session.readyForFinalMix() && included.isNotEmpty()) { previewMix() }
         if (selectionVisible) {
             rows.addView(TextView(activity).apply { text = "Select instruments for final export" })
             for (track in session.snapshot()) {
                 rows.addView(CheckBox(activity).apply {
-                    text = InstrumentLabels.label(track.id) + if (track.instrument != null) " — Replaced SoundFont" else " — Original audio"
+                    text = InstrumentLabels.label(track.id) + if(track.id=="drums"&&sfzDrum!=null) " — Replaced SFZ drums" else if (track.instrument != null) " — Replaced SoundFont" else " — Original audio"
                     isChecked = track.id in included
                     setOnCheckedChangeListener { check, checked ->
                         if (!usable()) {
@@ -357,8 +391,12 @@ class ReplacementPanel(
         val nav=LinearLayout(activity).apply {orientation=LinearLayout.HORIZONTAL}
         val back=Button(activity).apply {text="SoundFonts"}
         val browse=Button(activity).apply {text="Browse by Instrument"}
+        val favorites=Button(activity).apply {text="♥ Favorites"}
+        val favoriteStore=FavoritePresetStore(activity.applicationContext)
+        var favoriteKeys=favoriteStore.keys()
         nav.addView(back,LinearLayout.LayoutParams(0,-2,1f));nav.addView(browse,LinearLayout.LayoutParams(0,-2,1f))
         root.addView(nav)
+        root.addView(favorites)
         val categories=PresetBrowserCatalog.categories(entries)
         val counts=entries.groupingBy {it.category}.eachCount()
         val categoryPicker=Spinner(activity,Spinner.MODE_DROPDOWN).apply {
@@ -405,6 +443,7 @@ class ReplacementPanel(
         val allFonts=entries.distinctBy {it.file}
         fun selected()=session.snapshot().first {it.id==id}.instrument
         fun Entry.instrument()=ReplacementSession.Instrument(file.absolutePath,preset.bank,preset.program)
+        fun Entry.favoriteKey()=FavoritePresetStore.key(file,preset.bank,preset.program,preset.name)
         fun updateSelectionLabel() {
             val current=selected()
             selectedLabel.text="Selected: "+(entries.firstOrNull {it.instrument()==current}?.let {it.label+" — "+it.displayPath} ?: "Original")
@@ -471,12 +510,14 @@ class ReplacementPanel(
             val icon=TextView(activity).apply {textSize=22f}
             val label=TextView(activity)
             val previewButton=Button(activity).apply {text="Replace & Preview"}
+            val heart=Button(activity).apply {textSize=21f;minWidth=0;minimumWidth=0;setPadding(8,0,8,0)}
             val controls=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL}
             init {
                 row.addView(check);row.addView(icon)
                 row.addView(label,LinearLayout.LayoutParams(0,-2,1f))
-                row.addView(previewButton)
-                item.addView(row);item.addView(controls)
+                val actions=LinearLayout(activity).apply {orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.END}
+                actions.addView(previewButton);actions.addView(heart)
+                item.addView(row);item.addView(actions);item.addView(controls)
                 item.tag=this
             }
             fun bind(e:Entry) {
@@ -489,6 +530,20 @@ class ReplacementPanel(
                 label.text=e.preset.name+"\n"+e.displayPath+" • Bank "+e.preset.bank+" / Program "+e.preset.program
                 previewButton.isEnabled=!pending
                 previewButton.setOnClickListener {auditionEntry(e)}
+                val favoriteKey=e.favoriteKey()
+                val marked=favoriteKey in favoriteKeys
+                heart.text=if(marked)"❤️" else "🤍"
+                heart.contentDescription=(if(marked)"Remove favorite: " else "Add favorite: ")+e.preset.name
+                heart.isEnabled=!pending
+                heart.setOnClickListener {
+                    if(!pending) {
+                        runCatching {favoriteStore.toggle(favoriteKey)}.onSuccess {
+                            favoriteKeys=it
+                            if(mode=="favorites") { if(audition==e && favoriteKey !in it)stopAudition();rebuild(false) }
+                            else refreshRows()
+                        }.onFailure {message.text=it.message ?: "Cannot save favorite preset"}
+                    }
+                }
                 controls.removeAllViews()
                 if(audition==e) {
                     if(pending)controls.addView(TextView(activity).apply {text="Rendering preview..."})
@@ -523,14 +578,15 @@ class ReplacementPanel(
         }
         fun updateFooter() {
             footer.text=when {
-                visibleEntries.isEmpty()->"No matching presets in eligible SoundFonts."
+                visibleEntries.isEmpty()->if(mode=="favorites")"No matching favorite presets. Tap a heart beside a preset to add it." else "No matching presets in eligible SoundFonts."
                 shown<visibleEntries.size->"Scroll down for more • $shown / "+visibleEntries.size
                 else->"All "+visibleEntries.size+" results available"
             }
         }
         refreshRows = {
             back.isEnabled=!pending;browse.isEnabled=!pending;search.isEnabled=!pending;sort.isEnabled=!pending
-            categoryPicker.isEnabled=!pending
+            categoryPicker.isEnabled=!pending;favorites.isEnabled=!pending
+            favorites.text="♥ Favorites ("+entries.count{it.favoriteKey() in favoriteKeys}+")"
             val prior=entries.firstOrNull {it.instrument()==lastPreset}
             remembered.visibility=if(prior!=null && fontMode)android.view.View.VISIBLE else android.view.View.GONE
             remembered.isEnabled=!pending
@@ -555,12 +611,12 @@ class ReplacementPanel(
                     Sort.DATE_ASC->compareBy<Entry>{it.modified}.then(name);Sort.DATE_DESC->compareByDescending<Entry>{it.modified}.then(name)
                     Sort.SIZE_ASC->compareBy<Entry>{it.bytes}.then(name);Sort.SIZE_DESC->compareByDescending<Entry>{it.bytes}.then(name)
                 })
-            } else PresetBrowserCatalog.filter(entries,query,scopedCategory,scopedFont,order)
+            } else PresetBrowserCatalog.filter(if(mode=="favorites") entries.filter{it.favoriteKey() in favoriteKeys} else entries,query,scopedCategory,scopedFont,order)
             listRevision++
             extensionPosted=false
             shown=PresetBrowserCatalog.nextVisibleCount(visibleEntries.size,0,-1)
             heading.text=(if(fontMode)"SoundFont files" else if(mode=="browse") category ?: "All Instruments"
-                else if(query.isNotBlank())"All SF2 search results" else font?.name.orEmpty())+" — "+visibleEntries.size
+                else if(mode=="favorites")"Favorite presets" else if(query.isNotBlank())"All SF2 search results" else font?.name.orEmpty())+" — "+visibleEntries.size
             refreshRows()
             if(reset)list.setSelection(0)
         }
@@ -617,6 +673,7 @@ class ReplacementPanel(
         }
         back.setOnClickListener {navigate("fonts",null)}
         browse.setOnClickListener {navigate("browse",null)}
+        favorites.setOnClickListener {favoriteKeys=favoriteStore.keys();navigate("favorites",null)}
         dialog.setOnDismissListener {
             if(pending)job?.cancel()
             stopAudition()
@@ -626,6 +683,87 @@ class ReplacementPanel(
         dialog.show()
         dialog.window?.setLayout(-1,(activity.resources.displayMetrics.heightPixels*0.85).toInt())
         rebuild(true)
+    }
+
+    private fun chooseDrumKit(){
+        val original=originals["drums"]?:return
+        val store=com.musicstudiopro.sfz.SfzPackStore(activity.applicationContext)
+        worker("Check SFZ kits / AI Drum Transcription — Magenta E-GMD",{cancelled->
+            if(cancelled())throw java.util.concurrent.CancellationException()
+            check(com.musicstudiopro.sfz.SfizzEngine.available){"Native sfizz is unavailable in this build"}
+            val kits=store.installed()
+            require(kits.isNotEmpty()){"Install an SFZ drum kit with its samples in Instrument Library first."}
+            val midiFile=drumMidi?.takeIf{it.isFile}?:com.musicstudiopro.sfz.EgmdDrumTranscriber.transcribe(activity.applicationContext,original,cancelled)
+            kits to midiFile
+        }){(kits,midiFile)->
+            drumMidi=midiFile;showDrumKits(store,kits)
+        }
+    }
+
+    private fun showDrumKits(store:com.musicstudiopro.sfz.SfzPackStore,kits:List<com.musicstudiopro.sfz.SfzPackStore.Preset>){
+        if(disposed)return
+        drumDialog?.dismiss()
+        val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
+        val message=TextView(activity).apply{text="Same AI-transcribed rhythm and velocity. Install Studio, Rock, Jazz, Pop, Vintage or EDM from Instrument Library. Select a compatible GM preset, preview and apply to the current final WAV mix."}
+        root.addView(message)
+        val list=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,kits.map{it.name})}
+        root.addView(list)
+        val playButton=Button(activity).apply{text="Preview selected kit"}
+        val apply=Button(activity).apply{text="Apply selected drum kit";isEnabled=false}
+        root.addView(playButton);root.addView(apply)
+        val controls=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL};root.addView(controls)
+        val dialog=AlertDialog.Builder(activity).setTitle("SFZ Drum Kit Library").setView(android.widget.ScrollView(activity).apply{addView(root)})
+            .setNegativeButton("Close",null).create()
+        drumDialog=dialog
+        var renderedIndex=-1
+        var rendering=false
+        fun discard(){
+            stopPlayback();controls.removeAllViews()
+            candidateDrum?.delete();candidateDrum=null;renderedIndex=-1;apply.isEnabled=false
+        }
+        playButton.setOnClickListener{
+            if(rendering || !usable())return@setOnClickListener
+            discard();val index=list.selectedItemPosition
+            if(index !in kits.indices)return@setOnClickListener
+            val preset=kits[index];rendering=true;list.isEnabled=false;playButton.isEnabled=false
+            message.text="Rendering "+preset.name+" with the cached Drum MIDI..."
+            val expected=revision
+            worker("SFZ drum preview",{cancelled->
+                val file=store.validate(preset)
+                val events=com.musicstudiopro.sfz.DrumMidi.read(requireNotNull(drumMidi),frames)
+                val dest=File(activity.cacheDir,"drum-replacement-"+java.util.UUID.randomUUID()+".wav")
+                com.musicstudiopro.sfz.SfizzEngine.render(file,events,frames,dest,cancelled)
+            },{error->
+                rendering=false
+                if(dialog.isShowing){list.isEnabled=true;playButton.isEnabled=true;message.text=error}
+            }){wav->
+                rendering=false
+                if(!dialog.isShowing || disposed || expected!=revision || index!=list.selectedItemPosition){wav.delete();return@worker}
+                candidateDrum=wav;renderedIndex=index;list.isEnabled=true;playButton.isEnabled=true;apply.isEnabled=true
+                message.text="Preview ready. Apply to replace original drums in the final WAV mix."
+                playInline(wav,controls)
+            }
+        }
+        list.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(parent:AdapterView<*>?){}
+            override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
+                if(renderedIndex!=-1 && renderedIndex!=position)discard()
+            }
+        }
+        apply.setOnClickListener{
+            val wav=candidateDrum?:return@setOnClickListener
+            if(rendering || !usable() || renderedIndex!=list.selectedItemPosition || !AlignedWav.valid(wav,44100,frames))return@setOnClickListener
+            if(runCatching{invalidateApprovedExport()}.isFailure){message.text="Cannot invalidate previous approved export";return@setOnClickListener}
+            stopPlayback();sfzDrum?.delete();sfzDrum=wav;candidateDrum=null;sfzDrumName=kits[renderedIndex].name
+            session.keepOriginal("drums")
+            persistChoices();invalidatePreview();refresh();dialog.dismiss()
+            status("SFZ drums applied to final WAV mix. Original drums retained. Saved projects still contain original drums.")
+        }
+        dialog.setOnDismissListener{
+            if(rendering)job?.cancel()
+            discard();if(drumDialog===dialog)drumDialog=null
+        }
+        dialog.show()
     }
 
     private fun previewTrack(id: String) {
@@ -658,9 +796,9 @@ class ReplacementPanel(
             return
         }
         val ids = groupSelected.toSet()
-        val active = originals.filterKeys { it in ids }
+        val active = originals.filterKeys { it in ids }.mapValues{(id,file)->if(id=="drums")sfzDrum?:file else file}
         val selection = runCatching {
-            session.groupSelection(ids).mapNotNull { (id, instrument) ->
+            session.groupSelection(ids).filterKeys{it!="drums"||sfzDrum==null}.mapNotNull { (id, instrument) ->
                 instrument?.let {
                     val choice = choices[it] ?: error("Choose an available SoundFont for $id before group playback.")
                     id to ReplacementMixEngine.Replacement(midi.getValue(id), choice)
@@ -688,9 +826,9 @@ class ReplacementPanel(
     }
 
     private fun previewMix() {
-        val active = com.musicstudiopro.ProjectTrackState.includedTracks(originals,included)
+        val active = com.musicstudiopro.ProjectTrackState.includedTracks(originals,included).mapValues{(id,file)->if(id=="drums")sfzDrum?:file else file}
         if (active.isEmpty()) return
-        val selection = session.finalSelection().filterKeys { it in active }.mapNotNull { (id, instrument) ->
+        val selection = session.finalSelection().filterKeys { it in active && (it!="drums"||sfzDrum==null) }.mapNotNull { (id, instrument) ->
             instrument?.let { id to ReplacementMixEngine.Replacement(midi.getValue(id), choices.getValue(it)) }
         }.toMap()
         invalidatePreview()

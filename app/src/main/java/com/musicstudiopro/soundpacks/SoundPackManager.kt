@@ -111,6 +111,8 @@ class SoundPackManager(private val context: Context) {
             registry.rememberNamed(file.name, registry.digest(file))
         }
         check(file.renameTo(target)) { "Cannot rename SoundFont" }
+        // Favorite preferences are independent of project recipes.
+        runCatching { FavoritePresetStore(context).renamed(file,target) }
         return target
     }
 
@@ -121,6 +123,7 @@ class SoundPackManager(private val context: Context) {
             registry.rememberNamed(file.name, registry.digest(file))
         }
         check(file.delete()) { "Cannot uninstall SoundFont" }
+        runCatching { FavoritePresetStore(context).removed(file) }
         return file.name
     }
 

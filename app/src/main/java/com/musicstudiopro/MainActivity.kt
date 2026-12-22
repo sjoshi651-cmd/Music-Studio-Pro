@@ -1184,6 +1184,7 @@ class MainActivity : AppCompatActivity() {
         if (operationBusy()) { status.text = "Finish or pause the current processing step before saving."; return }
         val name = EditText(this).apply { setSingleLine(true); setText(projectName.ifBlank { "Song project" }); selectAll() }
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Save project").setView(name)
+            .apply {if(replacementPanel?.hasSfzDrumReplacement()==true)setMessage("SFZ drum replacement is an export-only session feature in this candidate. This saved project retains original drums; export the current final WAV separately.")}
             .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ ->
                 if (operationBusy() || selected != source) return@setPositiveButton
                 val title = name.text.toString()

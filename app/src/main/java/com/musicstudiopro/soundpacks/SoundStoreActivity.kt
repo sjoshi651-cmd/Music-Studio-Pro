@@ -20,6 +20,78 @@ class SoundStoreActivity : AppCompatActivity() {
     private lateinit var progressText: TextView
     private lateinit var root: LinearLayout
     private var busy = false
+    private val sfzStore by lazy {com.musicstudiopro.sfz.SfzPackStore(applicationContext)}
+    private var sfzPlayer:android.media.MediaPlayer?=null
+    private var sfzPreview:File?=null
+    private fun stopSfzPreview(){
+        runCatching{sfzPlayer?.release()};sfzPlayer=null
+        sfzPreview?.delete();sfzPreview=null
+    }
+    private val sfzFolderPicker=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {uri->
+        if(uri!=null) {
+            val document=DocumentsContract.buildDocumentUriUsingTree(uri,DocumentsContract.getTreeDocumentId(uri))
+            renamePrompt("Name SFZ sample package",documentName(document).ifBlank{"SFZ Kit"}){name->
+                work("Install SFZ folder") {"Installed "+sfzStore.importFolder(uri,name)+" SFZ definitions. Samples kept with their relative paths."}
+            }
+        }
+    }
+    private val sfzZipPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){
+            val original=documentName(uri)
+            if(!original.endsWith(".zip",true)){status.text="Choose an SFZ ZIP or extract your 7z and use Install SFZ folder.";return@registerForActivityResult}
+            renamePrompt("Name SFZ sample package",original.dropLast(4)){name->
+                work("Install SFZ package"){
+                    val input=contentResolver.openInputStream(uri)?:error("Cannot open SFZ archive")
+                    input.use{"Installed "+sfzStore.importZip(it,name)+" SFZ definitions. Samples kept with their relative paths."}
+                }
+            }
+        }
+    }
+    private fun browseSfz(){
+        if(busy)return
+        val entries=sfzStore.installed()
+        if(entries.isEmpty()){status.text="No SFZ installed. Choose the extracted folder or ZIP including samples.";return}
+        AlertDialog.Builder(this).setTitle("SFZ instrument presets")
+            .setItems(entries.map{it.name}.toTypedArray()){_,i->
+                val preset=entries[i]
+                stopSfzPreview()
+                busy=true;status.text="Checking SFZ and preparing preview..."
+                lifecycleScope.launch {
+                    try {
+                        val wav=withContext(Dispatchers.IO){
+                            val sfz=sfzStore.validate(preset)
+                            com.musicstudiopro.sfz.SfizzEngine.inspect(sfz)
+                            val frames=44100L*2
+                            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                            var rendered:File?=null
+                            for(key in listOf(60,36,38,42,48)){
+                                val events=listOf(com.musicstudiopro.sfz.DrumMidi.Event(0,key,92,true),
+                                    com.musicstudiopro.sfz.DrumMidi.Event(22050,key,0,false))
+                                val file=File(cacheDir,"sfz-preview-"+java.util.UUID.randomUUID()+".wav")
+                                try{
+                                    rendered=com.musicstudiopro.sfz.SfizzEngine.render(sfz,events,frames,file){job?.isActive==false}
+                                    break
+                                }catch(e:java.util.concurrent.CancellationException){throw e}
+                                catch(e:IllegalStateException){file.delete()}
+                            }
+                            rendered?:error("No playable preview note found. Check the SFZ sample mapping.")
+                        }
+                        sfzPreview=wav
+                        val player=android.media.MediaPlayer()
+                        sfzPlayer=player
+                        player.setDataSource(wav.absolutePath)
+                        player.setOnCompletionListener{stopSfzPreview()}
+                        player.setOnErrorListener{_,_,_->stopSfzPreview();status.text="SFZ audio playback failed";true}
+                        player.setOnPreparedListener{if(sfzPlayer===it)it.start()}
+                        player.prepareAsync()
+                        status.text="Preview: "+preset.name
+                    }catch(e:Exception){stopSfzPreview();status.text=e.message?:"SFZ preview failed"}
+                    finally{busy=false}
+                }
+            }.setNegativeButton("Close",null).show()
+    }
+    override fun onDestroy(){stopSfzPreview();super.onDestroy()}
+
     private fun documentName(uri:Uri):String = runCatching {
         contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c ->
             if(c.moveToFirst())c.getString(0) else null
@@ -173,7 +245,7 @@ class SoundStoreActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         manager = SoundPackManager(applicationContext)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,64,32,32) }
-        root.addView(TextView(this).apply { text = "Instrument Library — SoundFont Manager"; textSize = 24f })
+        root.addView(TextView(this).apply { text = "Instrument Library — SF2 / SFZ"; textSize = 24f })
         root.addView(Button(this).apply {
             text = "Install SoundFont (.sf2) from device or Drive — max 1.5 GB"
             setOnClickListener { if (!busy) picker.launch(arrayOf("*/*")) }
@@ -181,6 +253,22 @@ class SoundStoreActivity : AppCompatActivity() {
         root.addView(Button(this).apply {
             text = "Install SF2 folder (including subfolders)"
             setOnClickListener { if (!busy) folderPicker.launch(null) }
+        })
+        root.addView(Button(this).apply {
+            text="Install SFZ folder (.sfz + samples)"
+            setOnClickListener{if(!busy)sfzFolderPicker.launch(null)}
+        })
+        root.addView(Button(this).apply{
+            text="Install SFZ ZIP package"
+            setOnClickListener{if(!busy)sfzZipPicker.launch(arrayOf("*/*"))}
+        })
+        root.addView(Button(this).apply{
+            text="Browse / Preview SFZ instruments"
+            setOnClickListener{browseSfz()}
+        })
+        root.addView(Button(this).apply{
+            text="Stop SFZ preview"
+            setOnClickListener{stopSfzPreview()}
         })
         root.addView(Button(this).apply {
             text = "Rename installed SoundFont"
@@ -267,7 +355,7 @@ class SoundStoreActivity : AppCompatActivity() {
         root.addView(this)
     }
     private fun refresh() {
-        listing.text = "Installed sound packs:\n" + manager.installed().joinToString("\n") { manager.displayName(it) + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" }
+        listing.text = "Installed SF2 sound packs:\n" + manager.installed().joinToString("\n") { manager.displayName(it) + if(it.absolutePath.startsWith(filesDir.absolutePath+"/")) " — Internal" else " — SD card" } + "\n\nInstalled SFZ presets:\n"+sfzStore.installed().joinToString("\n"){it.name}
     }
     private fun work(label: String, action: () -> String) {
         if (busy) return
