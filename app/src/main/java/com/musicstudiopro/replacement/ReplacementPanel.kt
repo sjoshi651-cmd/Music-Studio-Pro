@@ -21,6 +21,8 @@ import com.musicstudiopro.sfz.DrumStemPolicy
 import com.musicstudiopro.sfz.DrumResidualReplacement
 import com.musicstudiopro.sfz.DrumMidi
 import com.musicstudiopro.sfz.DrumRhythmAlignment
+import com.musicstudiopro.sfz.DrumHitTiming
+import com.musicstudiopro.sfz.DrumHitTimelineView
 
 /** One non-destructive replacement session for an immutable set of aligned stems and MIDI files.
  * All file inspection and rendering runs on IO; the host owns playback and document export.
@@ -96,10 +98,11 @@ class ReplacementPanel(
     // Rendered, session-only audio. The immutable project's SF2 recipes and
     // original stem files are never rewritten to represent an SFZ instrument.
     internal data class AppliedDrum(val source:File,val wav:File,val name:String)
-    internal data class DrumTransfer(val applied:Map<String,AppliedDrum>,val preferWhole:Boolean,val drumGroup:Set<String>){
+    internal data class DrumTransfer(val applied:Map<String,AppliedDrum>,val preferWhole:Boolean,val drumGroup:Set<String>,val hitPlans:Map<String,DrumHitTiming.Plan> = emptyMap()){
         fun discard(){applied.values.forEach{it.wav.delete()}}
     }
     private val sfzDrums=linkedMapOf<String,AppliedDrum>()
+    private val appliedHitPlans=mutableMapOf<String,DrumHitTiming.Plan>()
     private var drumDialog:AlertDialog?=null
     private var candidateDrum:File?=null
     fun hasSfzDrumReplacement()=sfzDrums.isNotEmpty()||(wholeMode&&drumRoute.split)
@@ -109,8 +112,8 @@ class ReplacementPanel(
         require(!disposed&&job?.isActive!=true)
         stopPlayback()
         val transfer=DrumTransfer(sfzDrums.toMap(),wholeMode&&(drumRoute.split||"drums" in sfzDrums),
-            groupSelected.filter{drumRoute.source(it)!=null}.toSet())
-        sfzDrums.clear()
+            groupSelected.filter{drumRoute.source(it)!=null}.toSet(),appliedHitPlans.toMap())
+        sfzDrums.clear();appliedHitPlans.clear()
         return transfer
     }
     internal fun restoreDrumState(transfer:DrumTransfer){
@@ -120,6 +123,7 @@ class ReplacementPanel(
             val source=drumRoute.source(id)
             if(source!=null&&source.canonicalFile==applied.source.canonicalFile&&AlignedWav.valid(applied.wav,44100,frames)){
                 sfzDrums[id]=applied
+                transfer.hitPlans[id]?.let{appliedHitPlans[id]=it}
                 if(id in originals)session.keepOriginal(id)
             }else applied.wav.delete()
         }
@@ -128,11 +132,11 @@ class ReplacementPanel(
     }
     private fun clearSfzDrum(id:String){
         stopPlayback()
-        sfzDrums.remove(id)?.wav?.delete()
+        sfzDrums.remove(id)?.wav?.delete();appliedHitPlans.remove(id)
     }
     private fun clearAllSfzDrums(){
         if(sfzDrums.isNotEmpty()||candidateDrum!=null)stopPlayback()
-        sfzDrums.values.forEach{it.wav.delete()};sfzDrums.clear()
+        sfzDrums.values.forEach{it.wav.delete()};sfzDrums.clear();appliedHitPlans.clear()
         candidateDrum?.delete();candidateDrum=null
     }
     private fun visibleIds()=drumRoute.visible(wholeMode).keys
@@ -774,31 +778,40 @@ class ReplacementPanel(
         rebuild(true)
     }
 
-    private data class DrumCandidate(val wav:File,val report:com.musicstudiopro.sfz.DrumRhythmAlignment.Report,val mappingVerified:Boolean)
+    private data class DrumCandidate(val wav:File,val report:DrumRhythmAlignment.Report,val mappingVerified:Boolean,
+        val actual:LongArray,val lockVerified:Boolean,val lockDetail:String)
 
     private data class DrumInput(val kits:List<com.musicstudiopro.sfz.SfzPackStore.Preset>,
-        val profile:DrumRhythmAlignment.Profile,val events:List<DrumMidi.Event>,val residual:DrumResidualReplacement.Plan?)
+        val profile:DrumRhythmAlignment.Profile,val timeline:DrumHitTiming.Plan,val residual:DrumResidualReplacement.Plan?)
 
     private fun chooseDrumKit(id:String){
         if(id !in drumRoute.drumIds(wholeMode))return
         val original=drumRoute.source(id)?:return
         val store=com.musicstudiopro.sfz.SfzPackStore(activity.applicationContext)
         val reference=DrumRhythmAlignment.validBpm(songBpm())
-        val siblings=if(id=="drums_residual")(drumRoute.partIds-id).map{requireNotNull(drumRoute.source(it))} else emptyList()
+        val siblings=if(id=="drums_residual" || id in drumRoute.partIds)
+            (drumRoute.partIds-id).filter{it!="drums_residual"}.map{it to requireNotNull(drumRoute.source(it))} else emptyList()
+        val cachedPlan=appliedHitPlans[id]
         worker("AI Drum Transcription — "+DrumStemPolicy.label(id),{cancelled->
             if(cancelled())throw java.util.concurrent.CancellationException()
             check(com.musicstudiopro.sfz.SfizzEngine.available){"Native sfizz is unavailable in this build"}
             val kits=store.installed()
             require(kits.isNotEmpty()){"Install an SFZ drum kit with its samples in Instrument Library first."}
-            val profile=DrumRhythmAlignment.analyze(original,cancelled)
-            require(profile.onsets.isNotEmpty()){"No original drum transients found. Keep original stem."}
-            val midiFile=com.musicstudiopro.sfz.EgmdDrumTranscriber.transcribe(activity.applicationContext,original,profile,reference,cancelled,id)
+            val raw=if(id=="drums_residual")DrumRhythmAlignment.analyze(original,cancelled)
+                else DrumRhythmAlignment.analyze(original,id,cancelled)
+            require(raw.onsets.isNotEmpty()){"No original drum transients found. Keep original stem."}
+            val midiFile=com.musicstudiopro.sfz.EgmdDrumTranscriber.transcribe(activity.applicationContext,original,raw,reference,cancelled,id)
             val events=DrumMidi.read(midiFile,frames)
             require(events.all{it.note in DrumStemPolicy.notes(id)}){"MIDI contains a different drum class"}
+            val siblingProfiles=siblings.map{(name,file)->
+                if(id=="drums_residual")DrumRhythmAlignment.analyze(file,cancelled) else DrumRhythmAlignment.analyze(file,name,cancelled)
+            }
             val residual=if(id=="drums_residual")
-                DrumResidualReplacement.plan(original,profile,events,siblings.map{DrumRhythmAlignment.analyze(it,cancelled)},cancelled)
-                else null
-            DrumInput(kits,profile,residual?.events()?:events,residual)
+                DrumResidualReplacement.plan(original,raw,events,siblingProfiles,cancelled) else null
+            val profile=if(residual!=null)raw else DrumHitTiming.filterLeakage(raw,events,siblingProfiles)
+            val initial=DrumHitTiming.prepare(profile,residual?.events()?:events,id,raw.onsets.size-profile.onsets.size,residual).lock()
+            val timeline=cachedPlan?.takeIf{it.frames==initial.frames&&it.anchors.contentEquals(initial.anchors)&&it.residual==initial.residual}?:initial
+            DrumInput(kits,profile,timeline,residual)
         }){input->
             showDrumKits(id,store,input,original,reference)
         }
@@ -808,7 +821,8 @@ class ReplacementPanel(
                              original:File,reference:Double?){
         val kits=input.kits
         val sourceProfile=input.profile
-        val requiredNotes=input.events.filter{it.on}.map{it.note}.toSet()
+        var plan=input.timeline
+        fun requiredNotes()=plan.hits.map{it.note}.toSet()
         if(disposed)return
         drumDialog?.dismiss()
         val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
@@ -830,6 +844,63 @@ class ReplacementPanel(
         }
         root.addView(timingReport)
         val baseline=timingReport.text.toString()
+        val lock=CheckBox(activity).apply{text="All beats same as original drum hits";isChecked=plan.lockedCount==plan.hits.size&&plan.extra==0}
+        root.addView(lock)
+        val editInfo=TextView(activity).apply{text=plan.describe()}
+        root.addView(editInfo)
+        var selectedHit:Int?=null
+        var selectedAnchor:Long?=null
+        val selectionInfo=TextView(activity).apply{text="Tap either timeline; drag a blue SFZ trigger or a matched gold audio hit. Dragging unlocks exact timing."}
+        var onEdit:(Int,Long,Long?)->Unit={_,_,_->}
+        val timeline=DrumHitTimelineView(activity,plan,{i,f,a->onEdit(i,f,a)}){a,i->
+            selectedAnchor=a;selectedHit=i
+            val hit=plan.hits.firstOrNull{it.id==i}
+            val previous=hit?.let{h->plan.hits.lastOrNull{it.frame<h.frame}}
+            fun sec(f:Long)=String.format(java.util.Locale.US,"%.4f s",f/44100.0)
+            val sourceInterval=a?.let{anchor->DrumHitTiming.nearest(plan.anchors,anchor)?.takeIf{it>0}?.let{anchor-plan.anchors[it-1]}}
+            val intervalText=sourceInterval?.let{" • original interval "+sec(it)}?:""
+            selectionInfo.text=if(hit!=null)"MIDI "+hit.note+" • SFZ "+sec(hit.frame)+
+                (hit.original?.let{" • original "+sec(it)}?:" • no assigned original")+
+                (previous?.let{" • SFZ interval "+sec(hit.frame-it.frame)}?:"")+intervalText
+                else if(a!=null)"Original attack "+sec(a)+intervalText else "Select a hit"
+        }
+        val height=(176*activity.resources.displayMetrics.density).toInt()
+        root.addView(timeline,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,height))
+        root.addView(selectionInfo)
+        val zoom=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,listOf("1 second","2 seconds","5 seconds","10 seconds","30 seconds"));setSelection(1)}
+        root.addView(zoom)
+        val position=SeekBar(activity).apply{max=10000;progress=0;contentDescription="Timeline position"}
+        root.addView(position)
+        val nav=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL}
+        val previousWindow=Button(activity).apply{text="Previous window"}
+        val nextWindow=Button(activity).apply{text="Next window"}
+        nav.addView(previousWindow,LinearLayout.LayoutParams(0,-2,1f));nav.addView(nextWindow,LinearLayout.LayoutParams(0,-2,1f));root.addView(nav)
+        var windowSize=minOf(frames,88200L)
+        fun windowStart()=((frames-windowSize).coerceAtLeast(0)*position.progress/10000L)
+        fun updateWindow(){timeline.setWindow(windowStart(),windowSize)}
+        fun jumpTo(frame:Long){
+            val maxStart=(frames-windowSize).coerceAtLeast(0)
+            position.progress=if(maxStart==0L)0 else ((frame.coerceIn(0L,maxStart)*10000L)/maxStart).toInt()
+            updateWindow()
+        }
+        zoom.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(parent:AdapterView<*>?){}
+            override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,index:Int,id:Long){
+                val start=windowStart();windowSize=minOf(frames,listOf(1,2,5,10,30)[index]*44100L);jumpTo(start)
+            }
+        }
+        position.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onStartTrackingTouch(bar:SeekBar?){}
+            override fun onStopTrackingTouch(bar:SeekBar?){}
+            override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean){updateWindow()}
+        })
+        previousWindow.setOnClickListener{jumpTo(windowStart()-windowSize)}
+        nextWindow.setOnClickListener{jumpTo(windowStart()+windowSize)}
+        val addHit=Button(activity).apply{text="Add hit at selected original attack";visibility=if(plan.residual)android.view.View.GONE else android.view.View.VISIBLE}
+        val removeHit=Button(activity).apply{text="Remove selected SFZ trigger";visibility=if(plan.residual)android.view.View.GONE else android.view.View.VISIBLE}
+        root.addView(addHit);root.addView(removeHit)
+        val resetHits=Button(activity).apply{text="Reset hit timing to original"}
+        root.addView(resetHits)
         val playButton=Button(activity).apply{text="Preview selected kit"}
         val apply=Button(activity).apply{text="Apply selected drum kit";isEnabled=false}
         root.addView(playButton);root.addView(apply)
@@ -846,7 +917,8 @@ class ReplacementPanel(
             val preset=kits.getOrNull(list.selectedItemPosition)?:return
             mappingStatus.text=runCatching{
                 val map=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
-                val missing=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{it.note in requiredNotes&&map.keys[it.note]==null}.map{it.name}
+                val needed=requiredNotes()
+                val missing=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{it.note in needed&&map.keys[it.note]==null}.map{it.name}
                 map.title+(if(missing.isEmpty())"" else " — unmapped: "+missing.joinToString())+
                     if(map.title.startsWith("General MIDI")) "\nUnverified layout: audition notes, check the kit mapping, then Save to confirm." else ""
             }.getOrElse{it.message?:"Invalid kit mapping"}
@@ -855,10 +927,60 @@ class ReplacementPanel(
             stopPlayback();controls.removeAllViews()
             candidateDrum?.delete();candidateDrum=null;mappingWav?.delete();mappingWav=null
             renderedIndex=-1;approved=false;apply.isEnabled=false;timingReport.text=baseline
+            timeline.setTimeline(plan);editInfo.text=plan.describe()
         }
         fun setRendering(value:Boolean){
             rendering=value;list.isEnabled=!value;playButton.isEnabled=!value
             mappingButton.isEnabled=!value;auditionMapping.isEnabled=!value
+            timeline.isEnabled=!value;lock.isEnabled=!value;addHit.isEnabled=!value;removeHit.isEnabled=!value;resetHits.isEnabled=!value
+        }
+        var suppressLock=false
+        fun changed(note:String){
+            discard();mappingSummary();message.text=note+" Preview the kit again to verify the actual SFZ audio."
+        }
+        fun unlock(){
+            suppressLock=true;lock.isChecked=false;suppressLock=false
+        }
+        lock.setOnCheckedChangeListener{_,checked->
+            if(!suppressLock&&!rendering){
+                if(checked)plan=plan.lock()
+                changed(if(checked)"Matched triggers snapped to exact original sample timestamps. Unassigned attacks or unmatched triggers require review." else "Manual timing unlocked.")
+            }
+        }
+        onEdit={i,f,a->
+            if(!rendering&&usable()){
+                plan=plan.move(i,f,a);unlock()
+                timeline.selectHit(i)
+                val hit=plan.hits.firstOrNull{it.id==i}
+                if(hit!=null)selectionInfo.text="Edited MIDI "+hit.note+" • "+String.format(java.util.Locale.US,"%.4f s",hit.frame/44100.0)
+                changed("SFZ trigger edited. Original audio and hit timestamps are unchanged.")
+            }
+        }
+        resetHits.setOnClickListener{
+            if(!rendering&&usable()){
+                plan=input.timeline.lock();suppressLock=true;lock.isChecked=true;suppressLock=false
+                selectedHit=null;selectedAnchor=null;timeline.selectHit(null);changed("Original timing lock restored.")
+            }
+        }
+        addHit.setOnClickListener{
+            val at=selectedAnchor
+            if(rendering||!usable()||plan.residual)return@setOnClickListener
+            if(at==null){message.text="Tap a green original attack first.";return@setOnClickListener}
+            val notes=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{it.note in DrumStemPolicy.notes(id)&&plan.hits.none{h->h.original==at&&h.note==it.note}}
+            if(notes.isEmpty()){message.text="This original attack already has a trigger for each allowed drum class.";return@setOnClickListener}
+            AlertDialog.Builder(activity).setTitle("Choose the actual drum sound").setItems(notes.map{it.name}.toTypedArray()){_,index->
+                if(!rendering&&dialog.isShowing&&usable()){
+                    val v=plan.hits.map{it.velocity}.sorted().let{if(it.isEmpty())90 else it[it.size/2]}
+                    plan=plan.add(at,notes[index].note,v);changed("Added a manually classified hit at the original timestamp; velocity estimated.")
+                }
+            }.setNegativeButton("Cancel",null).show()
+        }
+        removeHit.setOnClickListener{
+            val i=selectedHit
+            if(rendering||!usable()||plan.residual)return@setOnClickListener
+            if(i==null){message.text="Tap a blue SFZ trigger first.";return@setOnClickListener}
+            if(plan.hits.size<=1){message.text="Keep at least one trigger, or close and keep the original.";return@setOnClickListener}
+            plan=plan.remove(i);selectedHit=null;timeline.selectHit(null);changed("Selected replacement trigger removed.")
         }
         auditionMapping.setOnClickListener{
             if(rendering||!usable())return@setOnClickListener
@@ -867,7 +989,8 @@ class ReplacementPanel(
             setRendering(true)
             worker("Audition MIDI note mapping",{cancelled->
                 val mapping=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
-                val mapped=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{it.note in requiredNotes}.mapNotNull{v->mapping.keys[v.note]?.let{v.name to it}}
+                val needed=requiredNotes()
+                val mapped=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{it.note in needed}.mapNotNull{v->mapping.keys[v.note]?.let{v.name to it}}
                 require(mapped.isNotEmpty()){"No mapped drum sounds"}
                 val events=mapped.flatMapIndexed{i,v->
                     val at=44100L*i+11025L
@@ -929,12 +1052,12 @@ class ReplacementPanel(
             if(rendering || !usable())return@setOnClickListener
             discard();val index=list.selectedItemPosition
             if(index !in kits.indices)return@setOnClickListener
-            val preset=kits[index];setRendering(true)
+            val preset=kits[index];val renderedPlan=plan;val exactMode=lock.isChecked;setRendering(true)
             message.text="Rendering "+preset.name+" • compensating sample attack delay..."
             val expected=revision
             worker("SFZ drum preview",{cancelled->
                 val mapping=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
-                val events=mapping.render(input.events)
+                val events=mapping.render(renderedPlan.events())
                 val dest=File(activity.cacheDir,"drum-replacement-"+java.util.UUID.randomUUID()+".wav")
                 val sampled=if(input.residual!=null)File(activity.cacheDir,"drum-residual-samples-"+java.util.UUID.randomUUID()+".wav") else dest
                 try{
@@ -942,13 +1065,14 @@ class ReplacementPanel(
                         com.musicstudiopro.sfz.SfizzEngine.renderAligned(file,events,frames,sampled,reference?:sourceProfile.bpm,cancelled)
                     }
                     input.residual?.let{DrumResidualReplacement.compose(original,sampled,dest,it,cancelled)}
-                    val replaced=DrumRhythmAlignment.analyze(dest,cancelled)
+                    val replaced=if(input.residual!=null)DrumRhythmAlignment.analyze(dest,cancelled)
+                        else DrumRhythmAlignment.analyze(dest,id,cancelled)
                     val report=DrumRhythmAlignment.compare(sourceProfile,replaced,reference)
                     // A long unchanged residual cannot mask a failed edit:
                     // check each eligible hit against the separately rendered
                     // samples, in addition to the full composite comparison.
-                    val residualVerified=input.residual?.let{plan->
-                        val wet=DrumRhythmAlignment.analyze(sampled,cancelled)
+                    val wet=if(input.residual!=null)DrumRhythmAlignment.analyze(sampled,cancelled) else replaced
+                    val residualVerified=input.residual?.let{safe->
                         fun near(onsets:LongArray,frame:Long):Boolean{
                             val index=onsets.binarySearch(frame)
                             if(index>=0)return true
@@ -957,12 +1081,20 @@ class ReplacementPanel(
                                 kotlin.math.abs(it-frame)<=882L
                             }
                         }
-                        plan.windows.all{window->
-                            near(wet.onsets,window.hit.frame)&&near(replaced.onsets,window.hit.frame)
+                        safe.windows.indices.all{index->
+                            val anchor=renderedPlan.anchors[index]
+                            near(wet.onsets,anchor)&&near(replaced.onsets,anchor)
                         }
                     }?:true
-                    require(residualVerified){"One or more isolated residual hits could not be aligned. Original residual retained."}
-                    DrumCandidate(dest,report,!mapping.title.startsWith("General MIDI"))
+                    val audible=if(input.residual!=null)wet.onsets else replaced.onsets
+                    val allAudible=DrumHitTiming.allAnchorsAudible(renderedPlan.anchors,audible)
+                    val allScheduled=renderedPlan.missing==0&&renderedPlan.extra==0&&renderedPlan.lockedCount==renderedPlan.hits.size
+                    val lockVerified=residualVerified&&(!exactMode||(allScheduled&&allAudible))
+                    val lockDetail=(if(!residualVerified)"An isolated residual hit failed its safety check. Original retained. " else "")+
+                        (if(!exactMode)"Manual timing mode; independent rhythm check still required."
+                    else "Exact mode: "+(if(allScheduled)"all detected original attacks assigned at exact timestamps" else "unassigned attacks or unmatched triggers remain")+
+                        "; "+(if(allAudible)"every anchor has a measured audio hit within 20 ms" else "one or more original anchors lack an audible match within 20 ms")+".")
+                    DrumCandidate(dest,report,!mapping.title.startsWith("General MIDI"),audible,lockVerified,lockDetail)
                 }catch(e:Throwable){dest.delete();throw e}
                 finally{if(sampled!=dest)sampled.delete()}
             },{error->
@@ -973,11 +1105,12 @@ class ReplacementPanel(
                 val wav=result.wav
                 if(!dialog.isShowing || disposed || expected!=revision || index!=list.selectedItemPosition){wav.delete();return@worker}
                 candidateDrum=wav;renderedIndex=index
-                approved=result.report.passed&&result.mappingVerified
+                approved=result.report.passed&&result.mappingVerified&&result.lockVerified
                 apply.isEnabled=approved
-                timingReport.text=result.report.describe()
+                timingReport.text=result.report.describe()+"\n"+result.lockDetail
+                timeline.setTimeline(plan,result.actual)
                 message.text=when{
-                    !result.report.passed -> "Rhythm check did not pass. Compare original/replaced with A/B; original drums kept. Try another kit or correct the mapping."
+                    !result.report.passed || !result.lockVerified -> "Rhythm check did not pass. Use the diagram to review missing/shifted hits, drag to correct, or select a compatible kit. Original drums kept."
                     !result.mappingVerified -> "Timing check passed. Audition and confirm this kit’s MIDI Note Mapping, then preview again."
                     else -> "Timing check passed. Use A/B at the same position to compare; apply only if satisfied."
                 }
@@ -996,7 +1129,7 @@ class ReplacementPanel(
             if(rendering || !usable() || !approved || id !in drumRoute.drumIds(wholeMode) || renderedIndex!=list.selectedItemPosition || !AlignedWav.valid(wav,44100,frames))return@setOnClickListener
             if(runCatching{invalidateApprovedExport()}.isFailure){message.text="Cannot invalidate previous approved export";return@setOnClickListener}
             stopPlayback();sfzDrums.remove(id)?.wav?.delete()
-            sfzDrums[id]=AppliedDrum(original,wav,kits[renderedIndex].name);candidateDrum=null
+            sfzDrums[id]=AppliedDrum(original,wav,kits[renderedIndex].name);appliedHitPlans[id]=plan;candidateDrum=null
             if(id in originals)session.keepOriginal(id)
             persistChoices();invalidatePreview();refresh();dialog.dismiss()
             status("SFZ "+DrumStemPolicy.label(id)+" applied to the selected drum mode. Original audio retained.")
@@ -1062,8 +1195,8 @@ class ReplacementPanel(
         val engine=ReplacementMixEngine(activity.applicationContext)
         val dry=engine.render(original,emptyMap(),frames,cancelled)
         val wet=engine.render(active,selection,frames,cancelled)
-        val source=DrumRhythmAlignment.analyze(dry,cancelled)
-        val replaced=if(wet==dry)source else DrumRhythmAlignment.analyze(wet,cancelled)
+        val source=DrumRhythmAlignment.analyze(dry,"drums",cancelled)
+        val replaced=if(wet==dry)source else DrumRhythmAlignment.analyze(wet,"drums",cancelled)
         // These mixes are managed, content-addressed FullTrackRenderer cache
         // files, possibly referenced by an existing export; do not delete.
         return DrumFamilyPreview(dry,wet,DrumRhythmAlignment.compare(source,replaced,reference))

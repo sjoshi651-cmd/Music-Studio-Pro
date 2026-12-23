@@ -41,9 +41,9 @@ internal object EgmdDrumTranscriber {
         val tempo=DrumRhythmAlignment.validBpm(referenceBpm)?:profile.bpm
         val model=BundledAssetCache.get(context,"models/oaf_drums.onnx",File(context.cacheDir,"egmd-oaf-drums.onnx"),cancelled)
         require(digest(model,cancelled)==MODEL_SHA) {"E-GMD model checksum mismatch"}
-        val folder=File(context.filesDir,if(stemId=="drums")"drum-midi-v2" else "drum-midi-v3");check(folder.isDirectory||folder.mkdirs())
+        val folder=File(context.filesDir,if(stemId=="drums_residual")"drum-midi-v3" else "drum-midi-v4");check(folder.isDirectory||folder.mkdirs())
         // Cache is keyed by original drum bytes, model identity and timing policy.
-        val dest=File(folder,digest(source,cancelled)+"-"+MODEL_SHA.take(12)+(if(stemId=="drums")"-v2-" else "-v3-"+stemId+"-")+(tempo?.times(1000)?.roundToInt()?:0)+".mid")
+        val dest=File(folder,digest(source,cancelled)+"-"+MODEL_SHA.take(12)+(if(stemId=="drums_residual")"-v3-" else "-v4-")+stemId+"-"+(tempo?.times(1000)?.roundToInt()?:0)+".mid")
         if(dest.isFile){
             if(runCatching{DrumMidi.read(dest,frames).all{it.note in allowed}}.getOrDefault(false))return dest
             check(dest.delete()) {"Cannot repair incomplete drum transcription cache"}

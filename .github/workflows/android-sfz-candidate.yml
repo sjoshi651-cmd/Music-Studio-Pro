@@ -1,4 +1,4 @@
-name: Android v1.2.1 Independent Cloud Revisions signed update candidate
+name: Android v1.2.2 Exact Drum Hit Timeline signed update candidate
 on:
   push:
     branches: [android-sfz-drum-favorites]
@@ -63,9 +63,10 @@ jobs:
           set -euo pipefail
           p="$RUNNER_TEMP/drumsep-core"
           mkdir -p "$p" runtime-diagnostics
-          kotlinc -jvm-target 17 app/src/main/java/com/musicstudiopro/replacement/AlignedWav.kt app/src/main/java/com/musicstudiopro/sfz/DrumMidi.kt app/src/main/java/com/musicstudiopro/sfz/DrumRhythmAlignment.kt app/src/main/java/com/musicstudiopro/sfz/DrumStemRouting.kt app/src/main/java/com/musicstudiopro/sfz/DrumResidualReplacement.kt .github/scripts/verify-drumsep-routing.kt -include-runtime -d "$p/verify.jar"
+          kotlinc -jvm-target 17 app/src/main/java/com/musicstudiopro/replacement/AlignedWav.kt app/src/main/java/com/musicstudiopro/sfz/DrumMidi.kt app/src/main/java/com/musicstudiopro/sfz/DrumRhythmAlignment.kt app/src/main/java/com/musicstudiopro/sfz/DrumStemRouting.kt app/src/main/java/com/musicstudiopro/sfz/DrumResidualReplacement.kt app/src/main/java/com/musicstudiopro/sfz/DrumHitTiming.kt .github/scripts/verify-drumsep-routing.kt -include-runtime -d "$p/verify.jar"
           java -jar "$p/verify.jar" "$p/fixtures" | tee runtime-diagnostics/drumsep-core.txt
           grep -q 'DRUMSEP_EXCLUSIVE_ROUTING_AND_RESIDUAL PASS' runtime-diagnostics/drumsep-core.txt
+          grep -q 'DRUM_HIT_TIMELINE_EXACT_INTERVALS PASS' runtime-diagnostics/drumsep-core.txt
 
       - name: Install Python dependencies
         run: |
@@ -238,6 +239,7 @@ jobs:
         run: |
           test "${{ steps.egmd_parity.outcome }}" = success
           grep -q 'DRUMSEP_EXCLUSIVE_ROUTING_AND_RESIDUAL PASS' runtime-diagnostics/drumsep-core.txt
+          grep -q 'DRUM_HIT_TIMELINE_EXACT_INTERVALS PASS' runtime-diagnostics/drumsep-core.txt
 
       - name: Require exact fresh runtime tests before signed packaging
         run: |
@@ -254,6 +256,7 @@ jobs:
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","sfizzCompensatesSampleDelayAndRetainsLength"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","drumModesNeverMixParentAndChildren"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","isolatedDrumClassesAndResidualKeepOriginalRegions"),
+              ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","hitTimelineManualDragExactLockAndNativeRender"),
               ("com.musicstudiopro.PortableProjectStoreRuntimeTest","originalAudioArchiveRoundTripAndConflictProtection"),
               ("com.musicstudiopro.PortableProjectStoreRuntimeTest","cloudRevisionsOpenIndependentlyAndPreserveOlderCopies")
           }
@@ -383,7 +386,7 @@ jobs:
           test "$(grep -c '^Signer #[0-9]* certificate SHA-1 digest:' "$RUNNER_TEMP/apk-signature.txt")" -eq 1
           sha256sum app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/final-apk-sha256.txt"
           grep -iFx 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab' "$RUNNER_TEMP/apk-signature.txt"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='15' versionName='1.2.1'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='16' versionName='1.2.2'"
           git rev-parse HEAD > "$RUNNER_TEMP/final-apk-source-commit.txt"
           cat "$RUNNER_TEMP/final-apk-sha256.txt" "$RUNNER_TEMP/final-apk-source-commit.txt"
 
@@ -470,7 +473,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.2.1-Android-Cloud-Revisions-signed-candidate-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.2.2-Android-Exact-Drum-Hits-signed-candidate-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:

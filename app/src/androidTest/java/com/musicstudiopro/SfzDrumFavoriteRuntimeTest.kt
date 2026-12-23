@@ -349,4 +349,69 @@ class SfzDrumFavoriteRuntimeTest {
             assertFalse(cancelled.exists())
         }finally{dir.deleteRecursively()}
     }
+    @Test fun hitTimelineManualDragExactLockAndNativeRender(){
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val context=instrumentation.targetContext
+        val dir=File(context.cacheDir,"hit-editor-"+UUID.randomUUID());assertTrue(dir.mkdir())
+        try{
+            val frames=88200
+            val times=listOf(5000,18300,33700,51000,75300)
+            val original=File(dir,"original.wav")
+            rhythmFixture(original,frames,times.map{it to 22000})
+            val source=DrumRhythmAlignment.analyze(original,"snare")
+            assertEquals(times.size,source.onsets.size)
+            val partial=listOf(DrumMidi.Event(source.onsets[0]+300,38,105,true),DrumMidi.Event(source.onsets[2]+400,38,72,true))
+            val locked=DrumHitTiming.prepare(source,partial,"snare").lock()
+            assertEquals(0,locked.missing)
+            assertEquals(times.size,locked.lockedCount)
+            assertEquals(3,locked.hits.count{it.recovered})
+            assertArrayEquals(source.onsets,locked.events().filter{it.on}.map{it.frame}.toLongArray())
+            assertEquals(105,locked.hits.first().velocity)
+            val changed=locked.move(locked.hits.first().id,locked.hits.first().frame+2205)
+            assertEquals(locked.hits.first().frame+2205,changed.hits.first().frame)
+            assertArrayEquals(source.onsets,changed.lock().events().filter{it.on}.map{it.frame}.toLongArray())
+
+            // Dispatch actual touch gestures to the Android View. Drag one
+            // shifted SFZ trigger onto the exact green original attack.
+            instrumentation.runOnMainSync{
+                var edited=changed
+                val view=DrumHitTimelineView(context,changed,{id,frame,anchor->edited=edited.move(id,frame,anchor)}){_,_->}
+                val density=context.resources.displayMetrics.density
+                val w=(480*density).toInt()
+                view.layout(0,0,w,(176*density).toInt())
+                view.setWindow(0,44100)
+                fun x(f:Long)=13*density+(w-26*density)*f/44100f
+                fun event(action:Int,px:Float,y:Float){
+                    val motion=android.view.MotionEvent.obtain(0L,10L,action,px,y*density,0)
+                    try{assertTrue(view.onTouchEvent(motion))}finally{motion.recycle()}
+                }
+                val hit=changed.hits.first()
+                event(android.view.MotionEvent.ACTION_DOWN,x(hit.frame),83f)
+                event(android.view.MotionEvent.ACTION_MOVE,x(source.onsets.first()),83f)
+                event(android.view.MotionEvent.ACTION_UP,x(source.onsets.first()),83f)
+                assertEquals(source.onsets.first(),edited.hits.first().frame)
+                assertEquals(locked.hits.first().velocity,edited.hits.first().velocity)
+                view.setTimeline(edited,longArrayOf(source.onsets.first()+440))
+                event(android.view.MotionEvent.ACTION_DOWN,x(source.onsets.first()+440),131f)
+                event(android.view.MotionEvent.ACTION_MOVE,x(source.onsets.first()),131f)
+                event(android.view.MotionEvent.ACTION_UP,x(source.onsets.first()),131f)
+                assertEquals(source.onsets.first()-440,edited.hits.first().frame)
+            }
+            // The trigger times actually reach the native SFZ engine.
+            rhythmFixture(File(dir,"sample.wav"),10000,listOf(1323 to 24000))
+            val kit=File(dir,"snare.sfz")
+            kit.writeText("<region> key=38 sample=sample.wav loop_mode=one_shot")
+            val wav=File(dir,"corrected.wav")
+            SfizzEngine.renderAligned(kit,locked.events(),frames.toLong(),wav,198.6)
+            val audible=DrumRhythmAlignment.analyze(wav,"snare")
+            assertTrue(AlignedWav.valid(wav,44100,frames.toLong()))
+            assertTrue(DrumHitTiming.allAnchorsAudible(source.onsets,audible.onsets))
+            val report=DrumRhythmAlignment.compare(source,audible,198.6)
+            assertTrue(report.describe(),report.passed)
+            val wrong=File(dir,"wrong.wav")
+            SfizzEngine.renderAligned(kit,changed.events(),frames.toLong(),wrong,198.6)
+            assertFalse(DrumHitTiming.allAnchorsAudible(source.onsets,DrumRhythmAlignment.analyze(wrong,"snare").onsets))
+        }finally{dir.deleteRecursively()}
+    }
+
 }
