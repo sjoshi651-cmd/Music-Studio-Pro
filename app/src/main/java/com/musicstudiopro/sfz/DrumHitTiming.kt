@@ -62,15 +62,89 @@ internal object DrumHitTiming {
             "\nRecovered isolated hits: "+hits.count{it.recovered}+
             (if(residual)" • only safe isolated residual windows are editable." else "")
     }
-    fun allAnchorsAudible(anchors:LongArray,measured:LongArray):Boolean{
-        if(anchors.isEmpty())return false
-        var j=0
-        for(target in anchors){
-            while(j<measured.size&&measured[j]<target-882L)j++
-            if(j>=measured.size||measured[j]>target+882L)return false
-            j++
+    data class Differences(val missing:LongArray,val extra:LongArray,val shifted:LongArray)
+    /** Ordered, one-to-one acoustic matches. Never count the same measured
+     * hit twice, including fast rolls. The 20 ms criterion is unchanged. */
+    fun differences(anchors:LongArray,measured:LongArray):Differences{
+        val missing=ArrayList<Long>();val extra=ArrayList<Long>();val shifted=ArrayList<Long>()
+        var i=0;var j=0
+        while(i<anchors.size&&j<measured.size){
+            val a=anchors[i];val b=measured[j]
+            when {
+                b<a-882L->{extra.add(b);j++}
+                b>a+882L->{missing.add(a);i++}
+                else->{if(abs(b-a)>352L)shifted.add(a);i++;j++}
+            }
         }
-        return true
+        while(i<anchors.size)missing.add(anchors[i++])
+        while(j<measured.size)extra.add(measured[j++])
+        return Differences(missing.toLongArray(),extra.toLongArray(),shifted.toLongArray())
+    }
+    fun mayManuallyConfirm(plan:Plan,report:DrumRhythmAlignment.Report,mappingVerified:Boolean,exactMode:Boolean):Boolean=
+        mappingVerified&&!plan.residual&&report.manualEligible&&
+            (!exactMode||(plan.missing==0&&plan.extra==0&&plan.lockedCount==plan.hits.size))
+
+    fun allAnchorsAudible(anchors:LongArray,measured:LongArray):Boolean=
+        anchors.isNotEmpty()&&differences(anchors,measured).missing.isEmpty()
+
+    data class VerifiedAudio(val profile:DrumRhythmAlignment.Profile,val secondary:Int)
+    /** Rescue quieter *measured* local attacks near unmatched source anchors.
+     * Strong detected extras are retained. A nearby tail/peak already counted
+     * for another attack cannot become a second verification hit. */
+    fun verifyAudio(anchors:LongArray,measured:DrumRhythmAlignment.Profile):VerifiedAudio{
+        if(measured.weakOnsets.isEmpty()||measured.onsets.isEmpty())return VerifiedAudio(measured,0)
+        val missing=differences(anchors,measured.onsets).missing
+        if(missing.isEmpty())return VerifiedAudio(measured,0)
+        val accepted=java.util.TreeSet<Long>().apply{measured.onsets.forEach{add(it)}}
+        var rescued=0
+        for(a in missing){
+            val weak=measured.weakOnsets
+            var i=weak.binarySearch(a-882L).let{if(it>=0)it else -it-1}
+            var best:Long?=null
+            while(i<weak.size&&weak[i]<=a+882L){
+                val b=weak[i++]
+                // An independent peak must be separated by >10ms from
+                // accepted peaks; close overlapping flams remain unverified.
+                val lo=accepted.floor(b);val hi=accepted.ceiling(b)
+                if((lo==null||b-lo>441L)&&(hi==null||hi-b>441L)&&
+                    (best==null||abs(b-a)<abs(best-a)))best=b
+            }
+            if(best!=null){accepted.add(best);rescued++}
+        }
+        if(rescued==0)return VerifiedAudio(measured,0)
+        return VerifiedAudio(measured.copy(onsets=accepted.toLongArray(),strengths=FloatArray(0)),rescued)
+    }
+    /** Explicit repair: remove unassigned/duplicate triggers and recover
+     * missed schedule entries only when the isolated class is unambiguous.
+     * No original anchors are removed, no multi-voice class is guessed. */
+    fun repairSchedule(plan:Plan,profile:DrumRhythmAlignment.Profile,id:String):Plan{
+        if(plan.residual)return plan
+        val allowed=DrumStemPolicy.notes(id)
+        val sorted=plan.hits.filter{it.original!=null}.sortedWith(compareBy<Hit>{it.recovered}.thenByDescending{it.velocity})
+        val keep=sorted.distinctBy{it.original to it.note}.map{it.copy(frame=requireNotNull(it.original))}.toMutableList()
+        if(allowed.size==1){
+            val note=allowed.single()
+            val assigned=keep.mapNotNull{it.original}.toHashSet()
+            val peak=profile.strengths.sorted().let{if(it.isEmpty())1f else it[(it.lastIndex*0.90).toInt()].coerceAtLeast(1e-8f)}
+            val typical=keep.map{it.velocity}.sorted().let{if(it.isEmpty())85 else it[it.size/2]}
+            var next=(plan.hits.maxOfOrNull{it.id}?:-1)+1
+            for((i,a) in plan.anchors.withIndex())if(a !in assigned&&keep.size<250000){
+                val v=if(profile.strengths.size==plan.anchors.size)(typical*sqrt((strength(profile,i)/peak).coerceIn(0.01f,1.8f))).roundToInt().coerceIn(1,127) else typical
+                keep.add(Hit(next++,a,note,v,a,true))
+            }
+        }
+        if(keep.isEmpty())return plan
+        return plan.copy(hits=keep.sortedWith(compareBy<Hit>{it.frame}.thenBy{it.id}))
+    }
+    /** One bounded velocity retry for unverified attacks. Timing, note, and
+     * all other velocities stay unchanged. Re-render and measure again. */
+    fun correctVelocity(plan:Plan,missing:LongArray):Plan{
+        if(plan.residual||missing.isEmpty())return plan
+        val need=missing.toHashSet()
+        return plan.copy(hits=plan.hits.map{h->
+            if(h.original!=null&&h.original in need)h.copy(velocity=(h.velocity+minOf(12,maxOf(3,(h.velocity*0.20).roundToInt()))).coerceAtMost(127))
+            else h
+        })
     }
     fun nearest(sorted:LongArray,frame:Long):Int?{
         if(sorted.isEmpty())return null

@@ -19,6 +19,7 @@ internal class DrumHitTimelineView(context:Context,initial:DrumHitTiming.Plan,
     private var plan=initial
     private var actual=LongArray(0)
     private var actualReady=false
+    private var missingAudio=LongArray(0)
     private var starts=0L
     private var span=minOf(plan.frames,88200L)
     private var selectedId:Int?=null
@@ -35,6 +36,7 @@ internal class DrumHitTimelineView(context:Context,initial:DrumHitTiming.Plan,
     private val plotRight get()=(width-dp(13f)).coerceAtLeast(plotLeft+1)
     fun setTimeline(newPlan:DrumHitTiming.Plan,measured:LongArray?=null){
         plan=newPlan;actual=measured?:LongArray(0);actualReady=measured!=null
+        missingAudio=if(measured!=null)DrumHitTiming.differences(plan.anchors,actual).missing else LongArray(0)
         if(selectedId!=null&&plan.hits.none{it.id==selectedId})selectedId=null
         invalidate()
     }
@@ -43,7 +45,8 @@ internal class DrumHitTimelineView(context:Context,initial:DrumHitTiming.Plan,
         starts=start.coerceIn(0L,(plan.frames-span).coerceAtLeast(0))
         invalidate()
     }
-    fun selectHit(id:Int?){selectedId=id;invalidate()}
+    fun selectHit(id:Int?){selectedId=id;sourceSelected=plan.hits.firstOrNull{it.id==id}?.original;invalidate()}
+    fun focus(frame:Long?,id:Int?){sourceSelected=frame;selectedId=id;invalidate()}
     private fun x(frame:Long)=plotLeft+(frame-starts).toDouble().div(span).toFloat()*(plotRight-plotLeft)
     private fun frame(x:Float)=(starts+((x-plotLeft)/(plotRight-plotLeft)*span).roundToLong()).coerceIn(0,plan.frames-1)
     private fun visible(f:Long)=f>=starts&&f<=starts+span
@@ -87,6 +90,13 @@ internal class DrumHitTimelineView(context:Context,initial:DrumHitTiming.Plan,
             if(h.id!=drag)marker(c,h.frame,83f,if(h.original==null)Color.rgb(242,113,113) else blue,h.id==selectedId)
         }
         range(actual){f->marker(c,f,131f,gold)}
+        // Red crosses below the audio lane denote missing verification, not
+        // synthetic audio onsets. Makes Next mismatch visible at any zoom.
+        range(missingAudio){f->
+            val px=x(f);paint.color=Color.rgb(242,113,113);paint.strokeWidth=dp(2f)
+            c.drawLine(px-dp(3f),dp(139f),px+dp(3f),dp(145f),paint)
+            c.drawLine(px+dp(3f),dp(139f),px-dp(3f),dp(145f),paint)
+        }
         if(drag!=null)marker(c,dragTo,if(dragActual)131f else 83f,Color.WHITE,true)
         c.restore()
         for(j in 0..4){

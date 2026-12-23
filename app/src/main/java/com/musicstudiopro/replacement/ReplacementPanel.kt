@@ -97,7 +97,7 @@ class ReplacementPanel(
     private var finalMix: File? = null
     // Rendered, session-only audio. The immutable project's SF2 recipes and
     // original stem files are never rewritten to represent an SFZ instrument.
-    internal data class AppliedDrum(val source:File,val wav:File,val name:String)
+    internal data class AppliedDrum(val source:File,val wav:File,val name:String,val manualReview:Boolean=false)
     internal data class DrumTransfer(val applied:Map<String,AppliedDrum>,val preferWhole:Boolean,val drumGroup:Set<String>,val hitPlans:Map<String,DrumHitTiming.Plan> = emptyMap()){
         fun discard(){applied.values.forEach{it.wav.delete()}}
     }
@@ -162,6 +162,8 @@ class ReplacementPanel(
             "DrumSep individual stems active. Whole drum choice retained but not mixed.")
     }
 
+    private data class GroupApproval(val ids:Set<String>,val dry:File,val wet:File)
+    private var groupApproval:GroupApproval?=null
     private var revision = 0L
     private val progressText = android.widget.TextView(activity).apply { textSize=15f }
     private val cancelButton = Button(activity).apply {
@@ -235,6 +237,7 @@ class ReplacementPanel(
     private fun usable() = !disposed && job?.isActive != true && canStart()
 
     private fun invalidatePreview() {
+        groupApproval=null
         revision++
         finalMix = null
         stopPlayback()
@@ -264,7 +267,7 @@ class ReplacementPanel(
             for(id in drumIds){
                 val replacement=sfzDrums[id]
                 val label=DrumStemPolicy.label(id)
-                rows.addView(TextView(activity).apply{text=label+": "+(replacement?.name?:"Original")})
+                rows.addView(TextView(activity).apply{text=label+": "+(replacement?.name?:"Original")+(if(replacement?.manualReview==true)" — manually confirmed; rhythm warning remains" else "")})
                 button(rows,if(replacement==null)"AI Drum Transcription / SFZ — "+label else "Change SFZ Drum Kit — "+label){chooseDrumKit(id)}
                 if(replacement!=null){
                     button(rows,"A/B current "+label){
@@ -285,6 +288,9 @@ class ReplacementPanel(
                 })
             }
             button(rows,"Preview all active drums together (Original / Replaced A/B)"){previewDrumFamily()}
+            val includedDrums=logicalIncluded().intersect(drumIds)
+            if(includedDrums.size>1&&includedDrums!=drumIds)
+                button(rows,"Preview only drums included in final mix (A/B)"){previewDrumFamily(includedDrums)}
             button(rows,"Include selected drum kits in final mix",drumIds.any{it in sfzDrums}){
                 if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
                 drumIds.forEach{drumRoute.setIncluded(wholeMode,included,it,true)}
@@ -779,7 +785,8 @@ class ReplacementPanel(
     }
 
     private data class DrumCandidate(val wav:File,val report:DrumRhythmAlignment.Report,val mappingVerified:Boolean,
-        val actual:LongArray,val lockVerified:Boolean,val lockDetail:String)
+        val actual:LongArray,val lockVerified:Boolean,val lockDetail:String,val manualEligible:Boolean,
+        val differences:DrumHitTiming.Differences,val secondaryCount:Int,val primaryMatched:Int,val primaryReliable:Boolean)
 
     private data class DrumInput(val kits:List<com.musicstudiopro.sfz.SfzPackStore.Preset>,
         val profile:DrumRhythmAlignment.Profile,val timeline:DrumHitTiming.Plan,val residual:DrumResidualReplacement.Plan?)
@@ -901,9 +908,18 @@ class ReplacementPanel(
         root.addView(addHit);root.addView(removeHit)
         val resetHits=Button(activity).apply{text="Reset hit timing to original"}
         root.addView(resetHits)
+        val autoFix=Button(activity).apply{text="Auto fix missing & extra triggers";visibility=if(plan.residual)android.view.View.GONE else android.view.View.VISIBLE}
+        val velocityFix=Button(activity).apply{text="Auto velocity correction — unverified hits";isEnabled=false;visibility=if(plan.residual)android.view.View.GONE else android.view.View.VISIBLE}
+        val nextMismatch=Button(activity).apply{text="Next mismatched hit"}
+        root.addView(autoFix);root.addView(velocityFix);root.addView(nextMismatch)
         val playButton=Button(activity).apply{text="Preview selected kit"}
         val apply=Button(activity).apply{text="Apply selected drum kit";isEnabled=false}
-        root.addView(playButton);root.addView(apply)
+        root.addView(playButton)
+        val review=CheckBox(activity).apply{
+            text="I compared Original / Replaced (A/B). Accept this rhythm warning and keep original available for Undo."
+            visibility=android.view.View.GONE
+        }
+        root.addView(review);root.addView(apply)
         val controls=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL};root.addView(controls)
         val dialog=AlertDialog.Builder(activity).setTitle("SFZ Drum Kit Library — "+DrumStemPolicy.label(id)).setView(android.widget.ScrollView(activity).apply{addView(root)})
             .setNegativeButton("Close",null).create()
@@ -911,6 +927,9 @@ class ReplacementPanel(
         var renderedIndex=-1
         var rendering=false
         var approved=false
+        var manualEligible=false
+        var measuredDiff:DrumHitTiming.Differences?=null
+        var mismatchCursor=-1L
         var mappingWav:File?=null
         val context=activity.applicationContext
         fun mappingSummary(){
@@ -926,13 +945,26 @@ class ReplacementPanel(
         fun discard(){
             stopPlayback();controls.removeAllViews()
             candidateDrum?.delete();candidateDrum=null;mappingWav?.delete();mappingWav=null
-            renderedIndex=-1;approved=false;apply.isEnabled=false;timingReport.text=baseline
+            renderedIndex=-1;approved=false;manualEligible=false;measuredDiff=null;mismatchCursor=-1
+            review.isChecked=false;review.visibility=android.view.View.GONE
+            apply.isEnabled=false;apply.text="Apply selected drum kit";velocityFix.isEnabled=false;timingReport.text=baseline
             timeline.setTimeline(plan);editInfo.text=plan.describe()
+            if(selectedHit!=null&&plan.hits.none{it.id==selectedHit}){
+                selectedHit=null;selectedAnchor=null;timeline.focus(null,null);selectionInfo.text="Select a hit"
+            }
         }
         fun setRendering(value:Boolean){
             rendering=value;list.isEnabled=!value;playButton.isEnabled=!value
             mappingButton.isEnabled=!value;auditionMapping.isEnabled=!value
             timeline.isEnabled=!value;lock.isEnabled=!value;addHit.isEnabled=!value;removeHit.isEnabled=!value;resetHits.isEnabled=!value
+            autoFix.isEnabled=!value;nextMismatch.isEnabled=!value
+            velocityFix.isEnabled=!value&&measuredDiff?.missing?.isNotEmpty()==true
+            review.isEnabled=!value
+            apply.isEnabled=!value&&(approved||(manualEligible&&review.isChecked))
+        }
+        review.setOnCheckedChangeListener{_,checked->
+            apply.isEnabled=!rendering&&(approved||(manualEligible&&checked))
+            apply.text=if(manualEligible&&checked)"Apply selected drum kit — manually confirmed" else "Apply selected drum kit"
         }
         var suppressLock=false
         fun changed(note:String){
@@ -980,7 +1012,49 @@ class ReplacementPanel(
             if(rendering||!usable()||plan.residual)return@setOnClickListener
             if(i==null){message.text="Tap a blue SFZ trigger first.";return@setOnClickListener}
             if(plan.hits.size<=1){message.text="Keep at least one trigger, or close and keep the original.";return@setOnClickListener}
-            plan=plan.remove(i);selectedHit=null;timeline.selectHit(null);changed("Selected replacement trigger removed.")
+            plan=plan.remove(i);selectedHit=null;selectedAnchor=null;timeline.focus(null,null);selectionInfo.text="Select a hit";changed("Selected replacement trigger removed.")
+        }
+        autoFix.setOnClickListener{
+            if(rendering||!usable()||plan.residual)return@setOnClickListener
+            val old=plan
+            val repaired=DrumHitTiming.repairSchedule(old,sourceProfile,id)
+            if(repaired.hits==old.hits){
+                message.text=if(old.missing>0)"Unassigned original hits need the correct drum class; select a green hit and Add Hit. Multi-voice class is never guessed." else
+                    "No missing/extra triggers to repair. If some audio attacks are unverified after Preview, try Auto Velocity Correction."
+                return@setOnClickListener
+            }
+            plan=repaired
+            suppressLock=true;lock.isChecked=true;suppressLock=false
+            changed("Schedule corrected: "+(old.extra-plan.extra)+" unassigned triggers removed; "+(old.missing-plan.missing)+" missing original attacks assigned. "+plan.missing+" still need review. Original timestamps unchanged.")
+            playButton.performClick()
+        }
+        velocityFix.setOnClickListener{
+            if(rendering||!usable()||plan.residual)return@setOnClickListener
+            val diff=measuredDiff?:return@setOnClickListener
+            val corrected=DrumHitTiming.correctVelocity(plan,diff.missing)
+            val count=plan.hits.zip(corrected.hits).count{(a,b)->a.velocity!=b.velocity}
+            if(count==0){message.text="No eligible velocity changes. Try another kit or compare A/B for manual confirmation.";return@setOnClickListener}
+            plan=corrected
+            changed("Adjusted velocity of "+count+" unverified hits (one bounded retry). Timing and other velocities unchanged.")
+            playButton.performClick()
+        }
+        nextMismatch.setOnClickListener{
+            if(rendering||!usable())return@setOnClickListener
+            val assigned=plan.assigned
+            val pending=plan.anchors.filter{it !in assigned}.map{it to "No assigned trigger"}+
+                plan.hits.filter{it.original==null}.map{it.frame to "Extra trigger"}+
+                plan.hits.filter{it.original!=null&&it.original!=it.frame}.map{it.original!! to "Shifted trigger"}+
+                (measuredDiff?.let{d->d.missing.map{it to "No verified audio hit within 20 ms"}+
+                    d.extra.map{it to "Extra measured audio hit"}+d.shifted.map{it to "Audio timing difference over 8 ms"}}?:emptyList())
+            val ordered=pending.sortedBy{it.first}.distinctBy{it.first}
+            if(ordered.isEmpty()){message.text=if(measuredDiff==null)"No schedule mismatch. Preview the kit to verify rendered audio." else "No mismatch in this timeline.";return@setOnClickListener}
+            val target=ordered.firstOrNull{it.first>mismatchCursor}?:ordered.first()
+            mismatchCursor=target.first
+            val hit=plan.hits.firstOrNull{it.original==target.first}?:plan.hits.firstOrNull{it.frame==target.first}
+            selectedAnchor=target.first.takeIf{plan.anchors.binarySearch(it)>=0};selectedHit=hit?.id
+            jumpTo((target.first-windowSize/2).coerceAtLeast(0))
+            timeline.focus(selectedAnchor,selectedHit)
+            selectionInfo.text=target.second+" at "+String.format(java.util.Locale.US,"%.4f s",target.first/44100.0)+" • "+(ordered.indexOf(target)+1)+"/"+ordered.size
         }
         auditionMapping.setOnClickListener{
             if(rendering||!usable())return@setOnClickListener
@@ -1065,9 +1139,16 @@ class ReplacementPanel(
                         com.musicstudiopro.sfz.SfizzEngine.renderAligned(file,events,frames,sampled,reference?:sourceProfile.bpm,cancelled)
                     }
                     input.residual?.let{DrumResidualReplacement.compose(original,sampled,dest,it,cancelled)}
-                    val replaced=if(input.residual!=null)DrumRhythmAlignment.analyze(dest,cancelled)
+                    val independentlyMeasured=if(input.residual!=null)DrumRhythmAlignment.analyze(dest,cancelled)
                         else DrumRhythmAlignment.analyze(dest,id,cancelled)
+                    // One-to-one secondary evidence for weak transients only.
+                    // Keep the existing residual verification strictly unchanged.
+                    val verification=if(input.residual==null)DrumHitTiming.verifyAudio(renderedPlan.anchors,independentlyMeasured)
+                        else DrumHitTiming.VerifiedAudio(independentlyMeasured,0)
+                    val replaced=verification.profile
                     val report=DrumRhythmAlignment.compare(sourceProfile,replaced,reference)
+                    val primaryReport=DrumRhythmAlignment.compare(sourceProfile,independentlyMeasured,reference)
+                    val primaryReliable=primaryReport.originalCoverage>=0.75&&primaryReport.replacementCoverage>=0.75
                     // A long unchanged residual cannot mask a failed edit:
                     // check each eligible hit against the separately rendered
                     // samples, in addition to the full composite comparison.
@@ -1094,7 +1175,10 @@ class ReplacementPanel(
                         (if(!exactMode)"Manual timing mode; independent rhythm check still required."
                     else "Exact mode: "+(if(allScheduled)"all detected original attacks assigned at exact timestamps" else "unassigned attacks or unmatched triggers remain")+
                         "; "+(if(allAudible)"every anchor has a measured audio hit within 20 ms" else "one or more original anchors lack an audible match within 20 ms")+".")
-                    DrumCandidate(dest,report,!mapping.title.startsWith("General MIDI"),audible,lockVerified,lockDetail)
+                    val mapVerified=!mapping.title.startsWith("General MIDI")
+                    val diff=DrumHitTiming.differences(renderedPlan.anchors,audible)
+                    val manual=primaryReliable&&DrumHitTiming.mayManuallyConfirm(renderedPlan,report,mapVerified,exactMode)
+                    DrumCandidate(dest,report,mapVerified,audible,lockVerified,lockDetail,manual,diff,verification.secondary,primaryReport.matched,primaryReliable)
                 }catch(e:Throwable){dest.delete();throw e}
                 finally{if(sampled!=dest)sampled.delete()}
             },{error->
@@ -1105,12 +1189,22 @@ class ReplacementPanel(
                 val wav=result.wav
                 if(!dialog.isShowing || disposed || expected!=revision || index!=list.selectedItemPosition){wav.delete();return@worker}
                 candidateDrum=wav;renderedIndex=index
-                approved=result.report.passed&&result.mappingVerified&&result.lockVerified
+                approved=result.report.passed&&result.mappingVerified&&result.lockVerified&&result.primaryReliable
+                manualEligible=!approved&&result.manualEligible
+                measuredDiff=result.differences
+                review.visibility=if(manualEligible)android.view.View.VISIBLE else android.view.View.GONE
+                review.isChecked=false
                 apply.isEnabled=approved
-                timingReport.text=result.report.describe()+"\n"+result.lockDetail
+                velocityFix.isEnabled=!plan.residual&&result.differences.missing.isNotEmpty()
+                timingReport.text=result.report.describe()+"\n"+result.lockDetail+
+                    "\nPrimary matched attacks: "+result.primaryMatched+" • secondary measured weak attacks: "+result.secondaryCount+
+                    " • unresolved audio hits (>20 ms): "+result.differences.missing.size+
+                    " • extra measured hits: "+result.differences.extra.size+
+                    "\nRed crosses = unverified audio attacks. Use Next Mismatched Hit to review."
                 timeline.setTimeline(plan,result.actual)
                 message.text=when{
-                    !result.report.passed || !result.lockVerified -> "Rhythm check did not pass. Use the diagram to review missing/shifted hits, drag to correct, or select a compatible kit. Original drums kept."
+                    manualEligible -> "Rhythm warning remains. Auto-correct velocity or review mismatches. If satisfied after A/B, explicitly tick manual confirmation below Preview to enable Apply. This is NOT a passed automatic check."
+                    !result.report.passed || !result.lockVerified || !result.primaryReliable -> "Rhythm check did not pass. Auto-fix schedule, correct velocity, review mismatches, or choose a compatible kit. Original drums kept."
                     !result.mappingVerified -> "Timing check passed. Audition and confirm this kit’s MIDI Note Mapping, then preview again."
                     else -> "Timing check passed. Use A/B at the same position to compare; apply only if satisfied."
                 }
@@ -1126,13 +1220,14 @@ class ReplacementPanel(
         }
         apply.setOnClickListener{
             val wav=candidateDrum?:return@setOnClickListener
-            if(rendering || !usable() || !approved || id !in drumRoute.drumIds(wholeMode) || renderedIndex!=list.selectedItemPosition || !AlignedWav.valid(wav,44100,frames))return@setOnClickListener
+            val manual=manualEligible&&review.isChecked
+            if(rendering || !usable() || (!approved&&!manual) || id !in drumRoute.drumIds(wholeMode) || renderedIndex!=list.selectedItemPosition || !AlignedWav.valid(wav,44100,frames))return@setOnClickListener
             if(runCatching{invalidateApprovedExport()}.isFailure){message.text="Cannot invalidate previous approved export";return@setOnClickListener}
             stopPlayback();sfzDrums.remove(id)?.wav?.delete()
-            sfzDrums[id]=AppliedDrum(original,wav,kits[renderedIndex].name);appliedHitPlans[id]=plan;candidateDrum=null
+            sfzDrums[id]=AppliedDrum(original,wav,kits[renderedIndex].name,manual);appliedHitPlans[id]=plan;candidateDrum=null
             if(id in originals)session.keepOriginal(id)
             persistChoices();invalidatePreview();refresh();dialog.dismiss()
-            status("SFZ "+DrumStemPolicy.label(id)+" applied to the selected drum mode. Original audio retained.")
+            status("SFZ "+DrumStemPolicy.label(id)+" applied "+(if(manual)"by manual A/B confirmation; rhythm warning remains." else "after automatic rhythm check.")+" Original audio retained.")
         }
         dialog.setOnDismissListener{
             if(rendering)job?.cancel()
@@ -1196,15 +1291,15 @@ class ReplacementPanel(
         val dry=engine.render(original,emptyMap(),frames,cancelled)
         val wet=engine.render(active,selection,frames,cancelled)
         val source=DrumRhythmAlignment.analyze(dry,"drums",cancelled)
-        val replaced=if(wet==dry)source else DrumRhythmAlignment.analyze(wet,"drums",cancelled)
+        val measured=if(wet==dry)source else DrumRhythmAlignment.analyze(wet,"drums",cancelled)
+        val replaced=if(wet==dry)source else DrumHitTiming.verifyAudio(source.onsets,measured).profile
         // These mixes are managed, content-addressed FullTrackRenderer cache
         // files, possibly referenced by an existing export; do not delete.
         return DrumFamilyPreview(dry,wet,DrumRhythmAlignment.compare(source,replaced,reference))
     }
 
-    private fun previewDrumFamily(){
-        val ids=drumRoute.drumIds(wholeMode)
-        if(ids.isEmpty())return
+    private fun previewDrumFamily(ids:Set<String> = drumRoute.drumIds(wholeMode)){
+        if(ids.isEmpty()||!drumRoute.drumIds(wholeMode).containsAll(ids))return
         val original=drumRoute.route(wholeMode,ids,emptyMap())
         val active=routed(ids)
         val selection=runCatching{synthesisChoices(ids)}.getOrElse{status(it.message?:"Drum group unavailable");return}
@@ -1217,8 +1312,18 @@ class ReplacementPanel(
             if(disposed||expected!=revision||!AlignedWav.valid(result.dry,44100,frames)||!AlignedWav.valid(result.wet,44100,frames))return@worker
             groupPreview.addView(TextView(activity).apply{text="Drum group timing "+(if(result.report.passed)"check passed" else "check did not pass")+"\n"+result.report.describe()})
             status(if(result.report.passed)"Drum group A/B ready. No parent/child overlap." else
-                "Drum group A/B ready; rhythm check failed. Correct or undo the individual replacements before final export.")
+                "Drum group A/B ready; rhythm warning remains. Compare both mixes, correct individual replacements or explicitly confirm an eligible combined preview.")
             play(result.wet,result.dry,groupPreview)
+            if(!result.report.passed&&result.report.manualEligible){
+                groupPreview.addView(CheckBox(activity).apply{
+                    text="I compared the combined original/replaced drums (A/B). Accept this rhythm warning for the same included tracks."
+                    setOnCheckedChangeListener{check,checked->
+                        if(disposed||revision!=expected||!usable()){if(checked)check.isChecked=false;return@setOnCheckedChangeListener}
+                        groupApproval=if(checked)GroupApproval(ids.toSet(),result.dry,result.wet) else null
+                        status(if(checked)"Combined drums manually confirmed. Preview the final mix; the rhythm warning remains." else "Combined manual confirmation cleared.")
+                    }
+                })
+            }
         }
     }
 
@@ -1234,12 +1339,17 @@ class ReplacementPanel(
         val dryDrums=if(checkFamily)drumRoute.route(wholeMode,selectedDrums,emptyMap())else emptyMap()
         val wetDrums=active.filterKeys{it in selectedDrums}
         val drumChoices=selection.filterKeys{it in selectedDrums}
+        // Only an explicit A/B confirmation for exactly these immutable group
+        // renders is accepted, and every later edit invalidates it.
+        val matchingApproval=groupApproval?.takeIf{it.ids==selectedDrums}
+        val anyManual=selectedDrums.any{sfzDrums[it]?.manualReview==true}
         invalidatePreview()
         val expected = revision
         worker("Rendering aligned full mix...", { cancelled ->
             if(checkFamily){
                 val group=renderDrumFamily(dryDrums,wetDrums,drumChoices,reference,cancelled)
-                require(group.report.passed){"Combined drum rhythm check failed. Preview all active drums (A/B), correct or undo individual choices. Original stems retained.\n"+group.report.describe()}
+                val confirmed=group.report.manualEligible&&matchingApproval!=null&&matchingApproval.dry==group.dry&&matchingApproval.wet==group.wet
+                require(group.report.passed||confirmed){"Combined drum rhythm check failed. Preview the same included drums (A/B) and confirm an eligible warning, or correct/undo individual choices. Original stems retained.\n"+group.report.describe()}
             }
             ReplacementMixEngine(activity.applicationContext).render(active, selection, frames, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
         }) { file ->
@@ -1250,7 +1360,8 @@ class ReplacementPanel(
             }
             finalMix = file
             selectionVisible = true
-            status("Full mix ready. Export WAV now or listen to any portion (optional).")
+            status(if(anyManual||matchingApproval!=null)"Full mix ready with manually confirmed rhythm warning. Original audio retained; listen before WAV export." else
+                "Full mix ready. Export WAV now or listen to any portion (optional).")
             refresh()
             play(file, null, preview)
         }

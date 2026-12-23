@@ -18,7 +18,8 @@ internal object DrumRhythmAlignment {
     private const val DUPLICATE=1764L // 40ms, only when same source anchor
     private const val MATCH=1764L // 40ms measurement window
     data class TempoWindow(val start:Long,val end:Long,val bpm:Double)
-    data class Profile(val frames:Long,val onsets:LongArray,val tempos:List<TempoWindow>,val strengths:FloatArray=FloatArray(0)) {
+    data class Profile(val frames:Long,val onsets:LongArray,val tempos:List<TempoWindow>,val strengths:FloatArray=FloatArray(0),
+                       val weakOnsets:LongArray=LongArray(0)) {
         val bpm:Double? get()=tempos.map{it.bpm}.sorted().let{if(it.isEmpty())null else it[it.size/2]}
     }
     data class Prediction(val frame:Long,val key:Int,val velocity:Int,val confidence:Float)
@@ -31,6 +32,13 @@ internal object DrumRhythmAlignment {
         // articulation accuracy. If the check fails, only A/B is offered.
         val passed get()=original.frames==replacement.frames && matched>0 &&
             originalCoverage>=0.90 && replacementCoverage>=0.90 &&
+            p90ms!=null && p90ms<=20.0 && incompatibleWindows==0 &&
+            (intervalP90ms==null||intervalP90ms<=25.0) &&
+            (firstOffsetMs==null||firstOffsetMs<=20.0)
+        // A listening override is explicitly weaker than automatic approval.
+        // Never offer it for empty, grossly shifted, or clearly tempo-mismatched audio.
+        val manualEligible get()=original.frames==replacement.frames && matched>0 &&
+            originalCoverage>=0.75 && replacementCoverage>=0.75 &&
             p90ms!=null && p90ms<=20.0 && incompatibleWindows==0 &&
             (intervalP90ms==null||intervalP90ms<=25.0) &&
             (firstOffsetMs==null||firstOffsetMs<=20.0)
@@ -125,15 +133,25 @@ internal object DrumRhythmAlignment {
         val prefix=DoubleArray(count+1)
         for(i in flux.indices)prefix[i+1]=prefix[i]+flux[i]
         val candidates=ArrayList<Int>()
+        val weak=ArrayList<Int>()
         for(i in flux.indices){
             if(i%2000==0)check(cancelled)
             val lo=max(0,i-18);val hi=min(count,i+19)
             val background=(prefix[hi]-prefix[lo]-flux[i])/max(1,hi-lo-1)
             val localPeak=(i==0||flux[i]>flux[i-1])&&(i+1==count||flux[i]>=flux[i+1])
-            val floor=if(stemId==null)max(0.00012,background*2.4) else {
-                var nearby=0f
-                for(k in lo until hi)nearby=max(nearby,flux[k])
-                max(0.00012,max(background*2.7,nearby*0.055))
+            var nearby=0f
+            if(stemId!=null)for(k in lo until hi)nearby=max(nearby,flux[k])
+            val floor=if(stemId==null)max(0.00012,background*2.4)
+                else max(0.00012,max(background*2.7,nearby*0.055))
+            // A second, lower-confidence list of independently observed local
+            // attacks. No MIDI or expected timestamp is used in detection.
+            // Used only for targeted verification of missed rendered hits,
+            // never to invent original anchors or to delete strong extras.
+            if(stemId!=null&&localPeak&&flux[i]>=max(0.00015,max(background*1.45,nearby*0.016))){
+                val last=weak.lastOrNull()
+                if(last!=null&&i-last<2){
+                    if(flux[i]>flux[last])weak[weak.lastIndex]=i
+                }else weak.add(i)
             }
             if(!localPeak||flux[i]<floor)continue
             // Resolve the strongest peak in a 15ms neighborhood; distinct
@@ -184,7 +202,7 @@ internal object DrumRhythmAlignment {
                 (it==first||scores[it]>=scores[it-1])&&(it==last||scores[it]>=scores[it+1])}?:continue
             tempos.add(TempoWindow(start.toLong()*RATE/GRID,min(frames,end.toLong()*RATE/GRID),60.0*GRID/lag))
         }
-        return Profile(frames,onsets,tempos,candidates.map{flux[it]}.toFloatArray())
+        return Profile(frames,onsets,tempos,candidates.map{flux[it]}.toFloatArray(),weak.map{anchors[it].toLong()}.toLongArray())
     }
     private fun closest(onsets:LongArray,frame:Long):Long?{
         if(onsets.isEmpty())return null

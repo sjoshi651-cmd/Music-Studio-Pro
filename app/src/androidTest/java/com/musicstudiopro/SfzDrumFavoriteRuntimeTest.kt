@@ -414,4 +414,55 @@ class SfzDrumFavoriteRuntimeTest {
         }finally{dir.deleteRecursively()}
     }
 
+    @Test fun recoveryVelocityRetryAndMeasuredWarning(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"hit-recovery-"+UUID.randomUUID());assertTrue(dir.mkdir())
+        try{
+            val frames=88200
+            val locations=listOf(5000,18300,33700,51000,75300)
+            val original=File(dir,"original.wav")
+            rhythmFixture(original,frames,locations.map{it to 22000})
+            val profile=DrumRhythmAlignment.analyze(original,"snare")
+            assertEquals(5,profile.onsets.size)
+            val input=profile.onsets.mapIndexed{i,a->DrumMidi.Event(a,38,if(i==2)40 else 90,true)}
+            val plan=DrumHitTiming.prepare(profile,input,"snare").lock()
+            val missed=longArrayOf(profile.onsets[2])
+            val corrected=DrumHitTiming.correctVelocity(plan,missed)
+            assertEquals(48,corrected.hits[2].velocity)
+            assertTrue(plan.hits.map{it.frame}==corrected.hits.map{it.frame})
+            assertEquals(plan.hits[0],corrected.hits[0])
+            val weak=profile.copy(onsets=profile.onsets.filterIndexed{i,_->i!=2}.toLongArray(),strengths=FloatArray(0),weakOnsets=LongArray(0))
+            val report=DrumRhythmAlignment.compare(profile,weak,198.6)
+            assertFalse(report.passed);assertTrue(report.manualEligible)
+            assertTrue(DrumHitTiming.mayManuallyConfirm(plan,report,true,true))
+            assertFalse(DrumHitTiming.mayManuallyConfirm(plan,report,false,true))
+            assertFalse(DrumHitTiming.mayManuallyConfirm(plan.remove(plan.hits[2].id),report,true,true))
+            assertEquals(0,DrumHitTiming.verifyAudio(profile.onsets,weak).secondary)
+            val evidence=weak.copy(weakOnsets=longArrayOf(profile.onsets[2]+90))
+            assertEquals(1,DrumHitTiming.verifyAudio(profile.onsets,evidence).secondary)
+
+            // Verify that bounded velocity changes actually reach native Sfizz
+            // while absolute sample timestamps and full track length stay fixed.
+            rhythmFixture(File(dir,"sample.wav"),10000,listOf(1323 to 24000))
+            val kit=File(dir,"snare.sfz")
+            kit.writeText("<region> key=38 sample=sample.wav loop_mode=one_shot amp_veltrack=100")
+            val old=File(dir,"old.wav");val retry=File(dir,"retry.wav")
+            SfizzEngine.renderAligned(kit,plan.events(),frames.toLong(),old,198.6)
+            SfizzEngine.renderAligned(kit,corrected.events(),frames.toLong(),retry,198.6)
+            fun peak(file:File,at:Long):Int{
+                val b=ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+                var peak=0
+                for(f in (at-441)..(at+441))for(ch in 0..1)
+                    peak=maxOf(peak,kotlin.math.abs(b.getShort((44+f*4+ch*2).toInt()).toInt()))
+                return peak
+            }
+            assertTrue(AlignedWav.valid(retry,44100,frames.toLong()))
+            assertTrue(peak(retry,missed[0])>peak(old,missed[0]))
+            assertEquals(peak(old,profile.onsets[0]),peak(retry,profile.onsets[0]))
+            val measured=DrumRhythmAlignment.analyze(retry,"snare")
+            val verified=DrumHitTiming.verifyAudio(profile.onsets,measured)
+            assertTrue(DrumHitTiming.allAnchorsAudible(profile.onsets,verified.profile.onsets))
+        }finally{dir.deleteRecursively()}
+    }
+
 }
