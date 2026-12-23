@@ -1238,6 +1238,7 @@ class MainActivity : AppCompatActivity() {
                         .put("lastPreset",com.musicstudiopro.replacement.PresetMemory.encode(lastProjectPreset) ?: org.json.JSONObject.NULL)
                         .put("bestHistory",com.musicstudiopro.replacement.BestInstrumentHistory.encode(projectBestHistory.filterKeys { it in completedMidi }))
                         .put("mixVisible",replacementPanel?.selectionWasVisible() == true)
+                        .put("mixVolumes",com.musicstudiopro.portable.MixVolumeState.encode(replacementPanel?.volumeSnapshot().orEmpty()))
                         .put("included",stringArray(replacementPanel?.includedSnapshot() ?: output?.active?.keys.orEmpty()))
                     if (output != null) state.put("output",org.json.JSONObject().put("frames",output.frames)
                         .put("base",store.encode(output.base)).put("other",store.encode(output.other))
@@ -1263,7 +1264,8 @@ class MainActivity : AppCompatActivity() {
     private data class OpenProject(val saved: ProjectStore.Loaded, val output: RoformerOnlyPipeline.Output?,
         val midi: Map<String,File>, val hits: List<InstrumentDetector.Hit>,
         val choices: Map<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>, val confirmed: Set<String>,
-        val pending: String?, val lastPreset: com.musicstudiopro.replacement.ReplacementSession.Instrument?)
+        val pending: String?, val lastPreset: com.musicstudiopro.replacement.ReplacementSession.Instrument?,
+        val volumes:Map<String,Int>)
 
     private fun canSwitchSavedProject():Boolean {
         val currentPending=getSharedPreferences("midi-recovery",MODE_PRIVATE).getString("pending",null)
@@ -1330,7 +1332,9 @@ class MainActivity : AppCompatActivity() {
                         batch.put("source",Uri.fromFile(saved.audio).toString()).toString()
                     }
                     OpenProject(saved,output,midi,hits,choices,confirmed,pending,
-                        com.musicstudiopro.replacement.PresetMemory.decode(state.optJSONObject("lastPreset")))
+                        com.musicstudiopro.replacement.PresetMemory.decode(state.optJSONObject("lastPreset")),
+                        com.musicstudiopro.portable.MixVolumeState.decode(state.optJSONObject("mixVolumes"),
+                            com.musicstudiopro.portable.MixVolumeState.allowed(output?.active?.keys.orEmpty(),output?.base?.containsKey("drums")==true)))
                 } }
             } finally { advancedBusy = false }
             if(row!=null && (projectGoogle!==session || !session!!.active()))return@launchTracked
@@ -1361,6 +1365,7 @@ class MainActivity : AppCompatActivity() {
                     showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
                     replacementPanel?.restoreMixSelection(strings(state.getJSONArray("included")),state.optBoolean("mixVisible"))
                     replacementPanel?.restoreGroup(state.optJSONArray("midiGroup")?.let{strings(it)}.orEmpty())
+                    replacementPanel?.restoreVolumes(opened.volumes)
                 }
                 play.isEnabled=true; identify.isEnabled=true; inspect.isEnabled=true; refreshSeparationButtons()
                 val loadedRevision=row?.revisionId ?: state.optJSONObject("cloudRevision")?.optString("revisionId")
@@ -1682,7 +1687,8 @@ class MainActivity : AppCompatActivity() {
             { history -> projectBestHistory=history },
             { file,panel -> addStemPreview(file,panel,true,false,null) },
             { estimatedBpm },
-            roformerCache?.output?.takeIf{it.active==originals&&it.drums.isNotEmpty()}?.base?.get("drums"))
+            roformerCache?.output?.takeIf{it.active==originals&&it.drums.isNotEmpty()}?.base?.get("drums"),
+            { volumes -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveVolumes(it,volumes) } })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
@@ -1701,6 +1707,8 @@ class MainActivity : AppCompatActivity() {
                 lastProjectPreset=saved.lastPreset
                 projectBestHistory=saved.bestHistory
                 showReplacement(saved.originals,saved.midi,saved.id,saved.sourceUri)
+                replacementPanel?.restoreVolumes(saved.volumes.filterKeys{it in saved.originals ||
+                    it=="drums"&&roformerCache?.output?.takeIf{o->o.active==saved.originals&&o.drums.isNotEmpty()}?.base?.containsKey("drums")==true})
                 status.text = "Saved MIDI session reopened. No AI conversion needed."
                 replacementPanel?.restoreChoices(saved.choices)
             }.onFailure { status.text = it.message ?: "Unable to reopen MIDI session" }
@@ -1890,7 +1898,7 @@ class MainActivity : AppCompatActivity() {
                             if (result.isSuccess && !paused.get() && newly.size == chosen.size) {
                                 runCatching {
                                     com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity)
-                                        .complete(digest,originals,completedMidi,sourceUri,replacementPanel?.tracksSnapshot().orEmpty(),lastProjectPreset,projectBestHistory)
+                                        .complete(digest,originals,completedMidi,sourceUri,replacementPanel?.tracksSnapshot().orEmpty(),lastProjectPreset,projectBestHistory,replacementPanel?.volumeSnapshot().orEmpty())
                                 }.onFailure { status.text = it.message ?: "Unable to persist completed MIDI session" }
                             }
                         } else if (result.isSuccess && !paused.get() && importGeneration == generation) {
@@ -1953,13 +1961,14 @@ class MainActivity : AppCompatActivity() {
         val keptMidi=completedMidi.filterKeys{it in unchanged}
         val keptHistory=projectBestHistory.filterKeys{it in keptMidi}
         val keptTracks=oldPanel?.tracksSnapshot().orEmpty().filter{it.id in keptMidi}
+        val keptVolumes=oldPanel?.matchingVolumes(output.active,output.base["drums"].takeIf{output.drums.isNotEmpty()}).orEmpty()
         val oldIncluded=oldPanel?.includedSnapshot() ?: previous.active.keys
         val oldVisible=oldPanel?.selectionWasVisible()==true
         val nextIncluded=(oldIncluded.intersect(unchanged)+
             (if(oldIncluded.any{it in removed})setOf(parent) else emptySet())).toSet()
         val persisted=runCatching {
             com.musicstudiopro.replacement.ExportRecovery(this).clear()
-            com.musicstudiopro.replacement.ReplacementRecovery(this).updateAfterRefinement(sessionId,output.active,keptMidi,selected?.toString(),keptTracks,lastProjectPreset,keptHistory)
+            com.musicstudiopro.replacement.ReplacementRecovery(this).updateAfterRefinement(sessionId,output.active,keptMidi,selected?.toString(),keptTracks,lastProjectPreset,keptHistory,keptVolumes)
         }
         if(persisted.isFailure){status.text=persisted.exceptionOrNull()?.message ?: "Cannot update recovery; reset not applied.";return}
         fun restoreSelection(selection:MutableSet<String>){
@@ -2059,11 +2068,12 @@ class MainActivity : AppCompatActivity() {
                     val unchanged = output.active.filter { (id,file) -> oldActive[id] == file }.keys
                     val retainedMidi=completedMidi.filterKeys { it in unchanged }
                     val retainedHistory=projectBestHistory.filterKeys { it in retainedMidi }
+                    val retainedVolumes=if(stage==1)emptyMap()else replacementPanel?.matchingVolumes(output.active,output.base["drums"].takeIf{output.drums.isNotEmpty()}).orEmpty()
                     val persisted=runCatching {
                         com.musicstudiopro.replacement.ExportRecovery(this@MainActivity).clear()
                         com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity).updateAfterRefinement(
                             sessionId,output.active,retainedMidi,selected?.toString(),
-                            previousTracks.filter { it.id in retainedMidi },lastProjectPreset,retainedHistory)
+                            previousTracks.filter { it.id in retainedMidi },lastProjectPreset,retainedHistory,retainedVolumes)
                     }
                     if(persisted.isFailure){
                         status.text=persisted.exceptionOrNull()?.message ?: "Cannot update recovery; previous stems retained."
@@ -2099,6 +2109,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     renderStemRows(output)
                     showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
+                    replacementPanel?.restoreVolumes(retainedVolumes)
                     if(oldVisible){
                         val newIds=output.active.keys-unchanged
                         val selectedNew=when(stage){

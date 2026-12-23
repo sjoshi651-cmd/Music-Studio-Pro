@@ -113,7 +113,7 @@ internal object AndroidLegacyMigration {
             .put("modifiedMs",state.getLong("modified")).put("name",state.getString("name"))
             .put("source",JSONObject().put("blob",staging.add(audio)).put("name",originalName))
             .put("inspection",JSONObject().put("bpm",bpm).put("key",key).put("estimatedBpm",if(state.isNull("bpm"))nullValue else bpm)
-                .put("estimatedKey",if(key.isBlank())nullValue else key).put("report",state.optString("inspection").replace(Regex("[\\p{Cc}]")," ").take(1000)))
+                .put("estimatedKey",if(key.isBlank())nullValue else key).put("report",MixVolumeState.withReport(state.optString("inspection"),MixVolumeState.decode(state.optJSONObject("mixVolumes"),MixVolumeState.allowed(active.keys,"drums" in base)),MixVolumeState.allowed(active.keys,"drums" in base))))
             .put("hits",state.getJSONArray("hits")).put("selectedInstruments",arr(strings(state.optJSONArray("instruments"))))
             .put("selectedTargets",arr(strings(state.optJSONArray("models")).map(resolveTarget).toSet())).put("useDrums",state.optBoolean("useDrum"))
             .put("separation",separation?:nullValue).put("tracks",tracks).put("pendingMidi",pending?:nullValue)

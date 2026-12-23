@@ -17,6 +17,38 @@ import java.util.zip.ZipOutputStream
 
 @RunWith(AndroidJUnit4::class)
 class SfzDrumFavoriteRuntimeTest {
+    @Test fun individualVolumeRenderAndExportConsistency(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(ctx.cacheDir,"volume-fixture-"+UUID.randomUUID())
+        check(root.mkdirs())
+        try{
+            val frames=4410
+            fun wav(name:String,value:Int):File{
+                val raw=ByteBuffer.allocate(frames*4).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(frames*2){raw.putShort(value.toShort())}
+                val pcm=File(root,"$name.pcm").apply{writeBytes(raw.array())}
+                val result=File(root,"$name.wav")
+                com.musicstudiopro.replacement.PcmMixRenderer.render(listOf(com.musicstudiopro.replacement.PcmMixRenderer.Track(pcm)),result,44100,frames.toLong())
+                return result
+            }
+            val a=wav("bass",1000);val b=wav("piano",2000)
+            val originals=mapOf("bass" to a,"piano" to b);val bytes=a.readBytes()
+            val engine=com.musicstudiopro.replacement.ReplacementMixEngine(ctx)
+            fun render(gains:Map<String,Int>)=engine.renderWithVolumes(originals,emptyMap(),frames.toLong(),gains)
+            fun sample(f:File)=ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).getShort(44).toInt()
+            val group=render(mapOf("bass" to 150,"piano" to 50))
+            val preview=render(mapOf("bass" to 150,"piano" to 50))
+            assertEquals(group.canonicalPath,preview.canonicalPath)
+            assertArrayEquals(group.readBytes(),preview.readBytes())
+            val exported=File(root,"exported.wav");preview.copyTo(exported)
+            assertEquals(2500,sample(exported))
+            assertEquals(3000,sample(render(emptyMap())))
+            assertEquals(0,sample(render(mapOf("bass" to 0,"piano" to 0))))
+            assertEquals(4000,sample(render(mapOf("bass" to 200,"piano" to 100))))
+            assertNotEquals(group.canonicalPath,render(mapOf("bass" to 0,"piano" to 100)).canonicalPath)
+            assertArrayEquals(bytes,a.readBytes())
+        }finally{root.deleteRecursively()}
+    }
     @Test fun favoritesPersistAndDoNotAlias(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val one=File(context.filesDir,"favorite-fixture-"+UUID.randomUUID()+".sf2")

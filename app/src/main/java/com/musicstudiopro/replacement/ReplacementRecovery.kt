@@ -2,6 +2,7 @@ package com.musicstudiopro.replacement
 
 import android.content.Context
 import com.musicstudiopro.MidiWriter
+import com.musicstudiopro.portable.MixVolumeState
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -13,7 +14,7 @@ class ReplacementRecovery(context: Context) {
     data class Saved(val id: String, val originals: Map<String,File>, val midi: Map<String,File>,
                      val sourceUri: String?, val choices: Map<String,ReplacementSession.Instrument>,
                      val lastPreset: ReplacementSession.Instrument? = null,
-                     val bestHistory: Map<String,BestInstrumentHistory> = emptyMap())
+                     val bestHistory: Map<String,BestInstrumentHistory> = emptyMap(),val volumes:Map<String,Int> = emptyMap())
 
     private fun encode(files: Map<String,File>): JSONArray = JSONArray().apply {
         for ((name,file) in files.toSortedMap()) put(JSONObject().put("name",name)
@@ -37,7 +38,7 @@ class ReplacementRecovery(context: Context) {
         return files
     }
 
-    fun complete(id: String, originals: Map<String,File>, midi: Map<String,File>, sourceUri: String?, tracks: List<ReplacementSession.Track> = emptyList(), lastPreset: ReplacementSession.Instrument? = null, bestHistory: Map<String,BestInstrumentHistory> = emptyMap()) {
+    fun complete(id: String, originals: Map<String,File>, midi: Map<String,File>, sourceUri: String?, tracks: List<ReplacementSession.Track> = emptyList(), lastPreset: ReplacementSession.Instrument? = null, bestHistory: Map<String,BestInstrumentHistory> = emptyMap(),volumes:Map<String,Int> = emptyMap()) {
         require(id.matches(Regex("[0-9a-f]{64}")))
         require(originals.isNotEmpty() && midi.isNotEmpty() && midi.keys.all { it in originals })
         val obj = JSONObject().put("version",1).put("id",id)
@@ -49,6 +50,7 @@ class ReplacementRecovery(context: Context) {
             })
         obj.put("lastPreset",PresetMemory.encode(lastPreset) ?: JSONObject.NULL)
             .put("bestHistory",BestInstrumentHistory.encode(bestHistory.filterKeys { it in midi }))
+            .put("mixVolumes",MixVolumeState.encode(MixVolumeState.decode(MixVolumeState.encode(volumes),MixVolumeState.allowed(originals.keys,"drums_residual" in originals))))
         check(prefs.edit().putString("completed-replacement",obj.toString()).remove("pending").commit()) {
             "Could not save completed replacement session"
         }
@@ -57,12 +59,12 @@ class ReplacementRecovery(context: Context) {
     /** Synchronize recovery without deleting files or named project snapshots. */
     fun updateAfterRefinement(id:String?, originals:Map<String,File>, midi:Map<String,File>,
         sourceUri:String?, tracks:List<ReplacementSession.Track>, lastPreset:ReplacementSession.Instrument?,
-        bestHistory:Map<String,BestInstrumentHistory>) {
+        bestHistory:Map<String,BestInstrumentHistory>,volumes:Map<String,Int> = emptyMap()) {
         require(!prefs.contains("pending")) { "Resume pending MIDI first" }
         require(midi.keys.all{it in originals})
         if(midi.isNotEmpty()){
             requireNotNull(id)
-            complete(id,originals,midi,sourceUri,tracks,lastPreset,bestHistory)
+            complete(id,originals,midi,sourceUri,tracks,lastPreset,bestHistory,volumes)
         }else{
             val raw=prefs.getString("completed-replacement",null) ?: return
             val saved=JSONObject(raw)
@@ -93,7 +95,18 @@ class ReplacementRecovery(context: Context) {
             choices[track] = ReplacementSession.Instrument(item.getString("font"),
                 item.getInt("bank"),item.getInt("program"))
         }
-        return Saved(id, originals, midi, obj.optString("source").takeIf { it.isNotBlank() },choices,PresetMemory.decode(obj.optJSONObject("lastPreset")),BestInstrumentHistory.decode(obj.optJSONObject("bestHistory"),midi.keys))
+        return Saved(id, originals, midi, obj.optString("source").takeIf { it.isNotBlank() },choices,PresetMemory.decode(obj.optJSONObject("lastPreset")),BestInstrumentHistory.decode(obj.optJSONObject("bestHistory"),midi.keys),
+            MixVolumeState.decode(obj.optJSONObject("mixVolumes"),MixVolumeState.allowed(originals.keys,"drums_residual" in originals)))
+    }
+
+    fun saveVolumes(id:String,volumes:Map<String,Int>){
+        val raw=prefs.getString("completed-replacement",null)?:return
+        val obj=JSONObject(raw)
+        if(obj.getString("id")!=id)return
+        val names=obj.getJSONArray("originals").let{a->(0 until a.length()).map{a.getJSONObject(it).getString("name")}.toSet()}
+        val verified=MixVolumeState.decode(MixVolumeState.encode(volumes),MixVolumeState.allowed(names,"drums_residual" in names))
+        obj.put("mixVolumes",MixVolumeState.encode(verified))
+        check(prefs.edit().putString("completed-replacement",obj.toString()).commit()){"Could not save mixer volumes"}
     }
 
     fun saveChoices(id: String, tracks: List<ReplacementSession.Track>, lastPreset: ReplacementSession.Instrument? = null, bestHistory: Map<String,BestInstrumentHistory> = emptyMap()) {

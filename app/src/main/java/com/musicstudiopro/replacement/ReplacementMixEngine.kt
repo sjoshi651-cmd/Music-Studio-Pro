@@ -10,7 +10,14 @@ class ReplacementMixEngine(private val context: Context) {
     @Synchronized
     fun render(originals: Map<String,File>, replacements: Map<String,Replacement>,
                frames: Long, cancelled: () -> Boolean = { false },
-               progress: (Double) -> Unit = {}): File {
+               progress: (Double) -> Unit = {}): File =
+        renderWithVolumes(originals,replacements,frames,emptyMap(),cancelled,progress)
+    /** One shared gain path for original, synthesized MIDI and SFZ audio.
+     * The existing mix renderer keeps its unchanged headroom protection. */
+    @Synchronized
+    fun renderWithVolumes(originals:Map<String,File>,replacements:Map<String,Replacement>,frames:Long,
+        volumes:Map<String,Int>,cancelled:()->Boolean={false},progress:(Double)->Unit={}):File{
+        require(volumes.keys.all{it in originals}&&volumes.values.all{it in 0..200})
         require(originals.isNotEmpty() && replacements.keys.all { it in originals })
         require(frames in 1..1073741814L)
         val source = originals.toSortedMap()
@@ -52,7 +59,7 @@ class ReplacementMixEngine(private val context: Context) {
                     }
                 }
                 check(pcm.length()==frames*4)
-                tracks.add(PcmMixRenderer.Track(pcm))
+                tracks.add(PcmMixRenderer.Track(pcm,(volumes[name]?:100)/100f))
                 progress(0.8*(index+1)/source.size)
             }
             check(work.usableSpace>=44+frames*4+16L*1024*1024)

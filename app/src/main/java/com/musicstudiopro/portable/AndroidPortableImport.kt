@@ -60,6 +60,7 @@ internal object AndroidPortableImport {
             validateStems(sep.getLong("frames"),base,other,drums,active)
         }
         val inspection=p.getJSONObject("inspection")
+        val mixerNote=MixVolumeState.readReport(inspection.getString("report"),MixVolumeState.allowed(active.keys,"drums" in base))
         val tracks=p.getJSONObject("tracks")
         val midi=linkedMapOf<String,File>();val choices=JSONArray();val histories=JSONObject()
         val originalGroup=mutableSetOf<String>();val selected=mutableSetOf<String>();val midiGroup=mutableSetOf<String>();val included=mutableSetOf<String>()
@@ -110,7 +111,7 @@ internal object AndroidPortableImport {
         val state=JSONObject().put("version",1).put("name",p.getString("name")).put("modified",p.getLong("modifiedMs"))
             .put("audioBytes",audio.length()).put("audioModified",audio.lastModified()).put("source","")
             .put("sourceName",p.getJSONObject("source").getString("name")).put("bpm",inspection.get("estimatedBpm"))
-            .put("key",inspection.getString("key")).put("inspection",inspection.getString("report"))
+            .put("key",inspection.getString("key")).put("inspection",mixerNote.inspection).put("mixVolumes",MixVolumeState.encode(mixerNote.volumes))
             .put("pending",pending).put("hits",p.getJSONArray("hits")).put("instruments",p.getJSONArray("selectedInstruments"))
             .put("midiSelection",array(selected)).put("playbackSelection",array(originalGroup)).put("midiGroup",array(midiGroup))
             .put("models",array(targetIDs)).put("useDrum",p.getBoolean("useDrums")).put("midi",encode(midi))
