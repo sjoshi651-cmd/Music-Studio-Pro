@@ -58,7 +58,8 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
     data class Revision(val projectId:String,val revisionId:String)
     data class RequiredPreset(val name:String,val sha256:String,val bank:Int,val program:Int,val cloudBytes:Long?=null)
     data class CatalogEntry(val projectId:String,val revisionId:String,val name:String,val modifiedMs:Long,
-        val downloadBytes:Long?=null,val requiredPresets:List<RequiredPreset> = emptyList())
+        val downloadBytes:Long?=null,val requiredPresets:List<RequiredPreset> = emptyList(),
+        val manifestSha256:String?=null)
     private fun requiredPresets(manifest:JSONObject):List<RequiredPreset>{
         val presets=linkedMapOf<String,RequiredPreset>()
         fun add(p:JSONObject?){
@@ -272,7 +273,7 @@ internal class ProjectDriveStorage(private val session:ProjectGoogleSession,priv
             val m=PortableProjectManifest.decode(data.data);require(m.projectId==r.projectId && m.revisionId==r.revisionId)
             val p=JSONObject(m.json)
             CatalogEntry(r.projectId,r.revisionId,p.getString("name"),p.getLong("modifiedMs"),
-                runCatching{bounded(m)}.getOrNull(),requiredPresets(p).map{it.copy(cloudBytes=m.assets[it.sha256])})
+                runCatching{bounded(m)}.getOrNull(),requiredPresets(p).map{it.copy(cloudBytes=m.assets[it.sha256])},sha(m.json.toByteArray(Charsets.UTF_8)))
         }
         quota();require(root(false)==root)
         return rows.sortedWith(compareByDescending<CatalogEntry>{it.modifiedMs}.thenBy{it.revisionId})
