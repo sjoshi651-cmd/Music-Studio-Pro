@@ -262,4 +262,91 @@ class SfzDrumFavoriteRuntimeTest {
             assertFalse(cancelled.exists())
         }finally{dir.deleteRecursively()}
     }
+    @Test fun drumModesNeverMixParentAndChildren(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"drum-route-test-"+UUID.randomUUID());assertTrue(dir.mkdir())
+        try{
+            val original=File(dir,"drums.wav")
+            val parts=listOf("kick","snare","toms","hh","cymbals","drums_residual").associateWith{File(dir,it+".wav")}
+            val bass=File(dir,"bass.wav")
+            val route=DrumStemRouting(parts+("bass" to bass),original)
+            assertTrue(route.split);assertTrue(route.canChooseWhole)
+            val kick=File(dir,"rock-kick.wav");val snare=File(dir,"studio-snare.wav")
+            val whole=File(dir,"whole-replacement.wav")
+            val overrides=mapOf("drums" to whole,"kick" to kick,"snare" to snare)
+            val separated=route.route(false,parts.keys+"bass",overrides)
+            assertEquals(parts.keys+"bass",separated.keys)
+            assertEquals(kick,separated["kick"]);assertEquals(snare,separated["snare"])
+            assertEquals(parts["drums_residual"],separated["drums_residual"])
+            assertFalse("drums" in separated)
+            val complete=route.route(true,setOf("drums","bass"),overrides)
+            assertEquals(mapOf("drums" to whole,"bass" to bass),complete)
+            assertTrue(runCatching{route.route(true,setOf("drums","kick"),overrides)}.isFailure)
+            assertTrue(runCatching{route.route(false,setOf("drums","kick"),overrides)}.isFailure)
+            assertEquals(separated,route.route(false,parts.keys+"bass",overrides))
+            val selected=(parts.keys+"bass").toMutableSet()
+            route.setIncluded(true,selected,"drums",false)
+            assertEquals(setOf("bass"),selected)
+            route.setIncluded(true,selected,"drums",true)
+            assertEquals(parts.keys+"bass",selected)
+            assertEquals(setOf("drums","bass"),route.logicalIncluded(true,selected))
+            assertFalse("drums" in selected) // virtual parent never serialized
+            assertEquals(parts.keys+"bass",route.persistedIncluded(true,setOf("kick","bass")))
+            assertEquals(setOf("kick","bass"),route.persistedIncluded(false,setOf("kick","bass")))
+            val unsplit=DrumStemRouting(mapOf("drums" to original,"bass" to bass),null)
+            assertFalse(unsplit.split)
+            assertEquals(whole,unsplit.route(true,setOf("drums"),overrides)["drums"])
+            val recovery=DrumStemRouting(parts,null)
+            assertFalse(recovery.canChooseWhole)
+            assertEquals(parts,recovery.visible(false))
+            assertTrue(runCatching{DrumStemRouting(parts+("drums" to original),null)}.isFailure)
+        }finally{dir.deleteRecursively()}
+    }
+
+    @Test fun isolatedDrumClassesAndResidualKeepOriginalRegions(){
+        assertEquals(setOf(36),DrumStemPolicy.notes("kick"))
+        assertEquals(setOf(38),DrumStemPolicy.notes("snare"))
+        assertEquals(setOf(48),DrumStemPolicy.notes("toms"))
+        assertEquals(setOf(42),DrumStemPolicy.notes("hh"))
+        assertEquals(setOf(51,53,49),DrumStemPolicy.notes("cymbals"))
+        assertEquals(setOf(51,53),DrumStemPolicy.notes("ride"))
+        assertEquals(setOf(49),DrumStemPolicy.notes("crash"))
+        assertEquals(DrumStemPolicy.allNotes,DrumStemPolicy.notes("drums"))
+        assertTrue(DrumStemPolicy.threshold("drums_residual")>DrumStemPolicy.threshold("drums"))
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"residual-test-"+UUID.randomUUID());assertTrue(dir.mkdir())
+        try{
+            val frames=44100*4
+            val one=22050;val leaked=66150;val unknown=110250
+            val src=File(dir,"residual.wav");val sibling=File(dir,"kick.wav")
+            rhythmFixture(src,frames,listOf(one to 18000,leaked to 17000,unknown to 12000))
+            rhythmFixture(sibling,frames,listOf(leaked to 20000))
+            val sourceBytes=src.readBytes()
+            val profile=DrumRhythmAlignment.analyze(src)
+            val siblingProfile=DrumRhythmAlignment.analyze(sibling)
+            val events=listOf(DrumMidi.Event(one.toLong(),38,85,true),DrumMidi.Event(one+2205L,38,0,false),
+                DrumMidi.Event(leaked.toLong(),36,80,true),DrumMidi.Event(leaked+2205L,36,0,false))
+            val plan=DrumResidualReplacement.plan(src,profile,events,listOf(siblingProfile))
+            assertEquals(1,plan.windows.size)
+            assertEquals(one.toLong(),plan.windows.single().hit.frame)
+            assertEquals(38,plan.events().first().note)
+            val samples=File(dir,"replacement.wav")
+            // Stray rendered audio outside the approved edit must not leak in.
+            rhythmFixture(samples,frames,listOf(one to 25000,leaked to 24000,unknown to 23000))
+            val out=File(dir,"composite.wav")
+            DrumResidualReplacement.compose(src,samples,out,plan)
+            assertTrue(AlignedWav.valid(out,44100,frames.toLong()))
+            assertArrayEquals(sourceBytes,src.readBytes())
+            val result=out.readBytes()
+            val start=(44+plan.windows.single().start*4).toInt()
+            val end=(44+plan.windows.single().end*4).toInt()
+            assertArrayEquals(sourceBytes.copyOfRange(0,start),result.copyOfRange(0,start))
+            assertArrayEquals(sourceBytes.copyOfRange(end,sourceBytes.size),result.copyOfRange(end,result.size))
+            assertFalse(sourceBytes.copyOfRange(start,end).contentEquals(result.copyOfRange(start,end)))
+            assertTrue(runCatching{DrumResidualReplacement.plan(src,profile,events.drop(2),listOf(siblingProfile))}.isFailure)
+            val cancelled=File(dir,"cancelled.wav")
+            assertTrue(runCatching{DrumResidualReplacement.compose(src,samples,cancelled,plan){true}}.isFailure)
+            assertFalse(cancelled.exists())
+        }finally{dir.deleteRecursively()}
+    }
 }

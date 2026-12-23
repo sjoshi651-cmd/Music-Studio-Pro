@@ -16,6 +16,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.musicstudiopro.sfz.DrumStemRouting
+import com.musicstudiopro.sfz.DrumStemPolicy
+import com.musicstudiopro.sfz.DrumResidualReplacement
+import com.musicstudiopro.sfz.DrumMidi
+import com.musicstudiopro.sfz.DrumRhythmAlignment
 
 /** One non-destructive replacement session for an immutable set of aligned stems and MIDI files.
  * All file inspection and rendering runs on IO; the host owns playback and document export.
@@ -39,9 +44,12 @@ class ReplacementPanel(
     initialBestHistory: Map<String,BestInstrumentHistory> = emptyMap(),
     private val bestHistoryChanged: (Map<String,BestInstrumentHistory>) -> Unit = {},
     private val playInline: (File, LinearLayout) -> Unit = { file,container -> play(file,null,container) },
-    private val songBpm: () -> Double? = { null }
+    private val songBpm: () -> Double? = { null },
+    preservedWholeDrums: File? = null
 ) {
     private val originals = originals.toSortedMap()
+    private val drumRoute=DrumStemRouting(this.originals,preservedWholeDrums?.takeIf{AlignedWav.valid(it,44100,frames)})
+    private var wholeMode=!drumRoute.split
     private val midi = midi.toMutableMap()
     private val included = this.originals.keys.toMutableSet()
     private val groupSelected = mutableSetOf<String>()
@@ -51,8 +59,8 @@ class ReplacementPanel(
     private val bestHistory=initialBestHistory.filterKeys { it in midi }.toMutableMap()
     fun bestHistorySnapshot()=bestHistory.toMap()
     fun tracksSnapshot() = session.snapshot()
-    fun includedSnapshot() = included.toSet()
-    fun groupSnapshot() = groupSelected.toSet()
+    fun includedSnapshot() = drumRoute.persistedIncluded(wholeMode,included)
+    fun groupSnapshot() = groupSelected.intersect(midi.keys)
     fun restoreGroup(ids:Set<String>){groupSelected.clear();groupSelected.addAll(ids.intersect(midi.keys));refresh()}
     fun selectionWasVisible() = selectionVisible
     internal fun inheritUnchanged(previous:ReplacementPanel,ids:Set<String>,newIncluded:Set<String>,visible:Boolean) {
@@ -87,16 +95,67 @@ class ReplacementPanel(
     private var finalMix: File? = null
     // Rendered, session-only audio. The immutable project's SF2 recipes and
     // original stem files are never rewritten to represent an SFZ instrument.
-    private var sfzDrum:File?=null
-    private var sfzDrumName:String?=null
-    private var drumMidi:File?=null
+    internal data class AppliedDrum(val source:File,val wav:File,val name:String)
+    internal data class DrumTransfer(val applied:Map<String,AppliedDrum>,val preferWhole:Boolean,val drumGroup:Set<String>){
+        fun discard(){applied.values.forEach{it.wav.delete()}}
+    }
+    private val sfzDrums=linkedMapOf<String,AppliedDrum>()
     private var drumDialog:AlertDialog?=null
     private var candidateDrum:File?=null
-    fun hasSfzDrumReplacement()=sfzDrum!=null
-    private fun clearSfzDrum(){
-        if(sfzDrum!=null||candidateDrum!=null)stopPlayback()
-        sfzDrum?.delete();sfzDrum=null;sfzDrumName=null
+    fun hasSfzDrumReplacement()=sfzDrums.isNotEmpty()||(wholeMode&&drumRoute.split)
+    // Transfer ownership only during a successful refinement/reset of the
+    // same project. Normal import/load/dispose deletes session-only renders.
+    internal fun detachDrumState():DrumTransfer {
+        require(!disposed&&job?.isActive!=true)
+        stopPlayback()
+        val transfer=DrumTransfer(sfzDrums.toMap(),wholeMode&&(drumRoute.split||"drums" in sfzDrums),
+            groupSelected.filter{drumRoute.source(it)!=null}.toSet())
+        sfzDrums.clear()
+        return transfer
+    }
+    internal fun restoreDrumState(transfer:DrumTransfer){
+        if(disposed){transfer.discard();return}
+        wholeMode=drumRoute.canChooseWhole&&(!drumRoute.split||transfer.preferWhole)
+        for((id,applied) in transfer.applied){
+            val source=drumRoute.source(id)
+            if(source!=null&&source.canonicalFile==applied.source.canonicalFile&&AlignedWav.valid(applied.wav,44100,frames)){
+                sfzDrums[id]=applied
+                if(id in originals)session.keepOriginal(id)
+            }else applied.wav.delete()
+        }
+        groupSelected.addAll(transfer.drumGroup.filter{drumRoute.source(it)!=null})
+        invalidatePreview();refresh()
+    }
+    private fun clearSfzDrum(id:String){
+        stopPlayback()
+        sfzDrums.remove(id)?.wav?.delete()
+    }
+    private fun clearAllSfzDrums(){
+        if(sfzDrums.isNotEmpty()||candidateDrum!=null)stopPlayback()
+        sfzDrums.values.forEach{it.wav.delete()};sfzDrums.clear()
         candidateDrum?.delete();candidateDrum=null
+    }
+    private fun visibleIds()=drumRoute.visible(wholeMode).keys
+    private fun logicalIncluded()=drumRoute.logicalIncluded(wholeMode,included)
+    private fun readyForMix()=session.snapshot().filter{it.id in visibleIds()}.all{it.confirmed}
+    private fun routed(ids:Set<String>)=drumRoute.route(wholeMode,ids,sfzDrums.mapValues{it.value.wav})
+    private fun synthesisChoices(ids:Set<String>):Map<String,ReplacementMixEngine.Replacement>{
+        val actual=ids.intersect(originals.keys)
+        if(actual.isEmpty())return emptyMap()
+        return session.groupSelection(actual).filterKeys{it !in sfzDrums}.mapNotNull{(id,instrument)->
+            instrument?.let{
+                val choice=choices[it]?:error("Choose an available SoundFont for "+id)
+                id to ReplacementMixEngine.Replacement(midi.getValue(id),choice)
+            }
+        }.toMap()
+    }
+    private fun setDrumMode(useWhole:Boolean){
+        if(wholeMode==useWhole||useWhole&&!drumRoute.canChooseWhole||!useWhole&&!drumRoute.split)return
+        if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return}
+        wholeMode=useWhole
+        invalidatePreview();refresh()
+        status(if(useWhole)"BS-RoFormer whole drums active. DrumSep choices retained but not mixed." else
+            "DrumSep individual stems active. Whole drum choice retained but not mixed.")
     }
 
     private var revision = 0L
@@ -115,7 +174,7 @@ class ReplacementPanel(
         require(this.midi.keys.all { it in this.originals })
         parent.addView(TextView(activity).apply { text = "6. Replace instruments (experimental)" })
         parent.addView(TextView(activity).apply {
-            text = "Replace converted MIDI stems or transcribe the original drums for SFZ kits. Originals are retained. Render each replacement before confirming it."
+            text = "Replace converted MIDI stems or use SFZ drum replacement. Originals are retained. Render each replacement before confirming it."
         })
         parent.addView(cancelButton)
         parent.addView(progressText)
@@ -129,7 +188,7 @@ class ReplacementPanel(
         disposed = true
         browser?.dismiss()
         drumDialog?.dismiss()
-        clearSfzDrum()
+        clearAllSfzDrums()
         revision++
         job?.cancel()
         parent.removeAllViews()
@@ -190,28 +249,58 @@ class ReplacementPanel(
     private fun refresh() {
         if (disposed) return
         rows.removeAllViews()
-        if("drums" in originals) {
-            val summary=sfzDrumName
-            button(rows,if(summary==null)"AI Drum Transcription / SFZ Drum Kit Replacement" else "Change SFZ Drum Kit — "+summary){chooseDrumKit()}
-            if(summary!=null){
-                rows.addView(TextView(activity).apply{text="SFZ replacement is active for final WAV export in this session. Saved and cloud projects retain their original drums."})
-                button(rows,"Undo SFZ Drum Replacement"){
-                    if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
-                    clearSfzDrum();invalidatePreview();refresh();status("Original drums restored.")
+        val drumIds=drumRoute.drumIds(wholeMode)
+        if(drumIds.isNotEmpty()){
+            rows.addView(TextView(activity).apply{text="Drum Replacement Mode"})
+            if(drumRoute.split){
+                button(rows,"Mode 1 — BS-RoFormer whole drums"+(if(wholeMode)" (active)" else ""),drumRoute.canChooseWhole&&!wholeMode){setDrumMode(true)}
+                button(rows,"Mode 2 — DrumSep individual stems"+(if(!wholeMode)" (active)" else ""),wholeMode){setDrumMode(false)}
+                if(!drumRoute.canChooseWhole)rows.addView(TextView(activity).apply{text="Preserved parent unavailable in this MIDI-only session. Load the saved separated project to use whole drums."})
+            }else rows.addView(TextView(activity).apply{text="BS-RoFormer whole drums"})
+            for(id in drumIds){
+                val replacement=sfzDrums[id]
+                val label=DrumStemPolicy.label(id)
+                rows.addView(TextView(activity).apply{text=label+": "+(replacement?.name?:"Original")})
+                button(rows,if(replacement==null)"AI Drum Transcription / SFZ — "+label else "Change SFZ Drum Kit — "+label){chooseDrumKit(id)}
+                if(replacement!=null){
+                    button(rows,"A/B current "+label){
+                        invalidatePreview();play(replacement.wav,requireNotNull(drumRoute.source(id)),preview)
+                    }
+                    button(rows,"Keep original / Undo SFZ — "+label){
+                        if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
+                        clearSfzDrum(id);invalidatePreview();refresh();status("Original "+label+" restored.")
+                    }
                 }
+                if(id !in originals)rows.addView(CheckBox(activity).apply{
+                    text="Group — "+label;isChecked=id in groupSelected
+                    setOnCheckedChangeListener{check,checked->
+                        if(!usable()){if(checked!=(id in groupSelected))check.isChecked=id in groupSelected;return@setOnCheckedChangeListener}
+                        if(checked)groupSelected.add(id)else groupSelected.remove(id)
+                        stopPlayback();groupPreview.removeAllViews()
+                    }
+                })
             }
+            button(rows,"Preview all active drums together (Original / Replaced A/B)"){previewDrumFamily()}
+            button(rows,"Include selected drum kits in final mix",drumIds.any{it in sfzDrums}){
+                if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
+                drumIds.forEach{drumRoute.setIncluded(wholeMode,included,it,true)}
+                invalidatePreview();refresh();status("Confirmed SFZ choices and remaining original drums included in the current mode. Preview final mix.")
+            }
+            if(hasSfzDrumReplacement())rows.addView(TextView(activity).apply{
+                text="SFZ drum choices and this mode apply to this session’s final WAV export. Saved/cloud projects retain their original separated audio."
+            })
         }
-        for (track in session.snapshot()) {
+        for (track in session.snapshot().filter{it.id in visibleIds()}) {
             val id = track.id
             val instrument = track.instrument
-            val sfzApplied=id=="drums" && sfzDrum!=null
+            val sfzApplied=id in sfzDrums
             rows.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(TextView(activity).apply {
-                    text = InstrumentLabels.label(id) + ": " + (if(sfzApplied)"SFZ — "+sfzDrumName else instrument?.let { choices[it]?.preset?.let { preset -> InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name } ?: "Replacement" } ?: "Original") +
+                    text = InstrumentLabels.label(id) + ": " + (if(sfzApplied)"SFZ — "+sfzDrums.getValue(id).name else instrument?.let { choices[it]?.preset?.let { preset -> InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name } ?: "Replacement" } ?: "Original") +
                         if (track.confirmed) " — confirmed" else " — not confirmed"
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                if (id in midi) addView(CheckBox(activity).apply {
+                if (id in midi || id in drumIds) addView(CheckBox(activity).apply {
                     text = "Group"
                     contentDescription = "$id MIDI group playback"
                     isChecked = id in groupSelected
@@ -251,48 +340,47 @@ class ReplacementPanel(
                 status("Original $id confirmed.")
             }
         }
-        if (midi.isNotEmpty()) {
-            rows.addView(TextView(activity).apply { text = "Group audition: select converted MIDI tracks on the right. Original and replacement choices can play together without confirmation." })
+        if (midi.isNotEmpty()||drumIds.isNotEmpty()) {
+            rows.addView(TextView(activity).apply { text = "Group audition: select converted MIDI or active drum tracks. Only the current drum mode plays." })
             button(rows, "Play Group") { previewGroup() }
         }
         button(rows, "Undo selection") {
-            if (sfzDrum!=null){
+            val last=sfzDrums.keys.lastOrNull{it in drumIds}
+            if(last!=null){
                 if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
-                clearSfzDrum();invalidatePreview();refresh();status("SFZ drum replacement undone.")
-            }
-            else if (session.undo()) { persistChoices(); invalidatePreview(); refresh() }
+                clearSfzDrum(last);invalidatePreview();refresh();status("SFZ replacement undone for "+DrumStemPolicy.label(last))
+            }else if(session.undo()){persistChoices();invalidatePreview();refresh()}
         }
         button(rows, "Redo selection") {
-            if (sfzDrum!=null){status("Undo SFZ drums first to redo SF2 selections.")}
-            else if (session.redo()) { persistChoices(); invalidatePreview(); refresh() }
+            if(sfzDrums.keys.any{it in drumIds})status("Undo active SFZ replacements first to redo SF2 selections.")
+            else if(session.redo()){persistChoices();invalidatePreview();refresh()}
         }
-        button(rows, if (selectionVisible) "7. Preview updated mix" else "7. Preview complete mix", session.readyForFinalMix() && included.isNotEmpty()) { previewMix() }
+        button(rows,if(selectionVisible)"7. Preview updated mix" else "7. Preview complete mix",readyForMix()&&logicalIncluded().isNotEmpty()){previewMix()}
         if (selectionVisible) {
             rows.addView(TextView(activity).apply { text = "Select instruments for final export" })
-            for (track in session.snapshot()) {
+            for(id in visibleIds()){
+                val track=session.snapshot().firstOrNull{it.id==id}
                 rows.addView(CheckBox(activity).apply {
-                    text = InstrumentLabels.label(track.id) + if(track.id=="drums"&&sfzDrum!=null) " — Replaced SFZ drums" else if (track.instrument != null) " — Replaced SoundFont" else " — Original audio"
-                    isChecked = track.id in included
+                    text = (if(id=="drums")DrumStemPolicy.label(id) else InstrumentLabels.label(id))+
+                        if(id in sfzDrums)" — Replaced SFZ drums" else if(track?.instrument!=null)" — Replaced SoundFont" else " — Original audio"
+                    isChecked = id in logicalIncluded()
                     setOnCheckedChangeListener { check, checked ->
-                        if (!usable()) {
-                            if (checked != (track.id in included)) check.isChecked = track.id in included
-                            return@setOnCheckedChangeListener
+                        val wasIncluded=id in logicalIncluded()
+                        if(!usable()){if(checked!=wasIncluded)check.isChecked=wasIncluded;return@setOnCheckedChangeListener}
+                        if(checked==wasIncluded)return@setOnCheckedChangeListener
+                        if(runCatching{invalidateApprovedExport()}.isFailure){
+                            status("Cannot invalidate previous approved export.");check.isChecked=wasIncluded;return@setOnCheckedChangeListener
                         }
-                        if (checked == (track.id in included)) return@setOnCheckedChangeListener
-                        if (runCatching { invalidateApprovedExport() }.isFailure) {
-                            status("Cannot invalidate previous approved export."); check.isChecked = track.id in included; return@setOnCheckedChangeListener
-                        }
-                        if (checked) included.add(track.id) else included.remove(track.id)
-                        invalidatePreview(); refresh()
-                        status("Selection changed. Preview updated mix before export.")
+                        drumRoute.setIncluded(wholeMode,included,id,checked)
+                        invalidatePreview();refresh();status("Selection changed. Preview updated mix before export.")
                     }
                 })
             }
             button(rows,"Select all export tracks") { if (runCatching { invalidateApprovedExport() }.isSuccess) { included.addAll(originals.keys); invalidatePreview(); refresh() } else status("Cannot invalidate previous approved export.") }
             button(rows,"Clear all export tracks") { if (runCatching { invalidateApprovedExport() }.isSuccess) { included.clear(); invalidatePreview(); refresh() } else status("Cannot invalidate previous approved export.") }
         }
-        button(rows, "8. Export final WAV", session.readyForFinalMix() && finalMix?.isFile == true) {
-            finalMix?.takeIf { session.readyForFinalMix() && AlignedWav.valid(it,44100,frames) }?.let(export)
+        button(rows, "8. Export final WAV", readyForMix() && finalMix?.isFile == true) {
+            finalMix?.takeIf { readyForMix() && AlignedWav.valid(it,44100,frames) }?.let(export)
                 ?: status("Render the current full mix again before export.")
         }
     }
@@ -688,30 +776,44 @@ class ReplacementPanel(
 
     private data class DrumCandidate(val wav:File,val report:com.musicstudiopro.sfz.DrumRhythmAlignment.Report,val mappingVerified:Boolean)
 
-    private fun chooseDrumKit(){
-        val original=originals["drums"]?:return
+    private data class DrumInput(val kits:List<com.musicstudiopro.sfz.SfzPackStore.Preset>,
+        val profile:DrumRhythmAlignment.Profile,val events:List<DrumMidi.Event>,val residual:DrumResidualReplacement.Plan?)
+
+    private fun chooseDrumKit(id:String){
+        if(id !in drumRoute.drumIds(wholeMode))return
+        val original=drumRoute.source(id)?:return
         val store=com.musicstudiopro.sfz.SfzPackStore(activity.applicationContext)
-        val reference=com.musicstudiopro.sfz.DrumRhythmAlignment.validBpm(songBpm())
-        worker("Original drum rhythm analysis / AI Drum Transcription — Magenta E-GMD",{cancelled->
+        val reference=DrumRhythmAlignment.validBpm(songBpm())
+        val siblings=if(id=="drums_residual")(drumRoute.partIds-id).map{requireNotNull(drumRoute.source(it))} else emptyList()
+        worker("AI Drum Transcription — "+DrumStemPolicy.label(id),{cancelled->
             if(cancelled())throw java.util.concurrent.CancellationException()
             check(com.musicstudiopro.sfz.SfizzEngine.available){"Native sfizz is unavailable in this build"}
             val kits=store.installed()
             require(kits.isNotEmpty()){"Install an SFZ drum kit with its samples in Instrument Library first."}
-            val profile=com.musicstudiopro.sfz.DrumRhythmAlignment.analyze(original,cancelled)
-            require(profile.onsets.isNotEmpty()){"No original drum transients found. Keep original drums."}
-            val midiFile=com.musicstudiopro.sfz.EgmdDrumTranscriber.transcribe(activity.applicationContext,original,profile,reference,cancelled)
-            Triple(kits,midiFile,profile)
-        }){(kits,midiFile,profile)->
-            drumMidi=midiFile;showDrumKits(store,kits,original,profile,reference)
+            val profile=DrumRhythmAlignment.analyze(original,cancelled)
+            require(profile.onsets.isNotEmpty()){"No original drum transients found. Keep original stem."}
+            val midiFile=com.musicstudiopro.sfz.EgmdDrumTranscriber.transcribe(activity.applicationContext,original,profile,reference,cancelled,id)
+            val events=DrumMidi.read(midiFile,frames)
+            require(events.all{it.note in DrumStemPolicy.notes(id)}){"MIDI contains a different drum class"}
+            val residual=if(id=="drums_residual")
+                DrumResidualReplacement.plan(original,profile,events,siblings.map{DrumRhythmAlignment.analyze(it,cancelled)},cancelled)
+                else null
+            DrumInput(kits,profile,residual?.events()?:events,residual)
+        }){input->
+            showDrumKits(id,store,input,original,reference)
         }
     }
 
-    private fun showDrumKits(store:com.musicstudiopro.sfz.SfzPackStore,kits:List<com.musicstudiopro.sfz.SfzPackStore.Preset>,
-                             original:File,sourceProfile:com.musicstudiopro.sfz.DrumRhythmAlignment.Profile,reference:Double?){
+    private fun showDrumKits(id:String,store:com.musicstudiopro.sfz.SfzPackStore,input:DrumInput,
+                             original:File,reference:Double?){
+        val kits=input.kits
+        val sourceProfile=input.profile
+        val requiredNotes=input.events.filter{it.on}.map{it.note}.toSet()
         if(disposed)return
         drumDialog?.dismiss()
         val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
-        val message=TextView(activity).apply{text="Original drum timeline • Quantization OFF. Each preview is checked against the original before applying. Use A/B to verify the sound and groove."
+        val message=TextView(activity).apply{text="Original "+DrumStemPolicy.label(id)+" timeline • Quantization OFF. A/B compares the same stem."+
+                (input.residual?.let{" Isolated residual hits eligible for replacement: "+it.windows.size+". Other regions remain original."}?:"")
             }
         root.addView(message)
         val list=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,kits.map{it.name})}
@@ -732,7 +834,7 @@ class ReplacementPanel(
         val apply=Button(activity).apply{text="Apply selected drum kit";isEnabled=false}
         root.addView(playButton);root.addView(apply)
         val controls=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL};root.addView(controls)
-        val dialog=AlertDialog.Builder(activity).setTitle("SFZ Drum Kit Library").setView(android.widget.ScrollView(activity).apply{addView(root)})
+        val dialog=AlertDialog.Builder(activity).setTitle("SFZ Drum Kit Library — "+DrumStemPolicy.label(id)).setView(android.widget.ScrollView(activity).apply{addView(root)})
             .setNegativeButton("Close",null).create()
         drumDialog=dialog
         var renderedIndex=-1
@@ -744,7 +846,7 @@ class ReplacementPanel(
             val preset=kits.getOrNull(list.selectedItemPosition)?:return
             mappingStatus.text=runCatching{
                 val map=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
-                val missing=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{map.keys[it.note]==null}.map{it.name}
+                val missing=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{it.note in requiredNotes&&map.keys[it.note]==null}.map{it.name}
                 map.title+(if(missing.isEmpty())"" else " — unmapped: "+missing.joinToString())+
                     if(map.title.startsWith("General MIDI")) "\nUnverified layout: audition notes, check the kit mapping, then Save to confirm." else ""
             }.getOrElse{it.message?:"Invalid kit mapping"}
@@ -765,7 +867,7 @@ class ReplacementPanel(
             setRendering(true)
             worker("Audition MIDI note mapping",{cancelled->
                 val mapping=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
-                val mapped=com.musicstudiopro.sfz.DrumKitMappings.voices.mapNotNull{v->mapping.keys[v.note]?.let{v.name to it}}
+                val mapped=com.musicstudiopro.sfz.DrumKitMappings.voices.filter{it.note in requiredNotes}.mapNotNull{v->mapping.keys[v.note]?.let{v.name to it}}
                 require(mapped.isNotEmpty()){"No mapped drum sounds"}
                 val events=mapped.flatMapIndexed{i,v->
                     val at=44100L*i+11025L
@@ -832,16 +934,37 @@ class ReplacementPanel(
             val expected=revision
             worker("SFZ drum preview",{cancelled->
                 val mapping=com.musicstudiopro.sfz.DrumKitMappings.resolve(context,preset.file)
-                val events=mapping.render(com.musicstudiopro.sfz.DrumMidi.read(requireNotNull(drumMidi),frames))
+                val events=mapping.render(input.events)
                 val dest=File(activity.cacheDir,"drum-replacement-"+java.util.UUID.randomUUID()+".wav")
+                val sampled=if(input.residual!=null)File(activity.cacheDir,"drum-residual-samples-"+java.util.UUID.randomUUID()+".wav") else dest
                 try{
                     store.withValidated(preset,cancelled){file->
-                        com.musicstudiopro.sfz.SfizzEngine.renderAligned(file,events,frames,dest,reference?:sourceProfile.bpm,cancelled)
+                        com.musicstudiopro.sfz.SfizzEngine.renderAligned(file,events,frames,sampled,reference?:sourceProfile.bpm,cancelled)
                     }
-                    val replaced=com.musicstudiopro.sfz.DrumRhythmAlignment.analyze(dest,cancelled)
-                    val report=com.musicstudiopro.sfz.DrumRhythmAlignment.compare(sourceProfile,replaced,reference)
+                    input.residual?.let{DrumResidualReplacement.compose(original,sampled,dest,it,cancelled)}
+                    val replaced=DrumRhythmAlignment.analyze(dest,cancelled)
+                    val report=DrumRhythmAlignment.compare(sourceProfile,replaced,reference)
+                    // A long unchanged residual cannot mask a failed edit:
+                    // check each eligible hit against the separately rendered
+                    // samples, in addition to the full composite comparison.
+                    val residualVerified=input.residual?.let{plan->
+                        val wet=DrumRhythmAlignment.analyze(sampled,cancelled)
+                        fun near(onsets:LongArray,frame:Long):Boolean{
+                            val index=onsets.binarySearch(frame)
+                            if(index>=0)return true
+                            val at=-index-1
+                            return listOfNotNull(onsets.getOrNull(at-1),onsets.getOrNull(at)).any{
+                                kotlin.math.abs(it-frame)<=882L
+                            }
+                        }
+                        plan.windows.all{window->
+                            near(wet.onsets,window.hit.frame)&&near(replaced.onsets,window.hit.frame)
+                        }
+                    }?:true
+                    require(residualVerified){"One or more isolated residual hits could not be aligned. Original residual retained."}
                     DrumCandidate(dest,report,!mapping.title.startsWith("General MIDI"))
                 }catch(e:Throwable){dest.delete();throw e}
+                finally{if(sampled!=dest)sampled.delete()}
             },{error->
                 setRendering(false)
                 if(dialog.isShowing)message.text=error
@@ -870,12 +993,13 @@ class ReplacementPanel(
         }
         apply.setOnClickListener{
             val wav=candidateDrum?:return@setOnClickListener
-            if(rendering || !usable() || !approved || renderedIndex!=list.selectedItemPosition || !AlignedWav.valid(wav,44100,frames))return@setOnClickListener
+            if(rendering || !usable() || !approved || id !in drumRoute.drumIds(wholeMode) || renderedIndex!=list.selectedItemPosition || !AlignedWav.valid(wav,44100,frames))return@setOnClickListener
             if(runCatching{invalidateApprovedExport()}.isFailure){message.text="Cannot invalidate previous approved export";return@setOnClickListener}
-            stopPlayback();sfzDrum?.delete();sfzDrum=wav;candidateDrum=null;sfzDrumName=kits[renderedIndex].name
-            session.keepOriginal("drums")
+            stopPlayback();sfzDrums.remove(id)?.wav?.delete()
+            sfzDrums[id]=AppliedDrum(original,wav,kits[renderedIndex].name);candidateDrum=null
+            if(id in originals)session.keepOriginal(id)
             persistChoices();invalidatePreview();refresh();dialog.dismiss()
-            status("SFZ drums applied to final WAV mix. Original drums retained. Saved projects still contain original drums.")
+            status("SFZ "+DrumStemPolicy.label(id)+" applied to the selected drum mode. Original audio retained.")
         }
         dialog.setOnDismissListener{
             if(rendering)job?.cancel()
@@ -910,53 +1034,84 @@ class ReplacementPanel(
     }
 
     private fun previewGroup() {
-        if (groupSelected.isEmpty()) {
-            status("Tick one or more MIDI Group checkboxes first.")
-            return
+        val ids=groupSelected.intersect(visibleIds())
+        if(ids.isEmpty()){status("Tick one or more Group checkboxes in the current mode first.");return}
+        val active=routed(ids)
+        val selection=runCatching{synthesisChoices(ids)}.getOrElse{status(it.message?:"Group selection unavailable");return}
+        stopPlayback();preview.removeAllViews();groupPreview.removeAllViews()
+        val expected=revision
+        worker("Preparing synchronized group...",{cancelled->
+            ReplacementMixEngine(activity.applicationContext).render(active,selection,frames,cancelled){
+                com.musicstudiopro.ProcessingProgress.report("Group rendering",(it*100000).toLong(),100000)
+            }
+        }){file->
+            if(disposed||expected!=revision||ids!=groupSelected.intersect(visibleIds())||!AlignedWav.valid(file,44100,frames)){
+                status("Group preview unavailable or stale.");return@worker
+            }
+            status("Group ready. Only the current drum mode plays.")
+            play(file,null,groupPreview)
+            button(groupPreview,"Stop Group"){stopPlayback()}
         }
-        val ids = groupSelected.toSet()
-        val active = originals.filterKeys { it in ids }.mapValues{(id,file)->if(id=="drums")sfzDrum?:file else file}
-        val selection = runCatching {
-            session.groupSelection(ids).filterKeys{it!="drums"||sfzDrum==null}.mapNotNull { (id, instrument) ->
-                instrument?.let {
-                    val choice = choices[it] ?: error("Choose an available SoundFont for $id before group playback.")
-                    id to ReplacementMixEngine.Replacement(midi.getValue(id), choice)
-                }
-            }.toMap()
-        }.getOrElse { status(it.message ?: "Group selection unavailable"); return }
-        // Audition is deliberately independent of final mix, confirmation and export approval.
-        stopPlayback()
-        preview.removeAllViews()
-        groupPreview.removeAllViews()
-        val expected = revision
-        worker("Preparing synchronized MIDI group...", { cancelled ->
-            ReplacementMixEngine(activity.applicationContext).render(active, selection, frames, cancelled) {
-                com.musicstudiopro.ProcessingProgress.report("MIDI group rendering",(it*100000).toLong(),100000)
-            }
-        }) { file ->
-            if (disposed || expected != revision || ids != groupSelected || !AlignedWav.valid(file,44100,frames)) {
-                status("Group preview unavailable or stale.")
-                return@worker
-            }
-            status("MIDI group ready. Play, pause or seek all selected tracks together.")
-            play(file, null, groupPreview)
-            button(groupPreview, "Stop Group") { stopPlayback() }
+    }
+
+    private data class DrumFamilyPreview(val dry:File,val wet:File,val report:DrumRhythmAlignment.Report)
+
+    private fun renderDrumFamily(original:Map<String,File>,active:Map<String,File>,
+                                 selection:Map<String,ReplacementMixEngine.Replacement>,reference:Double?,
+                                 cancelled:()->Boolean):DrumFamilyPreview{
+        val engine=ReplacementMixEngine(activity.applicationContext)
+        val dry=engine.render(original,emptyMap(),frames,cancelled)
+        val wet=engine.render(active,selection,frames,cancelled)
+        val source=DrumRhythmAlignment.analyze(dry,cancelled)
+        val replaced=if(wet==dry)source else DrumRhythmAlignment.analyze(wet,cancelled)
+        // These mixes are managed, content-addressed FullTrackRenderer cache
+        // files, possibly referenced by an existing export; do not delete.
+        return DrumFamilyPreview(dry,wet,DrumRhythmAlignment.compare(source,replaced,reference))
+    }
+
+    private fun previewDrumFamily(){
+        val ids=drumRoute.drumIds(wholeMode)
+        if(ids.isEmpty())return
+        val original=drumRoute.route(wholeMode,ids,emptyMap())
+        val active=routed(ids)
+        val selection=runCatching{synthesisChoices(ids)}.getOrElse{status(it.message?:"Drum group unavailable");return}
+        val reference=DrumRhythmAlignment.validBpm(songBpm())
+        invalidatePreview()
+        val expected=revision
+        worker("Preparing original / replaced drum group A/B",{cancelled->
+            renderDrumFamily(original,active,selection,reference,cancelled)
+        }){result->
+            if(disposed||expected!=revision||!AlignedWav.valid(result.dry,44100,frames)||!AlignedWav.valid(result.wet,44100,frames))return@worker
+            groupPreview.addView(TextView(activity).apply{text="Drum group timing "+(if(result.report.passed)"check passed" else "check did not pass")+"\n"+result.report.describe()})
+            status(if(result.report.passed)"Drum group A/B ready. No parent/child overlap." else
+                "Drum group A/B ready; rhythm check failed. Correct or undo the individual replacements before final export.")
+            play(result.wet,result.dry,groupPreview)
         }
     }
 
     private fun previewMix() {
-        val active = com.musicstudiopro.ProjectTrackState.includedTracks(originals,included).mapValues{(id,file)->if(id=="drums")sfzDrum?:file else file}
-        if (active.isEmpty()) return
-        val selection = session.finalSelection().filterKeys { it in active && (it!="drums"||sfzDrum==null) }.mapNotNull { (id, instrument) ->
-            instrument?.let { id to ReplacementMixEngine.Replacement(midi.getValue(id), choices.getValue(it)) }
-        }.toMap()
+        if(!readyForMix())return
+        val ids=logicalIncluded()
+        if(ids.isEmpty())return
+        val active=routed(ids)
+        val selection=runCatching{synthesisChoices(ids)}.getOrElse{status(it.message?:"Mix unavailable");return}
+        val selectedDrums=ids.intersect(drumRoute.drumIds(wholeMode))
+        val checkFamily=selectedDrums.size>1&&selectedDrums.any{it in sfzDrums}
+        val reference=DrumRhythmAlignment.validBpm(songBpm())
+        val dryDrums=if(checkFamily)drumRoute.route(wholeMode,selectedDrums,emptyMap())else emptyMap()
+        val wetDrums=active.filterKeys{it in selectedDrums}
+        val drumChoices=selection.filterKeys{it in selectedDrums}
         invalidatePreview()
         val expected = revision
         worker("Rendering aligned full mix...", { cancelled ->
+            if(checkFamily){
+                val group=renderDrumFamily(dryDrums,wetDrums,drumChoices,reference,cancelled)
+                require(group.report.passed){"Combined drum rhythm check failed. Preview all active drums (A/B), correct or undo individual choices. Original stems retained.\n"+group.report.describe()}
+            }
             ReplacementMixEngine(activity.applicationContext).render(active, selection, frames, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
         }) { file ->
             if (expected != revision) return@worker
-            if (disposed || !session.readyForFinalMix() || !AlignedWav.valid(file,44100,frames)) {
+            if (disposed || !readyForMix() || !AlignedWav.valid(file,44100,frames)) {
                 status("Full mix unavailable or stale.")
                 return@worker
             }

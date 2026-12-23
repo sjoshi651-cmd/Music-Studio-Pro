@@ -84,3 +84,51 @@ Public source references: https://github.com/sfzinstruments/DrumGizmo.DRSKit ; h
   of a shifted waveform, two velocity layers with leading sample silence,
   preroll at time zero, and exact rendered duration. Real phone, songs and
   all six kit packages remain necessary for production acceptance.
+
+
+## v1.2.0 Whole Drums and DrumSep candidate
+
+* Keeps the preceding signed v1.1.9 whole-drum workflow and v2 cached MIDI.
+  Adds an explicit exclusive session-only routing mode when DrumSep is ready.
+  Mode 1 uses the preserved BS-RoFormer drum parent; Mode 2 uses active drum
+  children plus drums_residual. The parent never appears in the same preview
+  or final mix as children. The original project topology and archive/cloud
+  format remain unchanged. A MIDI-only recovery without the parent can still
+  use the child mode; load the saved separated project to retrieve the parent.
+* Each Kick, Snare, Toms, Hi-Hat (hh), Cymbals and Residual row accepts a
+  separate SFZ choice, timing checked, with mapping audition, A/B and undo.
+  Older ride/crash separate-head projects also retain distinct class policies.
+  E-GMD probabilities are masked to the target family on each stem, not
+  reclassified to fake a match. The model currently has one tom and one
+  closed-hat pitch, plus ride/bell/crash estimates; it cannot guarantee
+  detailed articulation or classification. Children use separately keyed v3
+  MIDI caches; switching kits and modes reuses transcription.
+* Residual is an exact difference signal, not a distinct drum instrument.
+  Require confidence >0.80, a matching residual transient, no other nearby
+  candidate/transient or any sibling transient in a bounded neighborhood,
+  and quiet boundaries. Only those isolated events can be rendered. The
+  composite copies every byte outside approved 220 ms windows unchanged,
+  crossfades inside, ignores sample tails outside each window and checks
+  detected attacks plus the combined waveform. If no eligible hit, keep
+  original residual; this is intentionally conservative and cannot guarantee
+  separating any unidentified content *inside* a selected window. Parent,
+  children and original residual are never rewritten.
+* Whole and individual applied WAVs stay separate and move to the next panel
+  only when their immutable source is retained through refinement/reset.
+  Switch modes without discarding the other choices. Resetting DrumSep drops
+  obsolete child renders but retains the parent render if still valid.
+  Group A/B and final mix use the same route. For multiple included individual
+  drums with SFZ replacements, validate the combined original/replaced drum
+  group before rendering the final mix. If the group timing check fails,
+  listen in A/B and correct or undo the relevant choices.
+* Selected kits, mode and residual edits are session-only; portable saves
+  contain original active stems and compatible selection IDs, not virtual
+  parent IDs or SFZ recipes. Export the confirmed final WAV separately.
+  Favorites, installed kits, existing SF2 and cloud workflows are unchanged.
+  The previous SFZ macro limitations remain, and physical Android testing
+  with actual recordings and all sample kits is still required.
+* Fresh JVM and Android fixtures cover exclusive routing, per-family note
+  policy, independent replacements, no parent/child overlap, residual overlap
+  rejection, retained unknown regions and cancellation, in addition to the
+  preceding timing, sample attack, model, favorites and cloud regressions.
+

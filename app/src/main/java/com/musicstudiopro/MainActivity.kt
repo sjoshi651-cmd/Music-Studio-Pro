@@ -1184,7 +1184,7 @@ class MainActivity : AppCompatActivity() {
         if (operationBusy()) { status.text = "Finish or pause the current processing step before saving."; return }
         val name = EditText(this).apply { setSingleLine(true); setText(projectName.ifBlank { "Song project" }); selectAll() }
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Save project").setView(name)
-            .apply {if(replacementPanel?.hasSfzDrumReplacement()==true)setMessage("SFZ drum replacement is an export-only session feature in this candidate. This saved project retains original drums; export the current final WAV separately.")}
+            .apply {if(replacementPanel?.hasSfzDrumReplacement()==true)setMessage("SFZ drum replacements and the whole/individual drum routing are session-only. This saved project retains original active stems; export the current final WAV separately.")}
             .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ ->
                 if (operationBusy() || selected != source) return@setPositiveButton
                 val title = name.text.toString()
@@ -1641,7 +1641,8 @@ class MainActivity : AppCompatActivity() {
             projectBestHistory,
             { history -> projectBestHistory=history },
             { file,panel -> addStemPreview(file,panel,true,false,null) },
-            { estimatedBpm })
+            { estimatedBpm },
+            roformerCache?.output?.takeIf{it.active==originals&&it.drums.isNotEmpty()}?.base?.get("drums"))
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
@@ -1930,11 +1931,13 @@ class MainActivity : AppCompatActivity() {
         completedMidi.clear();completedMidi.putAll(keptMidi)
         projectBestHistory=keptHistory
         roformerCache=PipelineCache(cached.generation,output)
+        val drumState=oldPanel?.detachDrumState()
         invalidateGroup();releasePlayback();clearReplacement()
         stems.removeAllViews()
         renderStemRows(output)
         showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
         if(oldPanel!=null)replacementPanel?.inheritUnchanged(oldPanel,unchanged,nextIncluded,oldVisible)
+        drumState?.let{transfer->replacementPanel?.restoreDrumState(transfer)?:transfer.discard()}
         refreshSeparationButtons()
         status.text=(if(parent=="other")"Other" else "Drums")+" separation reset. Original parent restored. You can separate it again."
     }
@@ -2028,6 +2031,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     completedMidi.keys.retainAll(unchanged)
                     projectBestHistory=retainedHistory
+                    val drumState=if(stage!=1)replacementPanel?.detachDrumState() else null
                     roformerCache=PipelineCache(generation,output)
                     unpublished=false
                     invalidateGroup()
@@ -2055,7 +2059,16 @@ class MainActivity : AppCompatActivity() {
                     }
                     renderStemRows(output)
                     showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
-                    if (oldVisible) replacementPanel?.restoreMixSelection((oldIncluded.intersect(unchanged) + (output.active.keys - unchanged)).toSet(),true)
+                    if(oldVisible){
+                        val newIds=output.active.keys-unchanged
+                        val selectedNew=when(stage){
+                            2->if("other" in oldIncluded)newIds else emptySet()
+                            3->if("drums" in oldIncluded)newIds else emptySet()
+                            else->newIds
+                        }
+                        replacementPanel?.restoreMixSelection(oldIncluded.intersect(unchanged)+selectedNew,true)
+                    }
+                    drumState?.let{transfer->replacementPanel?.restoreDrumState(transfer)?:transfer.discard()}
                     val retained = previousTracks.filter { it.id in unchanged && it.id in completedMidi }
                     val choices = retained.mapNotNull { t -> t.instrument?.let { t.id to it } }.toMap()
                     val confirmed = retained.filter { it.confirmed }.map { it.id }.toSet()
@@ -2073,7 +2086,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderStemRows(output: RoformerOnlyPipeline.Output) {
         midiChecks.clear()
         val base = output.active
-                    stems.addView(TextView(this@MainActivity).apply { text="Active stems — MIDI selection (left) / Group playback (right)" })
+                    stems.addView(TextView(this@MainActivity).apply { text="Separated original stems — MIDI selection (left) / Group playback (right). Replacement mode is below." })
                     addGroupPreview(base)
                     stems.addView(TextView(this@MainActivity).apply { text = "Tick Group beside any active stems, then Play selected stems together. The mix has one Play/Pause and seek timeline. Changing the selection requires a new preview." })
                     addMidiConversion(base)

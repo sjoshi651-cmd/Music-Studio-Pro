@@ -33,17 +33,19 @@ internal object EgmdDrumTranscriber {
     }
     @Synchronized
     fun transcribe(context:Context,source:File,profile:DrumRhythmAlignment.Profile,
-                   referenceBpm:Double?,cancelled:()->Boolean):File {
+                   referenceBpm:Double?,cancelled:()->Boolean,stemId:String="drums"):File {
         val frames=AlignedWav.frames(source)
         require(profile.frames==frames)
+        val allowed=DrumStemPolicy.notes(stemId)
+        val threshold=DrumStemPolicy.threshold(stemId)
         val tempo=DrumRhythmAlignment.validBpm(referenceBpm)?:profile.bpm
         val model=BundledAssetCache.get(context,"models/oaf_drums.onnx",File(context.cacheDir,"egmd-oaf-drums.onnx"),cancelled)
         require(digest(model,cancelled)==MODEL_SHA) {"E-GMD model checksum mismatch"}
-        val folder=File(context.filesDir,"drum-midi-v2");check(folder.isDirectory||folder.mkdirs())
+        val folder=File(context.filesDir,if(stemId=="drums")"drum-midi-v2" else "drum-midi-v3");check(folder.isDirectory||folder.mkdirs())
         // Cache is keyed by original drum bytes, model identity and timing policy.
-        val dest=File(folder,digest(source,cancelled)+"-"+MODEL_SHA.take(12)+"-v2-"+(tempo?.times(1000)?.roundToInt()?:0)+".mid")
+        val dest=File(folder,digest(source,cancelled)+"-"+MODEL_SHA.take(12)+(if(stemId=="drums")"-v2-" else "-v3-"+stemId+"-")+(tempo?.times(1000)?.roundToInt()?:0)+".mid")
         if(dest.isFile){
-            if(runCatching{DrumMidi.read(dest,frames)}.isSuccess)return dest
+            if(runCatching{DrumMidi.read(dest,frames).all{it.note in allowed}}.getOrDefault(false))return dest
             check(dest.delete()) {"Cannot repair incomplete drum transcription cache"}
         }
         val env=OrtEnvironment.getEnvironment()
@@ -52,7 +54,7 @@ internal object EgmdDrumTranscriber {
         val bestVelocity=FloatArray(pitches.size)
         val bestFrame=LongArray(pitches.size)
         fun finish(k:Int){
-            if(bestProb[k]>0.5f){
+            if(pitches[k] in allowed && bestProb[k]>threshold){
                 val frame=bestFrame[k]*HOP
                 if(frame<frames) {
                     require(predictions.size<250000){"Too many drum hits"}
@@ -97,7 +99,7 @@ internal object EgmdDrumTranscriber {
                                         require(p[k].isFinite() && v[k].isFinite() && p[k] in 0f..1f)
                                         // Contiguous detections are one onset; choose their strongest
                                         // frame and its original predicted velocity, not a beat snap.
-                                        if(p[k]>0.5f){
+                                        if(pitches[k] in allowed && p[k]>threshold){
                                             if(p[k]>bestProb[k]){bestProb[k]=p[k];bestVelocity[k]=v[k];bestFrame[k]=f}
                                         } else finish(k)
                                     }
@@ -112,7 +114,7 @@ internal object EgmdDrumTranscriber {
         }
         for(k in pitches.indices)finish(k)
         val hits=DrumRhythmAlignment.refine(predictions,profile,cancelled)
-        require(hits.isNotEmpty()) {"AI did not find usable drum hits. Original drums retained."}
+        require(hits.isNotEmpty()) {"AI did not find usable "+DrumStemPolicy.label(stemId)+" hits. Original stem retained."}
         if(cancelled())throw CancellationException()
         DrumMidi.write(hits,dest,frames,tempo)
         check(DrumMidi.read(dest,frames).any{it.on})
