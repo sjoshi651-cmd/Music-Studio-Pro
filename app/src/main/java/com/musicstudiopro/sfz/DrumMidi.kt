@@ -2,6 +2,7 @@ package com.musicstudiopro.sfz
 
 import java.io.*
 import kotlin.math.roundToLong
+import kotlin.math.roundToInt
 
 /** Bounded Standard MIDI File parser. GM drums are channel 10 (zero-based 9).
  * Convert ticks using the actual tempo map, not a beat-grid quantizer. */
@@ -75,17 +76,31 @@ internal object DrumMidi {
         }
     }
     /** Transcription hits are encoded at 960 PPQ; no beat snapping. */
-    fun write(hits:List<Hit>,output:File,frames:Long) {
+    fun write(hits:List<Hit>,output:File,frames:Long,referenceBpm:Double?=null) {
         require(hits.isNotEmpty() && hits.size<=250000 && frames>0)
         data class Timed(val tick:Long,val note:Int,val velocity:Int,val on:Boolean)
         val timed=ArrayList<Timed>()
-        for(hit in hits) {
+        // A reference tempo label is useful to MIDI editors. Convert seconds
+        // with the exact same tempo value, so it cannot change playback speed.
+        // Local tempo changes/groove remain in absolute event timestamps.
+        val tempo=(60_000_000.0/(DrumRhythmAlignment.validBpm(referenceBpm)?:120.0)).roundToInt()
+        val ticksPerSecond=960_000_000.0/tempo
+        val duration=(0.050*ticksPerSecond).roundToLong().coerceAtLeast(1)
+        val finalTick=(((frames-1).toDouble()/RATE)*ticksPerSecond).toLong()
+        val previous=HashMap<Int,Timed>()
+        for(hit in hits.sortedBy{it.seconds}) {
             require(hit.seconds.isFinite() && hit.seconds>=0 && hit.seconds*RATE<frames)
             require(hit.key in 0..127 && hit.velocity in 1..127)
-            val t=(hit.seconds*1920).roundToLong()
-            timed.add(Timed(t,hit.key,hit.velocity,true))
-            timed.add(Timed(t+96,hit.key,0,false))
+            val t=(hit.seconds*ticksPerSecond).roundToLong().coerceAtMost(finalTick)
+            // End a held note before repeating its key; never let an old
+            // note-off cut the following drum hit. Preserve every onset.
+            previous.remove(hit.key)?.let{old->
+                timed.add(Timed(minOf(old.tick+duration,t),hit.key,0,false))
+            }
+            val note=Timed(t,hit.key,hit.velocity,true)
+            timed.add(note);previous[hit.key]=note
         }
+        previous.values.forEach{timed.add(Timed(it.tick+duration,it.note,0,false))}
         val track=ByteArrayOutputStream()
         fun delta(value:Long) {
             require(value in 0..0x0fffffffL)
@@ -93,7 +108,7 @@ internal object DrumMidi {
             while(v>0){b.add(((v and 127) or 128).toInt());v=v shr 7}
             b.asReversed().forEach{track.write(it)}
         }
-        track.write(byteArrayOf(0,0xff.toByte(),0x51,3,7,0xa1.toByte(),0x20))
+        track.write(byteArrayOf(0,0xff.toByte(),0x51,3,(tempo shr 16).toByte(),(tempo shr 8).toByte(),tempo.toByte()))
         var last=0L
         for(e in timed.sortedWith(compareBy<Timed>{it.tick}.thenBy{it.on})) {
             delta(e.tick-last);track.write(if(e.on)0x99 else 0x89);track.write(e.note);track.write(e.velocity);last=e.tick

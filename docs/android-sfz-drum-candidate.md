@@ -1,7 +1,7 @@
 # Android SFZ / E-GMD drum replacement development candidate
 
 Based on the existing verified Android cloud-restore branch. No Mac code changes.
-This is an Android v1.1.8 signed **test candidate** (versionCode 12), not a production release. The separate feature branch and the previous installed app/release are preserved. The workflow uses the existing personal signing identity, retains every previous verified production asset byte except the additive asset hash manifest, and saves a new candidate to private Drive only after the model, native runtime, old cloud regression, signature and package checks succeed. The first unsigned candidate (run 51034809819) passed E-GMD checkpoint parity, all four x86_64 Android runtime tests and ARM64 compilation.
+The preceding Android v1.1.8 signed **test candidate** (versionCode 12) is the base for the v1.1.9 update (versionCode 13); neither is a production release. The separate feature branch and the previous installed app/release are preserved. The workflow uses the existing personal signing identity, retains every previous verified production asset byte except the additive asset hash manifest, and saves a new candidate to private Drive only after the model, native runtime, old cloud regression, signature and package checks succeed. The first unsigned candidate (run 51034809819) passed E-GMD checkpoint parity, all four x86_64 Android runtime tests and ARM64 compilation.
 
 * The six-kit workflow uses **installed SFZ presets**, not dummy waveforms.
   The source archive and all kit samples must retain their relative hierarchy.
@@ -48,3 +48,39 @@ The uploaded Muldjord and SynthesizerPercussion archives have factory keys 48–
 The upstream DRSKit, Naked Drums and Virtuosity source repositories show macro-based and nested include definitions. The compiler expands a bounded subset of sfizz 1.2.3-compatible directives, validates sample/image paths within the installed package, repeats includes in order, and passes only the flattened checked file to the native sampler. No original preset is modified. Factory note-map selection checks the main definition and external keymap digests together; use Jazz Basic for fixed closed-hat notes and Naked Drums GM where available. Supported source structures do not imply full runtime compatibility with all ARIA-specific features. The three large user archives still require actual asset and runtime audits; upstream text was reviewed but their binary archives were not fetched.
 
 Public source references: https://github.com/sfzinstruments/DrumGizmo.DRSKit ; https://github.com/sfzinstruments/WilkinsonAudio.NakedDrums ; https://github.com/sfzinstruments/virtuosity_drums .
+
+
+## v1.1.9 Drum Rhythm Alignment candidate
+
+* Original stereo drums are analyzed at 5 ms intervals with actual peak sample
+  offsets, and AI onset predictions can move at most 35 ms to a nearby source
+  transient. Same-class predictions sharing a source anchor within 40 ms are
+  reduced to one highest-confidence hit. Different classes or distinct
+  transient anchors remain. No beat grid, tempo stretching, or arbitrary
+  addition of unlabeled notes. The model still estimates drum types/velocity.
+* Rebuilds the old v1 transcription cache to v2 without deleting projects or
+  kits; the aligned MIDI is cached for all kit previews. The detected/reference
+  BPM can label the MIDI while the matching tick conversion preserves absolute
+  seconds, including tempo variations. This is not an inferred MIDI tempo map.
+* The native sampler probes the attack onset for each used key/velocity band,
+  compensates up to 100 ms with offline preroll and retains exact song frames.
+  Layer/round-robin variability is not assumed to be perfectly corrected.
+* Original and candidate WAVs are independently analyzed; display estimated
+  BPM (song Inspect BPM when available), paired 12-second tempo windows, matched
+  salient transients in both directions, and 90th-percentile timing difference.
+  Allow apply only with >=90% matched onsets in both directions, P90 <=20 ms,
+  exact length, no incompatible reliable tempo windows (allow half/double
+  ambiguity), and a reviewed or user-confirmed MIDI note mapping. The gate is
+  intentionally conservative; some musical recordings may fail. A/B remains
+  available, and the original drums remain protected. BPM is an estimate, not
+  a guarantee of correct articulation or every hit; no forced tempo correction.
+* A/B uses existing synchronized seek controls; audition mapped drum notes in
+  sequence and confirm manual mappings for unknown SFZ layouts. The source
+  analysis currently supports tracks up to 60 minutes. The previous SFZ macro
+  parser limitations, session-only replacement, and portable cloud format are
+  unchanged.
+* Tests include shifted AI hits, duplicates, independent simultaneous classes,
+  expressive timing at two tempos, reference-tempo MIDI conversion, rejection
+  of a shifted waveform, two velocity layers with leading sample silence,
+  preroll at time zero, and exact rendered duration. Real phone, songs and
+  all six kit packages remain necessary for production acceptance.

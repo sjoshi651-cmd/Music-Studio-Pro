@@ -1640,7 +1640,8 @@ class MainActivity : AppCompatActivity() {
             { preset -> lastProjectPreset=preset },
             projectBestHistory,
             { history -> projectBestHistory=history },
-            { file,panel -> addStemPreview(file,panel,true,false,null) })
+            { file,panel -> addStemPreview(file,panel,true,false,null) },
+            { estimatedBpm })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return

@@ -164,4 +164,102 @@ class SfzDrumFavoriteRuntimeTest {
             assertFalse(cancel.exists())
         }finally{pack?.deleteRecursively();dir.deleteRecursively()}
     }
+    private fun rhythmFixture(file:File,frames:Int,impulses:List<Pair<Int,Int>>){
+        val buffer=ByteBuffer.allocate(44+frames*4).order(ByteOrder.LITTLE_ENDIAN)
+        fun tag(s:String){buffer.put(s.toByteArray(Charsets.US_ASCII))}
+        tag("RIFF");buffer.putInt(36+frames*4);tag("WAVEfmt ");buffer.putInt(16)
+        buffer.putShort(1);buffer.putShort(2);buffer.putInt(44100);buffer.putInt(176400)
+        buffer.putShort(4);buffer.putShort(16);tag("data");buffer.putInt(frames*4)
+        val samples=ShortArray(frames)
+        for((at,amplitude) in impulses){
+            for(i in 0 until 320){
+                if(at+i !in samples.indices)break
+                samples[at+i]=(amplitude*kotlin.math.cos(i*0.33)*kotlin.math.exp(-i/65.0)).toInt().toShort()
+            }
+        }
+        for(sample in samples){buffer.putShort(sample);buffer.putShort(sample)}
+        file.writeBytes(buffer.array())
+    }
+
+    @Test fun originalRhythmAndVariableTempoAlignment(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"rhythm-test-"+UUID.randomUUID());assertTrue(dir.mkdir())
+        try{
+            val frames=44100*24
+            // Two different tempi with expressive, non-grid jitter.
+            val times=(0 until 23).map{8820+it*22050+(it%3-1)*240}+
+                (0 until 17).map{44100*12+8820+it*29400+(it%3-1)*240}
+            val original=File(dir,"original.wav")
+            rhythmFixture(original,frames,times.map{it to 22000})
+            val profile=DrumRhythmAlignment.analyze(original)
+            assertEquals(times.size,profile.onsets.size)
+            assertTrue(profile.onsets.toList().zip(times).all{(a,b)->kotlin.math.abs(a-b)<221})
+            assertEquals(2,profile.tempos.size)
+            assertEquals(120.0,profile.tempos[0].bpm,5.0)
+            assertEquals(90.0,profile.tempos[1].bpm,5.0)
+            val predictions=times.map{at->DrumRhythmAlignment.Prediction(at+530L,36,96,0.9f)}+
+                DrumRhythmAlignment.Prediction(times[0]+860L,36,55,0.61f)+
+                DrumRhythmAlignment.Prediction(times[0]+530L,38,78,0.88f)
+            val hits=DrumRhythmAlignment.refine(predictions,profile)
+            assertEquals(times.size+1,hits.size)
+            assertEquals(96,hits.first{it.key==36}.velocity)
+            val midi=File(dir,"drums.mid")
+            DrumMidi.write(hits,midi,frames.toLong(),95.0)
+            val read=DrumMidi.read(midi,frames.toLong()).filter{it.on&&it.note==36}
+            assertEquals(times.size,read.size)
+            assertTrue(read.zip(profile.onsets.toList()).all{(a,b)->kotlin.math.abs(a.frame-b)<20})
+            val same=DrumRhythmAlignment.compare(profile,profile,95.0)
+            assertTrue(same.passed);assertEquals(2,same.matchedWindows)
+            assertEquals(0.0,requireNotNull(same.p90ms),0.001)
+            val shifted=File(dir,"shifted.wav")
+            rhythmFixture(shifted,frames,times.map{it+3300 to 22000})
+            assertFalse(DrumRhythmAlignment.compare(profile,DrumRhythmAlignment.analyze(shifted),95.0).passed)
+            // Keep two real closely spaced hits and different simultaneous instruments.
+            val flams=DrumRhythmAlignment.Profile(44100,longArrayOf(5000,6250),emptyList())
+            val separate=DrumRhythmAlignment.refine(listOf(
+                DrumRhythmAlignment.Prediction(5200,38,80,0.91f),
+                DrumRhythmAlignment.Prediction(6450,38,65,0.9f),
+                DrumRhythmAlignment.Prediction(5200,42,77,0.9f)),flams)
+            assertEquals(3,separate.size)
+            assertEquals(listOf(80,65),separate.filter{it.key==38}.map{it.velocity})
+            assertTrue(runCatching{DrumRhythmAlignment.analyze(original){true}}.isFailure)
+        }finally{dir.deleteRecursively()}
+    }
+
+    @Test fun sfizzCompensatesSampleDelayAndRetainsLength(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"latency-test-"+UUID.randomUUID());assertTrue(dir.mkdir())
+        try{
+            // Deliberately different leading silence in the two velocity layers.
+            rhythmFixture(File(dir,"soft.wav"),10000,listOf(1764 to 18000))
+            rhythmFixture(File(dir,"hard.wav"),10000,listOf(3087 to 24000))
+            val preset=File(dir,"delayed.sfz")
+            preset.writeText("<region> key=36 lovel=1 hivel=63 sample=soft.wav loop_mode=one_shot\n"+
+                "<region> key=36 lovel=64 hivel=127 sample=hard.wav loop_mode=one_shot\n")
+            val frames=44100*3
+            val times=listOf(0,13230,35280,61740,88200)
+            val events=times.flatMapIndexed{i,at->
+                listOf(DrumMidi.Event(at.toLong(),36,if(i%2==0)55 else 104,true),
+                    DrumMidi.Event(at+4410L,36,0,false))
+            }
+            val original=File(dir,"original.wav")
+            rhythmFixture(original,frames,times.map{it to 22000})
+            val raw=File(dir,"raw.wav");val corrected=File(dir,"aligned.wav")
+            SfizzEngine.render(preset,events,frames.toLong(),raw)
+            SfizzEngine.renderAligned(preset,events,frames.toLong(),corrected,95.0)
+            assertTrue(AlignedWav.valid(corrected,44100,frames.toLong()))
+            val source=DrumRhythmAlignment.analyze(original)
+            val before=DrumRhythmAlignment.analyze(raw)
+            val after=DrumRhythmAlignment.analyze(corrected)
+            assertTrue(before.onsets.first()>1200)
+            assertTrue(after.onsets.first()<441)
+            assertFalse(DrumRhythmAlignment.compare(source,before,95.0).passed)
+            assertTrue(DrumRhythmAlignment.compare(source,after,95.0).describe(),
+                DrumRhythmAlignment.compare(source,after,95.0).passed)
+            assertEquals(times.size,after.onsets.size)
+            val cancelled=File(dir,"cancelled.wav")
+            assertTrue(runCatching{SfizzEngine.renderAligned(preset,events,frames.toLong(),cancelled,95.0){true}}.isFailure)
+            assertFalse(cancelled.exists())
+        }finally{dir.deleteRecursively()}
+    }
 }
