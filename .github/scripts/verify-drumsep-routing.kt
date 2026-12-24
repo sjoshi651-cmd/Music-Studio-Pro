@@ -34,6 +34,13 @@ fun main(args:Array<String>){
     check(route.persistedIncluded(true,setOf("kick"))==children.keys)
     check(DrumStemPolicy.notes("hh")==setOf(42)&&DrumStemPolicy.notes("cymbals")==setOf(51,53,49))
     val frames=44100*4
+    // If E-GMD finds no confident Hi-Hat events, keep the original measured
+    // attacks as closed-hat triggers, without adding tempo-grid events.
+    val hatAnchors=longArrayOf(22050,39120,49050)
+    val hatProfile=DrumRhythmAlignment.Profile(frames.toLong(),hatAnchors,emptyList(),floatArrayOf(.8f,.5f,.9f))
+    val hats=DrumHitTiming.prepare(hatProfile,emptyList(),"hh").lock()
+    check(hats.hits.map{it.frame}==hatAnchors.toList())
+    check(hats.hits.all{it.note==42&&it.recovered}&&hats.missing==0&&hats.extra==0)
     val src=File(dir,"residual.wav");val sibling=File(dir,"sibling.wav")
     val one=22050;val overlap=66150;val unknown=110250
     audio(src,frames,listOf(one to 18000,overlap to 17000,unknown to 12000))

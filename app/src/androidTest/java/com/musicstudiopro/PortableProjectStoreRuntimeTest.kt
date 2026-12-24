@@ -336,4 +336,64 @@ class PortableProjectStoreRuntimeTest {
         }finally{root.deleteRecursively()}
     }
 
+    @Test fun localCompleteSessionSaveAndRestore() {
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(target.cacheDir,"local-session-"+UUID.randomUUID())
+        check(root.mkdirs())
+        try {
+            val files=File(root,"files").apply{check(mkdir())}
+            val cache=File(root,"cache").apply{check(mkdir())}
+            val context=object:ContextWrapper(target){
+                override fun getFilesDir()=files
+                override fun getCacheDir()=cache
+            }
+            val store=ProjectStore(context)
+            val frames=44100
+            fun wav(name:String,sample:Short):File{
+                val b=ByteBuffer.allocate(44+frames*4).order(ByteOrder.LITTLE_ENDIAN)
+                fun tag(s:String){b.put(s.toByteArray(Charsets.US_ASCII))}
+                tag("RIFF");b.putInt(36+frames*4);tag("WAVEfmt ");b.putInt(16)
+                b.putShort(1);b.putShort(2);b.putInt(44100);b.putInt(176400)
+                b.putShort(4);b.putShort(16);tag("data");b.putInt(frames*4)
+                repeat(frames*2){b.putShort(sample)}
+                return File(root,name+".wav").apply{writeBytes(b.array())}
+            }
+            val hh=wav("hh",100);val residual=wav("residual",20);val guitar=wav("guitar",200);val whole=wav("whole",300)
+            val replaced=wav("replaced",400);val synth=wav("synth",500);val final=wav("final",600)
+            val active=mapOf("hh" to hh,"drums_residual" to residual,"guitar" to guitar)
+            val preset=com.musicstudiopro.replacement.ReplacementSession.Instrument("/fixture.sf2",0,1)
+            val tracks=listOf(com.musicstudiopro.replacement.ReplacementSession.Track("hh",confirmed=true),
+                com.musicstudiopro.replacement.ReplacementSession.Track("drums_residual",confirmed=true),
+                com.musicstudiopro.replacement.ReplacementSession.Track("guitar",preset,previewed=true,confirmed=true))
+            val plan=com.musicstudiopro.sfz.DrumHitTiming.Plan(frames.toLong(),longArrayOf(1000,5000),
+                listOf(com.musicstudiopro.sfz.DrumHitTiming.Hit(0,1000,42,75,1000),
+                    com.musicstudiopro.sfz.DrumHitTiming.Hit(1,5100,42,80,5000,true)))
+            val state=com.musicstudiopro.replacement.LocalMixSnapshot.State(frames.toLong(),false,setOf("hh","guitar"),
+                setOf("hh","guitar"),true,tracks,mapOf("hh" to com.musicstudiopro.replacement.LocalMixSnapshot.Drum(hh,replaced,"Test SFZ",true,plan)),
+                mapOf("guitar" to com.musicstudiopro.replacement.LocalMixSnapshot.Preview(preset,synth,"Test SF2")),final,null)
+            val saved=store.save(null,"Complete local project",Uri.fromFile(whole),JSONObject(),state){false}
+            val wetBytes=replaced.readBytes();val sf2Bytes=synth.readBytes();val finalBytes=final.readBytes()
+            replaced.delete();synth.delete();final.delete()
+            val opened=store.loadLocalMix(store.load(saved.id),frames.toLong(),active,whole,setOf("guitar")){false}!!
+            assertFalse(opened.whole);assertTrue(opened.visible);assertEquals(state.group,opened.group)
+            assertEquals(state.included,opened.included);assertEquals(tracks,opened.tracks)
+            assertTrue(opened.drums.getValue("hh").manual)
+            assertEquals(plan.hits,opened.drums.getValue("hh").plan!!.hits)
+            assertArrayEquals(plan.anchors,opened.drums.getValue("hh").plan!!.anchors)
+            assertArrayEquals(wetBytes,opened.drums.getValue("hh").wav.readBytes())
+            assertArrayEquals(sf2Bytes,opened.previews.getValue("guitar").wav.readBytes())
+            assertArrayEquals(finalBytes,opened.finalMix!!.readBytes())
+            // A cancelled save leaves the previous complete snapshot intact.
+            assertTrue(runCatching{store.save(saved.id,"Cancelled",Uri.fromFile(whole),JSONObject(),opened){true}}.isFailure)
+            assertEquals("Complete local project",store.load(saved.id).state.getString("name"))
+            opened.drums.getValue("hh").wav.delete()
+            val restored=store.loadLocalMix(store.load(saved.id),frames.toLong(),active,whole,setOf("guitar")){false}!!
+            assertArrayEquals(wetBytes,restored.drums.getValue("hh").wav.readBytes())
+            val record=store.load(saved.id).state.getJSONObject("localMixSnapshot")
+            val folder=File(File(File(files,"projects"),saved.id),record.getString("folder"))
+            File(folder,"sfz-hh.wav").apply{writeBytes(readBytes().also{it[it.lastIndex]=(it.last().toInt() xor 1).toByte()})}
+            assertTrue(runCatching{store.loadLocalMix(store.load(saved.id),frames.toLong(),active,whole,setOf("guitar")){false}}.isFailure)
+        }finally{root.deleteRecursively()}
+    }
+
 }

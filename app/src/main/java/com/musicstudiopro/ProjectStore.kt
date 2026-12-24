@@ -1,5 +1,6 @@
 package com.musicstudiopro
 
+import com.musicstudiopro.replacement.LocalMixSnapshot
 import android.content.Context
 import android.net.Uri
 import android.util.AtomicFile
@@ -130,7 +131,7 @@ internal class ProjectStore(private val context: Context) {
         }.getOrDefault(false) }
     }
 
-    fun save(existing:String?,name:String,source:Uri,state:JSONObject,cancelled:()->Boolean):Loaded=synchronized(projectMutationLock) {
+    fun save(existing:String?,name:String,source:Uri,state:JSONObject,session:LocalMixSnapshot.State?=null,cancelled:()->Boolean):Loaded=synchronized(projectMutationLock) {
         require(name.trim().length in 1..100) { "Enter a project name (1–100 characters)" }
         val prior=existing?.let{load(it)}
         val priorDir=prior?.let{directory(it.id)}
@@ -141,6 +142,7 @@ internal class ProjectStore(private val context: Context) {
         val dir=directory(id)
         if(fresh) check(dir.mkdirs()) { "Cannot create project" } else check(dir.isDirectory)
         val audio=File(dir,"source.audio")
+        var created:File?=null
         try {
             if(fresh) {
                 val input=context.contentResolver.openInputStream(if(fork)Uri.fromFile(prior!!.audio) else source)
@@ -170,13 +172,30 @@ internal class ProjectStore(private val context: Context) {
             state.put("version",1).put("name",name.trim()).put("modified",System.currentTimeMillis())
                 .put("audioBytes",audio.length()).put("audioModified",audio.lastModified())
             if(cancelled())throw java.util.concurrent.CancellationException()
+            state.remove("localMixSnapshot")
+            if(session!=null){
+                val record=LocalMixSnapshot.save(dir,session,cancelled)
+                created=LocalMixSnapshot.folder(dir,record)
+                state.put("localMixSnapshot",record)
+            }
+            if(cancelled())throw java.util.concurrent.CancellationException()
             writeState(dir,state)
+            // Old snapshots are immutable until the new manifest is committed.
+            if(!fresh)prior?.state?.optJSONObject("localMixSnapshot")?.let{record->
+                runCatching{LocalMixSnapshot.folder(dir,record).takeIf{it!=created}?.deleteRecursively()}
+            }
             Loaded(id,audio,state)
         } catch(t:Throwable) {
-            if(fresh) dir.deleteRecursively()
+            if(fresh) dir.deleteRecursively() else created?.deleteRecursively()
             throw t
         }
     }
+
+    fun loadLocalMix(saved:Loaded,frames:Long,active:Map<String,File>,whole:File?,midi:Set<String>,
+        cancelled:()->Boolean):LocalMixSnapshot.State? =
+        saved.state.optJSONObject("localMixSnapshot")?.let{
+            LocalMixSnapshot.load(directory(saved.id),context.cacheDir,it,frames,active,whole,midi,cancelled)
+        }
 
     fun load(id:String):Loaded {
         val dir=directory(id)

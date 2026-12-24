@@ -439,7 +439,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(entries.map{it.label()}.toTypedArray()){_,index->
                 val entry=entries[index]
                 androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Back up to private Drive?")
-                    .setMessage(entry.name+"\nAccount: "+session.email+"\nThe last saved project, audio, stems, MIDI and referenced SoundFont assets will be uploaded. This project becomes bound to this Google account. No existing cloud revision is overwritten.")
+                    .setMessage(entry.name+"\nAccount: "+session.email+"\nThe last saved project, audio, stems, MIDI and referenced SoundFont assets will be uploaded. This project becomes bound to this Google account. No existing cloud revision is overwritten. Android-specific rendered replacement and full-session data stays in the local saved project.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Back up"){_,_->runCloudBackup(entry.id,session)}.show()
             }.setNegativeButton("Cancel",null).show()
     }
@@ -1190,8 +1190,15 @@ class MainActivity : AppCompatActivity() {
     private fun exportPortable(){
         if(operationBusy())return
         val id=projectId?:run{status.text="Save Project first.";return}
-        portableExportID=id
-        portableExportPicker.launch("Music-Studio-"+id+".msproject")
+        fun launchExport(){
+            portableExportID=id
+            portableExportPicker.launch("Music-Studio-"+id+".msproject")
+        }
+        if(runCatching{ProjectStore(this).load(id).state.has("localMixSnapshot")}.getOrDefault(false)){
+            androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Export portable project")
+                .setMessage("Portable v1 includes the existing cross-platform project data. Android-specific rendered replacements, hit edits and final mix remain in the local saved project.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Export"){_,_->launchExport()}.show()
+        }else launchExport()
     }
 
     private fun saveProject() {
@@ -1203,7 +1210,7 @@ class MainActivity : AppCompatActivity() {
             .apply {
                 val notes=buildList{
                     if(immutableRevision)add("Saving edits creates a separate local project version. The exact cloud revision stays unchanged.")
-                    if(replacementPanel?.hasSfzDrumReplacement()==true)add("SFZ drum replacements and the whole/individual drum routing are session-only. This saved project retains original active stems; export the current final WAV separately.")
+                    if(replacementPanel!=null)add("Save the complete Android session locally, including rendered replacements. Portable/cloud v1 does not include these extra Android session assets.")
                 }
                 if(notes.isNotEmpty())setMessage(notes.joinToString("\n\n"))
             }
@@ -1245,13 +1252,14 @@ class MainActivity : AppCompatActivity() {
                         .put("drums",store.encode(output.drums)).put("active",store.encode(output.active)))
                     state
                 }.getOrElse { status.text=it.message ?: "Cannot snapshot project"; return@setPositiveButton }
+                val localMix=runCatching{replacementPanel?.localSnapshot()}.getOrElse{status.text=it.message?:"Cannot snapshot replacement session";return@setPositiveButton}
                 val existing = projectId
                 val generation = importGeneration
                 advancedBusy = true
                 launchTracked("Save project") {
                     try {
                         val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                        val result = withContext(Dispatchers.IO) { runCatching { store.save(existing,title,source,snapshot) { job?.isActive == false } } }
+                        val result = withContext(Dispatchers.IO) { runCatching { store.save(existing,title,source,snapshot,localMix) { job?.isActive == false } } }
                         if (generation == importGeneration) result.onSuccess {
                             projectId = it.id; projectName = it.state.getString("name"); savedPending = pending
                             status.text = "Project saved: $projectName"
@@ -1265,7 +1273,9 @@ class MainActivity : AppCompatActivity() {
         val midi: Map<String,File>, val hits: List<InstrumentDetector.Hit>,
         val choices: Map<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>, val confirmed: Set<String>,
         val pending: String?, val lastPreset: com.musicstudiopro.replacement.ReplacementSession.Instrument?,
-        val volumes:Map<String,Int>)
+        val volumes:Map<String,Int>,
+        val localMix:com.musicstudiopro.replacement.LocalMixSnapshot.State?,
+        val resolved:Map<com.musicstudiopro.replacement.ReplacementSession.Instrument,com.musicstudiopro.replacement.InstrumentSynthesis.Choice>)
 
     private fun canSwitchSavedProject():Boolean {
         val currentPending=getSharedPreferences("midi-recovery",MODE_PRIVATE).getString("pending",null)
@@ -1331,10 +1341,21 @@ class MainActivity : AppCompatActivity() {
                         require(selectedFiles.all { (id,file) -> all[id] == file })
                         batch.put("source",Uri.fromFile(saved.audio).toString()).toString()
                     }
+                    val loadJob=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                    val localMix=output?.let{store.loadLocalMix(saved,it.frames,it.active,it.base["drums"],midi.keys){loadJob?.isActive==false}}
+                    val resolved=if(localMix==null)emptyMap() else {
+                        val synth=com.musicstudiopro.replacement.InstrumentSynthesis(this@MainActivity)
+                        val fonts=runCatching{synth.soundFonts{loadJob?.isActive==false}.associateBy{it.canonicalPath}}.getOrDefault(emptyMap())
+                        localMix.tracks.mapNotNull{it.instrument}.distinct().mapNotNull{instrument->
+                            val file=runCatching{fonts[File(instrument.soundFontId).canonicalPath]}.getOrNull()?:return@mapNotNull null
+                            val preset=runCatching{synth.presets(file).firstOrNull{it.bank==instrument.bank&&it.program==instrument.program}}.getOrNull()?:return@mapNotNull null
+                            instrument to com.musicstudiopro.replacement.InstrumentSynthesis.Choice(file,preset)
+                        }.toMap()
+                    }
                     OpenProject(saved,output,midi,hits,choices,confirmed,pending,
                         com.musicstudiopro.replacement.PresetMemory.decode(state.optJSONObject("lastPreset")),
                         com.musicstudiopro.portable.MixVolumeState.decode(state.optJSONObject("mixVolumes"),
-                            com.musicstudiopro.portable.MixVolumeState.allowed(output?.active?.keys.orEmpty(),output?.base?.containsKey("drums")==true)))
+                            com.musicstudiopro.portable.MixVolumeState.allowed(output?.active?.keys.orEmpty(),output?.base?.containsKey("drums")==true)),localMix,resolved)
                 } }
             } finally { advancedBusy = false }
             if(row!=null && (projectGoogle!==session || !session!!.active()))return@launchTracked
@@ -1371,7 +1392,8 @@ class MainActivity : AppCompatActivity() {
                 val loadedRevision=row?.revisionId ?: state.optJSONObject("cloudRevision")?.optString("revisionId")
                     ?: state.optString("portableRevision").takeIf{it.isNotBlank()}
                 status.text="Project loaded: $projectName"+(loadedRevision?.let{" · Revision "+it.take(8)}?:"") + if (opened.pending != null) " — resume saved MIDI conversion." else if (inspectionReport.isBlank()) "" else "\n$inspectionReport"
-                replacementPanel?.restoreChoices(opened.choices,opened.confirmed)
+                if(opened.localMix!=null)replacementPanel?.restoreLocalSnapshot(opened.localMix,opened.resolved)
+                else replacementPanel?.restoreChoices(opened.choices,opened.confirmed)
             }.onFailure { status.text=it.message ?: "Project load failed" }
         }
     }

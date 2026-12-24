@@ -31,6 +31,7 @@ internal object EgmdDrumTranscriber {
         }
         return hash.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
     }
+    class NoUsableDrumHits(stem:String):IllegalArgumentException("AI did not find usable "+DrumStemPolicy.label(stem)+" hits. Original stem retained.")
     @Synchronized
     fun transcribe(context:Context,source:File,profile:DrumRhythmAlignment.Profile,
                    referenceBpm:Double?,cancelled:()->Boolean,stemId:String="drums"):File {
@@ -45,7 +46,7 @@ internal object EgmdDrumTranscriber {
         // Cache is keyed by original drum bytes, model identity and timing policy.
         val dest=File(folder,digest(source,cancelled)+"-"+MODEL_SHA.take(12)+(if(stemId=="drums_residual")"-v3-" else "-v4-")+stemId+"-"+(tempo?.times(1000)?.roundToInt()?:0)+".mid")
         if(dest.isFile){
-            if(runCatching{DrumMidi.read(dest,frames).all{it.note in allowed}}.getOrDefault(false))return dest
+            if(runCatching{DrumMidi.read(dest,frames).let{events->events.any{it.on}&&events.all{it.note in allowed}}}.getOrDefault(false))return dest
             check(dest.delete()) {"Cannot repair incomplete drum transcription cache"}
         }
         val env=OrtEnvironment.getEnvironment()
@@ -114,7 +115,7 @@ internal object EgmdDrumTranscriber {
         }
         for(k in pitches.indices)finish(k)
         val hits=DrumRhythmAlignment.refine(predictions,profile,cancelled)
-        require(hits.isNotEmpty()) {"AI did not find usable "+DrumStemPolicy.label(stemId)+" hits. Original stem retained."}
+        if(hits.isEmpty())throw NoUsableDrumHits(stemId)
         if(cancelled())throw CancellationException()
         DrumMidi.write(hits,dest,frames,tempo)
         check(DrumMidi.read(dest,frames).any{it.on})
