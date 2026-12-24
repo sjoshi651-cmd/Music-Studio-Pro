@@ -56,6 +56,31 @@ fun main(args:Array<String>){
     }
     println("MIX_FADER_BOOST_NO_RENORMALIZATION PASS 100=$v100 150=$v150 200=$v200")
     check(a.readBytes().contentEquals(before))
+    // A quiet SFZ mic sample is not comparable to a louder original stem
+    // until its uniform pre-fader level is calibrated.
+    val quietPcm=raw("quiet-sfz.pcm",500);val originalPcm=raw("source-snare.pcm",8000)
+    val quietWav=renderer.render(listOf(PcmMixRenderer.Track(quietPcm)),44100,frames)
+    val sourceWav=renderer.render(listOf(PcmMixRenderer.Track(originalPcm)),44100,frames)
+    val trim=ReplacementLevelMatch.trimWav(sourceWav,quietWav,frames)
+    check(trim==16f)
+    // Same baseline calibration for the raw PCM emitted by FluidSynth.
+    check(ReplacementLevelMatch.trimPcm(sourceWav,quietPcm,frames)==trim)
+    val silent=raw("silent-pcm.pcm",0)
+    check(ReplacementLevelMatch.trimPcm(sourceWav,silent,frames)==1f)
+    val guitar=raw("guitar.pcm",12000)
+    fun mixed(g:Int,s:Int,match:Float=trim)=renderer.renderFaders(
+        listOf(PcmMixRenderer.Track(guitar,g/100f),PcmMixRenderer.Track(quietPcm,s/100f,trim=match)),44100,frames)
+    val guitar100=sample(mixed(100,0));val guitar33=sample(mixed(33,0))
+    val snare100=sample(mixed(0,100));val snare200=sample(mixed(0,200))
+    check(kotlin.math.abs(guitar33-0.33*guitar100)<=1.5)
+    check(kotlin.math.abs(snare200-2*snare100)<=2)
+    check(kotlin.math.abs(sample(mixed(33,200))-guitar33-snare200)<=2)
+    check(sample(mixed(0,200))>sample(mixed(0,200,1f))*4)
+    check(mixed(33,200)!=mixed(33,200,1f))
+    check(sample(mixed(0,0))==0)
+    check(quietWav==renderer.render(listOf(PcmMixRenderer.Track(quietPcm)),44100,frames))
+    check(runCatching{ReplacementLevelMatch.trimWav(sourceWav,quietWav,frames){true}}.isFailure)
+    println("SFZ_LEVEL_MATCH_AND_INDEPENDENT_FADERS PASS trim=$trim guitar33=$guitar33 snare100=$snare100 snare200=$snare200")
     val allowed=setOf("bass","piano","vocals")
     val values=mapOf("bass" to 0,"piano" to 175,"vocals" to 100)
     val report=MixVolumeState.withReport("BPM: 120",values,allowed)

@@ -72,6 +72,7 @@ class ReplacementPanel(
         invalidatePreview();refresh()
     }
     private fun renderVolumes(ids:Set<String>)=ids.associateWith{volumes[it]?:100}
+    private fun sfzLevelReferences(ids:Set<String>)=sfzDrums.filterKeys{it in ids}.mapValues{it.value.source}
 
     private val groupPreview = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private var selectionVisible = false
@@ -1317,8 +1318,9 @@ class ReplacementPanel(
         stopPlayback();preview.removeAllViews();groupPreview.removeAllViews()
         val expected=revision
         val gain=renderVolumes(active.keys)
+        val sfzReferences=sfzLevelReferences(active.keys)
         worker("Preparing synchronized group...",{cancelled->
-            ReplacementMixEngine(activity.applicationContext).renderWithVolumes(active,selection,frames,gain,cancelled){
+            ReplacementMixEngine(activity.applicationContext).renderWithSfzVolumes(active,selection,frames,gain,sfzReferences,cancelled){
                 com.musicstudiopro.ProcessingProgress.report("Group rendering",(it*100000).toLong(),100000)
             }
         }){file->
@@ -1391,6 +1393,7 @@ class ReplacementPanel(
         // Only an explicit A/B confirmation for exactly these immutable group
         // renders is accepted, and every later edit invalidates it.
         val gain=renderVolumes(active.keys)
+        val sfzReferences=sfzLevelReferences(active.keys)
         val matchingApproval=groupApproval?.takeIf{it.ids==selectedDrums}
         val anyManual=selectedDrums.any{sfzDrums[it]?.manualReview==true}
         invalidatePreview()
@@ -1401,7 +1404,7 @@ class ReplacementPanel(
                 val confirmed=group.report.manualEligible&&matchingApproval!=null&&matchingApproval.dry==group.dry&&matchingApproval.wet==group.wet
                 require(group.report.passed||confirmed){"Combined drum rhythm check failed. Preview the same included drums (A/B) and confirm an eligible warning, or correct/undo individual choices. Original stems retained.\n"+group.report.describe()}
             }
-            ReplacementMixEngine(activity.applicationContext).renderWithVolumes(active, selection, frames, gain, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
+            ReplacementMixEngine(activity.applicationContext).renderWithSfzVolumes(active, selection, frames, gain, sfzReferences, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
         }) { file ->
             if (expected != revision) return@worker
             if (disposed || !readyForMix() || !AlignedWav.valid(file,44100,frames)) {

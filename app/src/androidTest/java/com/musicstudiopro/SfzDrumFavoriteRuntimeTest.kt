@@ -93,6 +93,74 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(com.musicstudiopro.replacement.AlignedWav.valid(exported,44100,frames))
         }finally{root.deleteRecursively()}
     }
+    @Test fun nativeSfzSnareLevelMatchWithGuitarFaders(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(context.cacheDir,"sfz-faders-"+UUID.randomUUID())
+        check(root.mkdirs())
+        try{
+            // Non-musical, one-transient native sampler fixture with a very
+            // quiet mic region, representative of quiet multi-mic kits.
+            rhythmFixture(File(root,"sample.wav"),4096,listOf(0 to 24000))
+            val sfz=File(root,"snare.sfz").apply{
+                writeText("<region> key=38 sample=sample.wav loop_mode=one_shot volume=-24")
+            }
+            val frames=44100
+            val wet=File(root,"native-snare.wav")
+            SfizzEngine.render(sfz,listOf(DrumMidi.Event(11025,38,100,true),
+                DrumMidi.Event(15435,38,0,false)),frames.toLong(),wet)
+            val wetBytes=wet.readBytes();val b=ByteBuffer.wrap(wetBytes).order(ByteOrder.LITTLE_ENDIAN)
+            val at=(11025 until 16000).maxByOrNull{kotlin.math.abs(b.getShort(44+it*4).toInt())}!!
+            val wetSample=b.getShort(44+at*4).toInt()
+            val peak=(0 until frames*2).maxOf{kotlin.math.abs(b.getShort(44+it*2).toInt())}
+            assertTrue(peak>0)
+            val factor=minOf(12,24000/peak)
+            assertTrue("Expected a quiet native SFZ region: peak=$peak",factor>=4)
+            val dryBytes=wetBytes.copyOf();val dry=ByteBuffer.wrap(dryBytes).order(ByteOrder.LITTLE_ENDIAN)
+            for(i in 0 until frames*2){val offset=44+i*2;dry.putShort(offset,(b.getShort(offset).toInt()*factor).toShort())}
+            val snare=File(root,"original-snare.wav").apply{writeBytes(dryBytes)}
+            val guitar=File(root,"guitar.wav")
+            rhythmFixture(guitar,frames,listOf(1000 to 12000))
+            val kick=File(root,"kick.wav");rhythmFixture(kick,frames,emptyList())
+            val residual=File(root,"residual.wav");rhythmFixture(residual,frames,emptyList())
+            val routes=DrumStemRouting(mapOf("guitar" to guitar,"snare" to snare,"kick" to kick,"drums_residual" to residual),null)
+            val selected=routes.route(false,setOf("guitar","snare"),mapOf("snare" to wet))
+            assertEquals(wet,selected.getValue("snare"))
+            val refs=mapOf("snare" to snare)
+            val trim=com.musicstudiopro.replacement.ReplacementLevelMatch.trimWav(snare,wet,frames.toLong())
+            assertEquals(factor.toFloat(),trim,0.001f)
+            val engine=com.musicstudiopro.replacement.ReplacementMixEngine(context)
+            fun render(g:Int,s:Int,match:Boolean=true):File{
+                val gain=mapOf("guitar" to g,"snare" to s)
+                return if(match)engine.renderWithSfzVolumes(selected,emptyMap(),frames.toLong(),gain,refs)
+                    else engine.renderWithVolumes(selected,emptyMap(),frames.toLong(),gain)
+            }
+            fun sample(file:File,frame:Int)=ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).getShort(44+frame*4).toInt()
+            val both100=render(100,100)
+            val mixed=render(33,200)
+            val g100=sample(both100,1000);val g33=sample(mixed,1000)
+            val s100=sample(both100,at);val s200=sample(mixed,at)
+            assertTrue(g100>0&&g33>0&&g33<g100)
+            assertTrue(kotlin.math.abs(g33-g100*0.33)<=2)
+            assertTrue(kotlin.math.abs(s100)>0&&kotlin.math.abs(s200)>kotlin.math.abs(s100))
+            assertTrue(kotlin.math.abs(s200-2*s100)<=2)
+            assertTrue(kotlin.math.abs(s200)>kotlin.math.abs(sample(render(33,200,false),at)))
+            assertEquals(0,sample(render(33,0),at))
+            assertEquals(0,sample(render(0,200),1000))
+            assertEquals(kotlin.math.sign(wetSample.toFloat()),kotlin.math.sign(s200.toFloat()),0f)
+            val finalPreview=render(33,200)
+            val exported=File(root,"final.wav");finalPreview.copyTo(exported)
+            assertArrayEquals(mixed.readBytes(),exported.readBytes())
+            assertTrue(AlignedWav.valid(exported,44100,frames.toLong()))
+            assertArrayEquals(wetBytes,wet.readBytes())
+            assertArrayEquals(dryBytes,snare.readBytes())
+            // Residual mixes may contain unchanged original regions: do
+            // not automatically trim the entire composite at unity.
+            val residualOnly=mapOf("drums_residual" to wet)
+            val residualMatched=engine.renderWithSfzVolumes(residualOnly,emptyMap(),frames.toLong(),mapOf("drums_residual" to 100),mapOf("drums_residual" to snare))
+            val residualPlain=engine.renderWithVolumes(residualOnly,emptyMap(),frames.toLong(),mapOf("drums_residual" to 100))
+            assertArrayEquals(residualPlain.readBytes(),residualMatched.readBytes())
+        }finally{root.deleteRecursively()}
+    }
     @Test fun favoritesPersistAndDoNotAlias(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val one=File(context.filesDir,"favorite-fixture-"+UUID.randomUUID()+".sf2")

@@ -12,13 +12,13 @@ import kotlin.math.roundToInt
  * Inputs must already be separated/rendered and resampled. Never modifies inputs.
  */
 object PcmMixRenderer {
-    data class Track(val pcm: File, val gain: Float = 1f, val pan: Float = 0f)
+    data class Track(val pcm: File, val gain: Float = 1f, val pan: Float = 0f, val trim: Float = 1f)
     fun render(tracks: List<Track>, output: File, sampleRate: Int, frames: Long,
                cancelled: () -> Boolean = { false }, progress: (Double) -> Unit = {},
                normalize: Boolean = true, faderHeadroom: Boolean = false) {
         require(tracks.isNotEmpty() && sampleRate in 8000..96000 && frames in 1..1073741814L)
         require(tracks.all { it.pcm.isFile && it.pcm.length() == frames * 4 &&
-            it.gain.isFinite() && it.gain in 0f..4f && it.pan.isFinite() && it.pan in -1f..1f &&
+            it.gain.isFinite() && it.gain in 0f..4f && it.trim.isFinite() && it.trim in 0.125f..32f && it.pan.isFinite() && it.pan in -1f..1f &&
             it.pcm.canonicalFile != output.canonicalFile })
         require(!faderHeadroom || normalize && tracks.all { it.gain <= 2f })
         require(!output.exists())
@@ -51,8 +51,8 @@ object PcmMixRenderer {
                         var rightPositive=0.0; var rightNegative=0.0
                         for (i in tracks.indices) {
                             val t=tracks[i]
-                            val l=readSample(streams[i])*(1f-t.pan.coerceAtLeast(0f))
-                            val r=readSample(streams[i])*(1f+t.pan.coerceAtMost(0f))
+                            val l=readSample(streams[i])*t.trim*(1f-t.pan.coerceAtLeast(0f))
+                            val r=readSample(streams[i])*t.trim*(1f+t.pan.coerceAtMost(0f))
                             if(l>=0f)leftPositive+=l else leftNegative-=l
                             if(r>=0f)rightPositive+=r else rightNegative-=r
                         }
@@ -64,8 +64,8 @@ object PcmMixRenderer {
                         var left = 0.0; var right = 0.0
                         for (i in tracks.indices) {
                             val t = tracks[i]
-                            left += readSample(streams[i]) * t.gain * (1f - t.pan.coerceAtLeast(0f))
-                            right += readSample(streams[i]) * t.gain * (1f + t.pan.coerceAtMost(0f))
+                            left += readSample(streams[i]) * t.trim * t.gain * (1f - t.pan.coerceAtLeast(0f))
+                            right += readSample(streams[i]) * t.trim * t.gain * (1f + t.pan.coerceAtMost(0f))
                         }
                         peak = maxOf(peak, kotlin.math.abs(left), kotlin.math.abs(right))
                     }
@@ -97,8 +97,8 @@ object PcmMixRenderer {
                     var left = 0.0; var right = 0.0
                     for (i in tracks.indices) {
                         val t = tracks[i]
-                        left += sample(streams[i]) * t.gain * (1f - t.pan.coerceAtLeast(0f))
-                        right += sample(streams[i]) * t.gain * (1f + t.pan.coerceAtMost(0f))
+                        left += sample(streams[i]) * t.trim * t.gain * (1f - t.pan.coerceAtLeast(0f))
+                        right += sample(streams[i]) * t.trim * t.gain * (1f + t.pan.coerceAtMost(0f))
                     }
                     le16((left * scale).roundToInt().coerceIn(-32768, 32767))
                     le16((right * scale).roundToInt().coerceIn(-32768, 32767))

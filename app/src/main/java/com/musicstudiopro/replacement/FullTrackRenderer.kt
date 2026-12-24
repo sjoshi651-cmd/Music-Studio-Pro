@@ -23,12 +23,14 @@ class FullTrackRenderer(private val cache: File) {
         check(cache.isDirectory || cache.mkdirs())
         val digest = MessageDigest.getInstance("SHA-256")
         fun add(s: String) { digest.update(s.toByteArray(Charsets.UTF_8)); digest.update(0.toByte()) }
-        add(if(faderHeadroom)"mix-fader-v2:$rate:$frames" else "mix-v1:$rate:$frames")
+        add(if(faderHeadroom)"mix-fader-v3:$rate:$frames" else "mix-v1:$rate:$frames")
         for (track in tracks) {
             require(track.pcm.isFile && track.pcm.length() == frames * 4)
             require(track.gain.isFinite() && track.gain in 0f..4f && track.pan.isFinite() && track.pan in -1f..1f)
+            require(track.trim.isFinite()&&track.trim in 0.125f..32f)
             require(!faderHeadroom||track.gain<=2f)
-            add("${track.gain}:${track.pan}")
+            require(faderHeadroom||track.trim==1f)
+            add(if(faderHeadroom)"${track.gain}:${track.pan}:${track.trim}" else "${track.gain}:${track.pan}")
             track.pcm.inputStream().buffered().use { input ->
                 val buffer = ByteArray(65536)
                 while (true) {
