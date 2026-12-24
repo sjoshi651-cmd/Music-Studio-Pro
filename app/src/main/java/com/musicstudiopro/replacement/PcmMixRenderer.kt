@@ -15,18 +15,23 @@ object PcmMixRenderer {
     data class Track(val pcm: File, val gain: Float = 1f, val pan: Float = 0f)
     fun render(tracks: List<Track>, output: File, sampleRate: Int, frames: Long,
                cancelled: () -> Boolean = { false }, progress: (Double) -> Unit = {},
-               normalize: Boolean = true) {
+               normalize: Boolean = true, faderHeadroom: Boolean = false) {
         require(tracks.isNotEmpty() && sampleRate in 8000..96000 && frames in 1..1073741814L)
         require(tracks.all { it.pcm.isFile && it.pcm.length() == frames * 4 &&
             it.gain.isFinite() && it.gain in 0f..4f && it.pan.isFinite() && it.pan in -1f..1f &&
             it.pcm.canonicalFile != output.canonicalFile })
+        require(!faderHeadroom || normalize && tracks.all { it.gain <= 2f })
         require(!output.exists())
         val parent = requireNotNull(output.absoluteFile.parentFile)
         val temp = File.createTempFile("mix-", ".part", parent)
         val streams = mutableListOf<BufferedInputStream>()
         try {
             tracks.forEach { streams.add(BufferedInputStream(FileInputStream(it.pcm), 65536)) }
-            // First pass measures the combined peak without clipping or storing the mix in RAM.
+            // Legacy previews normalize the selected gains. The user mixer instead
+            // measures the maximum possible peak across ALL fader positions 0..200%.
+            // Its master scale depends only on the selected PCM and pan, never on
+            // slider values, so raising a fader cannot turn down the entire mix.
+            // Separate positive/negative sums also handle cancelling stems.
             var scale = 1.0
             if (normalize) {
                 var peak = 0.0
@@ -41,13 +46,29 @@ object PcmMixRenderer {
                         if (cancelled()) throw java.util.concurrent.CancellationException("Mix cancelled")
                         progress(0.5 * frame.toDouble() / frames)
                     }
-                    var left = 0.0; var right = 0.0
-                    for (i in tracks.indices) {
-                        val t = tracks[i]
-                        left += readSample(streams[i]) * t.gain * (1f - t.pan.coerceAtLeast(0f))
-                        right += readSample(streams[i]) * t.gain * (1f + t.pan.coerceAtMost(0f))
+                    if (faderHeadroom) {
+                        var leftPositive=0.0; var leftNegative=0.0
+                        var rightPositive=0.0; var rightNegative=0.0
+                        for (i in tracks.indices) {
+                            val t=tracks[i]
+                            val l=readSample(streams[i])*(1f-t.pan.coerceAtLeast(0f))
+                            val r=readSample(streams[i])*(1f+t.pan.coerceAtMost(0f))
+                            if(l>=0f)leftPositive+=l else leftNegative-=l
+                            if(r>=0f)rightPositive+=r else rightNegative-=r
+                        }
+                        // Each fader can independently reach twice unity; muted
+                        // tracks still count toward this bound to keep scale stable.
+                        peak=maxOf(peak,2.0*maxOf(maxOf(leftPositive,leftNegative),
+                            maxOf(rightPositive,rightNegative)))
+                    } else {
+                        var left = 0.0; var right = 0.0
+                        for (i in tracks.indices) {
+                            val t = tracks[i]
+                            left += readSample(streams[i]) * t.gain * (1f - t.pan.coerceAtLeast(0f))
+                            right += readSample(streams[i]) * t.gain * (1f + t.pan.coerceAtMost(0f))
+                        }
+                        peak = maxOf(peak, kotlin.math.abs(left), kotlin.math.abs(right))
                     }
-                    peak = maxOf(peak, kotlin.math.abs(left), kotlin.math.abs(right))
                     frame++
                 }
                 if (peak > 29203.0) scale = 29203.0 / peak

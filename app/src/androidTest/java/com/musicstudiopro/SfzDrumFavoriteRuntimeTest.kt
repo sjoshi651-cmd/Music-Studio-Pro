@@ -49,6 +49,50 @@ class SfzDrumFavoriteRuntimeTest {
             assertArrayEquals(bytes,a.readBytes())
         }finally{root.deleteRecursively()}
     }
+    @Test fun loudGroupFaderBoostAndFinalExport(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(ctx.cacheDir,"loud-volume-fixture-"+UUID.randomUUID())
+        check(root.mkdirs())
+        try{
+            val frames=4410L
+            fun wav(name:String,sample:Int):File{
+                val raw=ByteBuffer.allocate((frames*4).toInt()).order(ByteOrder.LITTLE_ENDIAN)
+                repeat((frames*2).toInt()){raw.putShort(sample.toShort())}
+                val pcm=File(root,"$name.pcm").apply{writeBytes(raw.array())}
+                return File(root,"$name.wav").also{
+                    com.musicstudiopro.replacement.PcmMixRenderer.render(
+                        listOf(com.musicstudiopro.replacement.PcmMixRenderer.Track(pcm)),it,44100,frames)
+                }
+            }
+            val source=wav("piano",26000);val unchanged=source.readBytes()
+            val engine=com.musicstudiopro.replacement.ReplacementMixEngine(ctx)
+            val solo=mapOf("piano" to source)
+            fun render(v:Int)=engine.renderWithVolumes(solo,emptyMap(),frames,mapOf("piano" to v))
+            fun sample(f:File)=ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).getShort(44).toInt()
+            val group100=render(100);val group150=render(150);val group200=render(200)
+            val a=sample(group100);val b=sample(group150);val c=sample(group200)
+            assertTrue(a>0&&b>a&&c>b)
+            assertTrue(kotlin.math.abs(2*b-3*a)<=3)
+            assertTrue(kotlin.math.abs(c-2*a)<=2)
+            assertEquals(29203,c)
+            assertEquals(0,sample(render(0)))
+            val legacy=engine.render(solo,emptyMap(),frames)
+            assertEquals(26000,sample(legacy))
+            assertNotEquals(legacy.canonicalPath,group100.canonicalPath)
+            val updated=render(150)
+            val exported=File(root,"final.wav");updated.copyTo(exported)
+            assertArrayEquals(group150.readBytes(),exported.readBytes())
+            assertEquals(b,sample(exported))
+            val other=wav("bass",-18000)
+            val selected=mapOf("piano" to source,"bass" to other)
+            fun pair(piano:Int,bass:Int)=engine.renderWithVolumes(selected,emptyMap(),frames,mapOf("piano" to piano,"bass" to bass))
+            assertEquals(a,sample(pair(100,0)))
+            assertEquals(c,sample(pair(200,0)))
+            assertTrue(kotlin.math.abs(2*(sample(pair(150,100))-sample(pair(100,100)))-a)<=4)
+            assertArrayEquals(unchanged,source.readBytes())
+            assertTrue(com.musicstudiopro.replacement.AlignedWav.valid(exported,44100,frames))
+        }finally{root.deleteRecursively()}
+    }
     @Test fun favoritesPersistAndDoNotAlias(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val one=File(context.filesDir,"favorite-fixture-"+UUID.randomUUID()+".sf2")

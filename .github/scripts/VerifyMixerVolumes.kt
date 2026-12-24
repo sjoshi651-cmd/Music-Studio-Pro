@@ -16,7 +16,7 @@ fun main(args:Array<String>){
     val a=raw("a.pcm",1000);val b=raw("b.pcm",2000)
     val before=a.readBytes()
     val renderer=FullTrackRenderer(File(root,"mixes"))
-    fun render(x:Int,y:Int)=renderer.render(listOf(PcmMixRenderer.Track(a,x/100f),PcmMixRenderer.Track(b,y/100f)),44100,frames)
+    fun render(x:Int,y:Int)=renderer.renderFaders(listOf(PcmMixRenderer.Track(a,x/100f),PcmMixRenderer.Track(b,y/100f)),44100,frames)
     fun sample(f:File)=ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).getShort(44).toInt()
     val preview=render(150,50)
     check(sample(preview)==2500)
@@ -27,6 +27,34 @@ fun main(args:Array<String>){
     check(render(0,100)!=preview)
     val loud=raw("loud.pcm",26000)
     check(sample(renderer.render(listOf(PcmMixRenderer.Track(loud,2f)),44100,frames))==29203)
+    // Regression: the old gain-dependent peak normalization makes 150%
+    // and 200% identical on a loud track. The new fader path must not.
+    val loudBefore=loud.readBytes()
+    val old150=renderer.render(listOf(PcmMixRenderer.Track(loud,1.5f)),44100,frames)
+    val old200=renderer.render(listOf(PcmMixRenderer.Track(loud,2f)),44100,frames)
+    check(sample(old150)==sample(old200))
+    fun solo(v:Int)=renderer.renderFaders(listOf(PcmMixRenderer.Track(loud,v/100f)),44100,frames)
+    val v100=sample(solo(100));val v150=sample(solo(150));val v200=sample(solo(200))
+    check(v100>0&&v100<v150&&v150<v200&&v200==29203)
+    check(kotlin.math.abs(2*v150-3*v100)<=3)
+    check(kotlin.math.abs(v200-2*v100)<=2)
+    check(sample(solo(0))==0)
+    check(solo(150)!=old150)
+    check(solo(150)==solo(150))
+    check(loud.readBytes().contentEquals(loudBefore))
+    // Opposite polarity cancellation cannot hide possible overload when a
+    // different fader is muted. All settings use one safe master scale.
+    val opposite=raw("opposite.pcm",-18000)
+    fun pair(x:Int,y:Int)=renderer.renderFaders(listOf(PcmMixRenderer.Track(loud,x/100f),PcmMixRenderer.Track(opposite,y/100f)),44100,frames)
+    check(sample(pair(200,0))==29203)
+    check(sample(pair(100,0))==v100)
+    check(sample(pair(0,0))==0)
+    val a100=sample(pair(100,100));val a150=sample(pair(150,100))
+    check(kotlin.math.abs((a150-a100)*2-v100)<=4)
+    for(x in listOf(0,50,100,150,200))for(y in listOf(0,50,100,150,200)){
+        check(kotlin.math.abs(sample(pair(x,y)))<=29203)
+    }
+    println("MIX_FADER_BOOST_NO_RENORMALIZATION PASS 100=$v100 150=$v150 200=$v200")
     check(a.readBytes().contentEquals(before))
     val allowed=setOf("bass","piano","vocals")
     val values=mapOf("bass" to 0,"piano" to 175,"vocals" to 100)

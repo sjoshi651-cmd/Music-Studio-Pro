@@ -11,12 +11,17 @@ class ReplacementMixEngine(private val context: Context) {
     fun render(originals: Map<String,File>, replacements: Map<String,Replacement>,
                frames: Long, cancelled: () -> Boolean = { false },
                progress: (Double) -> Unit = {}): File =
-        renderWithVolumes(originals,replacements,frames,emptyMap(),cancelled,progress)
+        renderInternal(originals,replacements,frames,emptyMap(),false,cancelled,progress)
     /** One shared gain path for original, synthesized MIDI and SFZ audio.
-     * The existing mix renderer keeps its unchanged headroom protection. */
+     * Fixed master headroom preserves fader boosts without clipping or warnings. */
     @Synchronized
     fun renderWithVolumes(originals:Map<String,File>,replacements:Map<String,Replacement>,frames:Long,
-        volumes:Map<String,Int>,cancelled:()->Boolean={false},progress:(Double)->Unit={}):File{
+        volumes:Map<String,Int>,cancelled:()->Boolean={false},progress:(Double)->Unit={}):File =
+        renderInternal(originals,replacements,frames,volumes,true,cancelled,progress)
+
+    private fun renderInternal(originals:Map<String,File>,replacements:Map<String,Replacement>,
+        frames:Long,volumes:Map<String,Int>,faderHeadroom:Boolean,cancelled:()->Boolean,
+        progress:(Double)->Unit):File {
         require(volumes.keys.all{it in originals}&&volumes.values.all{it in 0..200})
         require(originals.isNotEmpty() && replacements.keys.all { it in originals })
         require(frames in 1..1073741814L)
@@ -63,8 +68,10 @@ class ReplacementMixEngine(private val context: Context) {
                 progress(0.8*(index+1)/source.size)
             }
             check(work.usableSpace>=44+frames*4+16L*1024*1024)
-            return FullTrackRenderer(File(context.cacheDir,"replacement-full-mixes"))
-                .render(tracks,44100,frames,cancelled){progress(0.8+0.2*it)}
+            val renderer=FullTrackRenderer(File(context.cacheDir,"replacement-full-mixes"))
+            val report:(Double)->Unit={progress(0.8+0.2*it)}
+            return if(faderHeadroom)renderer.renderFaders(tracks,44100,frames,cancelled,report)
+                else renderer.render(tracks,44100,frames,cancelled,report)
         } finally { work.deleteRecursively() }
     }
 }
