@@ -74,7 +74,7 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(a>0&&b>a&&c>b)
             assertTrue(kotlin.math.abs(2*b-3*a)<=3)
             assertTrue(kotlin.math.abs(c-2*a)<=2)
-            assertEquals(29203,c)
+            assertTrue(c<29203&&c>14000)
             assertEquals(0,sample(render(0)))
             val legacy=engine.render(solo,emptyMap(),frames)
             assertEquals(26000,sample(legacy))
@@ -150,6 +150,16 @@ class SfzDrumFavoriteRuntimeTest {
             val finalPreview=render(33,200)
             val exported=File(root,"final.wav");finalPreview.copyTo(exported)
             assertArrayEquals(mixed.readBytes(),exported.readBytes())
+            val fader=com.musicstudiopro.portable.VolumeFader
+            fun dbGain(db:Int)=fader.at(fader.UNITY_PROGRESS+db*fader.STEPS_PER_DB)
+            fun dbRender(guitarDb:Int,snareDb:Int)=engine.renderWithFaderGains(selected,emptyMap(),frames.toLong(),
+                mapOf("guitar" to dbGain(guitarDb),"snare" to dbGain(snareDb)),refs)
+            val dbUnity=dbRender(0,0);val dbUpdated=dbRender(-6,12)
+            val g0=sample(dbUnity,1000);val gDown=sample(dbUpdated,1000)
+            val s0=sample(dbUnity,at);val sUp=sample(dbUpdated,at)
+            assertTrue(kotlin.math.abs(gDown-g0*Math.pow(10.0,-6.0/20))<=2)
+            assertTrue(kotlin.math.abs(sUp-s0*Math.pow(10.0,12.0/20))<=4)
+            assertTrue(kotlin.math.abs(sUp)>kotlin.math.abs(s0))
             assertTrue(AlignedWav.valid(exported,44100,frames.toLong()))
             assertArrayEquals(wetBytes,wet.readBytes())
             assertArrayEquals(dryBytes,snare.readBytes())
@@ -160,6 +170,35 @@ class SfzDrumFavoriteRuntimeTest {
             val residualPlain=engine.renderWithVolumes(residualOnly,emptyMap(),frames.toLong(),mapOf("drums_residual" to 100))
             assertArrayEquals(residualPlain.readBytes(),residualMatched.readBytes())
         }finally{root.deleteRecursively()}
+    }
+    @Test fun decibelFaderGainAndExportConsistency(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(ctx.cacheDir,"db-gain-"+UUID.randomUUID());check(dir.mkdir())
+        val fader=com.musicstudiopro.portable.VolumeFader
+        try{
+            val frames=22050
+            val source=File(dir,"source.wav")
+            rhythmFixture(source,frames,listOf(5000 to 24000))
+            val originalBytes=source.readBytes()
+            val sources=mapOf("guitar" to source)
+            val engine=com.musicstudiopro.replacement.ReplacementMixEngine(ctx)
+            fun gain(db:Int)=fader.at(fader.UNITY_PROGRESS+db*fader.STEPS_PER_DB)
+            fun render(gain:Int)=engine.renderWithFaderGains(sources,emptyMap(),frames.toLong(),mapOf("guitar" to gain))
+            fun sample(file:File)=ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).getShort(44+5000*4).toInt()
+            val minus6=sample(render(gain(-6)))
+            val unity=sample(render(gain(0)))
+            val plus6=sample(render(gain(6)))
+            val plus12File=render(gain(12));val plus12=sample(plus12File)
+            assertEquals(0,sample(render(0)))
+            assertTrue(minus6<unity&&unity<plus6&&plus6<plus12&&plus12<=29203)
+            assertTrue(kotlin.math.abs(minus6-unity*Math.pow(10.0,-6.0/20))<=2)
+            assertTrue(kotlin.math.abs(plus12-unity*Math.pow(10.0,12.0/20))<=4)
+            val preview=render(gain(12))
+            val exported=File(dir,"final.wav");preview.copyTo(exported)
+            assertArrayEquals(plus12File.readBytes(),exported.readBytes())
+            assertArrayEquals(source.readBytes(),originalBytes)
+            assertTrue(AlignedWav.valid(exported,44100,frames.toLong()))
+        }finally{dir.deleteRecursively()}
     }
     @Test fun favoritesPersistAndDoNotAlias(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext

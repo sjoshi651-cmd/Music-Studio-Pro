@@ -20,7 +20,7 @@ object PcmMixRenderer {
         require(tracks.all { it.pcm.isFile && it.pcm.length() == frames * 4 &&
             it.gain.isFinite() && it.gain in 0f..4f && it.trim.isFinite() && it.trim in 0.125f..32f && it.pan.isFinite() && it.pan in -1f..1f &&
             it.pcm.canonicalFile != output.canonicalFile })
-        require(!faderHeadroom || normalize && tracks.all { it.gain <= 2f })
+        require(!faderHeadroom || normalize && tracks.all { it.gain <= 4f })
         require(!output.exists())
         val parent = requireNotNull(output.absoluteFile.parentFile)
         val temp = File.createTempFile("mix-", ".part", parent)
@@ -28,7 +28,7 @@ object PcmMixRenderer {
         try {
             tracks.forEach { streams.add(BufferedInputStream(FileInputStream(it.pcm), 65536)) }
             // Legacy previews normalize the selected gains. The user mixer instead
-            // measures the maximum possible peak across ALL fader positions 0..200%.
+            // measures the maximum possible peak across ALL fader positions from mute through +12 dB.
             // Its master scale depends only on the selected PCM and pan, never on
             // slider values, so raising a fader cannot turn down the entire mix.
             // Separate positive/negative sums also handle cancelling stems.
@@ -56,9 +56,9 @@ object PcmMixRenderer {
                             if(l>=0f)leftPositive+=l else leftNegative-=l
                             if(r>=0f)rightPositive+=r else rightNegative-=r
                         }
-                        // Each fader can independently reach twice unity; muted
+                        // Each fader can independently reach about four times unity; muted
                         // tracks still count toward this bound to keep scale stable.
-                        peak=maxOf(peak,2.0*maxOf(maxOf(leftPositive,leftNegative),
+                        peak=maxOf(peak,4.0*maxOf(maxOf(leftPositive,leftNegative),
                             maxOf(rightPositive,rightNegative)))
                     } else {
                         var left = 0.0; var right = 0.0

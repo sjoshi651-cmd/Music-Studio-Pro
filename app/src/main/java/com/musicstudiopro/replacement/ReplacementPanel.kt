@@ -1,6 +1,7 @@
 package com.musicstudiopro.replacement
 
 import android.widget.*
+import com.musicstudiopro.portable.VolumeFader
 import android.text.TextWatcher
 import android.text.Editable
 import com.musicstudiopro.soundpacks.InstrumentLabels
@@ -67,11 +68,11 @@ class ReplacementPanel(
             old!=null&&old==target
         }
     fun restoreVolumes(saved:Map<String,Int>){
-        require(saved.keys.all{it in allowedVolumeIds()}&&saved.values.all{it in 0..200})
-        volumes.clear();volumes.putAll(saved.filterValues{it!=100})
+        require(saved.keys.all{it in allowedVolumeIds()}&&saved.values.all(VolumeFader::valid))
+        volumes.clear();volumes.putAll(saved.filterValues{it!=VolumeFader.UNITY})
         invalidatePreview();refresh()
     }
-    private fun renderVolumes(ids:Set<String>)=ids.associateWith{volumes[it]?:100}
+    private fun renderVolumes(ids:Set<String>)=ids.associateWith{volumes[it]?:VolumeFader.UNITY}
     private fun sfzLevelReferences(ids:Set<String>)=sfzDrums.filterKeys{it in ids}.mapValues{it.value.source}
 
     private val groupPreview = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -275,13 +276,13 @@ class ReplacementPanel(
     }
 
     private fun changeVolume(id:String,value:Int):Boolean{
-        if(!usable()||id !in allowedVolumeIds()||value !in 0..200)return false
-        if(value==(volumes[id]?:100))return true
+        if(!usable()||id !in allowedVolumeIds()||!VolumeFader.valid(value))return false
+        if(value==(volumes[id]?:VolumeFader.UNITY))return true
         if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous approved export.");return false}
-        if(value==100)volumes.remove(id)else volumes[id]=value
+        if(value==VolumeFader.UNITY)volumes.remove(id)else volumes[id]=value
         invalidatePreview()
         val stored=runCatching{volumesChanged(volumeSnapshot())}.isSuccess
-        status(InstrumentLabels.label(id)+" volume "+value+"%. Play Group or Preview Updated Mix again before export."+
+        status(InstrumentLabels.label(id)+" volume "+VolumeFader.label(value)+". Play Group or Preview Updated Mix again before export."+
             if(!stored)" Save the project to preserve this adjustment." else "")
         return true
     }
@@ -298,25 +299,34 @@ class ReplacementPanel(
                 status("Group selection changed. Play Group again.")
             }
         })
-        val label=TextView(activity).apply{text="Volume "+(volumes[id]?:100)+"%"}
-        val slider=SeekBar(activity).apply{max=200;progress=volumes[id]?:100;contentDescription=InstrumentLabels.label(id)+" volume (0 to 200 percent)"}
+        fun current()=volumes[id]?:VolumeFader.UNITY
+        val label=TextView(activity).apply{text="Volume "+VolumeFader.label(current())}
+        val slider=SeekBar(activity).apply{
+            max=VolumeFader.MAX_PROGRESS
+            progress=VolumeFader.progress(current())
+            contentDescription=InstrumentLabels.label(id)+" volume in decibels (Mute, minus 60 to plus 12 dB)"
+        }
         line.addView(slider,LinearLayout.LayoutParams(0,-2,1f))
         line.addView(label)
         var dragging=false
-        fun commit(value:Int){
-            if(!changeVolume(id,value))slider.progress=volumes[id]?:100
-            label.text="Volume "+(volumes[id]?:100)+"%"
+        fun commit(position:Int){
+            val value=VolumeFader.at(position)
+            changeVolume(id,value)
+            slider.progress=VolumeFader.progress(current())
+            label.text="Volume "+VolumeFader.label(current())
         }
         slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onStartTrackingTouch(bar:SeekBar?){dragging=true}
             override fun onStopTrackingTouch(bar:SeekBar?){dragging=false;commit(slider.progress)}
             override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean){
-                label.text="Volume "+value+"%"
-                if(fromUser&&!dragging)commit(value)
+                if(fromUser){
+                    label.text="Volume "+VolumeFader.label(VolumeFader.at(value))
+                    if(!dragging)commit(value)
+                }
             }
         })
-        label.setOnClickListener{if(usable()){slider.progress=100;commit(100)}}
-        label.contentDescription="Volume percent; tap to reset to 100 percent"
+        label.setOnClickListener{if(usable()){commit(VolumeFader.UNITY_PROGRESS)}}
+        label.contentDescription="Volume in dB; tap to reset to 0 dB"
         addView(line)
     }
 
@@ -390,10 +400,10 @@ class ReplacementPanel(
                 status("Original $id confirmed.")
             }
         }
-        button(rows,"Reset all volumes to 100%"){
+        button(rows,"Reset all volumes to 0 dB"){
             if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous approved export.");return@button}
             volumes.clear();invalidatePreview();val stored=runCatching{volumesChanged(volumeSnapshot())}.isSuccess;refresh()
-            status("All volumes reset to 100%. Preview again before export."+(if(!stored)" Save project to preserve the reset." else ""))
+            status("All volumes reset to 0 dB. Preview again before export."+(if(!stored)" Save project to preserve the reset." else ""))
         }
         if (midi.isNotEmpty()||drumIds.isNotEmpty()) {
             rows.addView(TextView(activity).apply { text = "Group audition: select converted MIDI or active drum tracks. Only the current drum mode plays." })
@@ -1320,7 +1330,7 @@ class ReplacementPanel(
         val gain=renderVolumes(active.keys)
         val sfzReferences=sfzLevelReferences(active.keys)
         worker("Preparing synchronized group...",{cancelled->
-            ReplacementMixEngine(activity.applicationContext).renderWithSfzVolumes(active,selection,frames,gain,sfzReferences,cancelled){
+            ReplacementMixEngine(activity.applicationContext).renderWithFaderGains(active,selection,frames,gain,sfzReferences,cancelled){
                 com.musicstudiopro.ProcessingProgress.report("Group rendering",(it*100000).toLong(),100000)
             }
         }){file->
@@ -1404,7 +1414,7 @@ class ReplacementPanel(
                 val confirmed=group.report.manualEligible&&matchingApproval!=null&&matchingApproval.dry==group.dry&&matchingApproval.wet==group.wet
                 require(group.report.passed||confirmed){"Combined drum rhythm check failed. Preview the same included drums (A/B) and confirm an eligible warning, or correct/undo individual choices. Original stems retained.\n"+group.report.describe()}
             }
-            ReplacementMixEngine(activity.applicationContext).renderWithSfzVolumes(active, selection, frames, gain, sfzReferences, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
+            ReplacementMixEngine(activity.applicationContext).renderWithFaderGains(active, selection, frames, gain, sfzReferences, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
         }) { file ->
             if (expected != revision) return@worker
             if (disposed || !readyForMix() || !AlignedWav.valid(file,44100,frames)) {

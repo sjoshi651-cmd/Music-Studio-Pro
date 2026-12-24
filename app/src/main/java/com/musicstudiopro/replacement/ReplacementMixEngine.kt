@@ -1,6 +1,7 @@
 package com.musicstudiopro.replacement
 
 import android.content.Context
+import com.musicstudiopro.portable.VolumeFader
 import java.io.File
 import java.util.concurrent.CancellationException
 
@@ -17,7 +18,7 @@ class ReplacementMixEngine(private val context: Context) {
     @Synchronized
     fun renderWithVolumes(originals:Map<String,File>,replacements:Map<String,Replacement>,frames:Long,
         volumes:Map<String,Int>,cancelled:()->Boolean={false},progress:(Double)->Unit={}):File =
-        renderInternal(originals,replacements,frames,volumes,emptyMap(),true,cancelled,progress)
+        renderInternal(originals,replacements,frames,volumes.mapValues{VolumeFader.fromStored(it.value.toDouble())},emptyMap(),true,cancelled,progress)
 
     /** SFZ references identify precisely the stems routed to a rendered kit.
      * Match both SF2 synthesis and rendered SFZ audio against their original
@@ -27,12 +28,19 @@ class ReplacementMixEngine(private val context: Context) {
     fun renderWithSfzVolumes(originals:Map<String,File>,replacements:Map<String,Replacement>,frames:Long,
         volumes:Map<String,Int>,sfzReferences:Map<String,File>,
         cancelled:()->Boolean={false},progress:(Double)->Unit={}):File =
-        renderInternal(originals,replacements,frames,volumes,sfzReferences,true,cancelled,progress)
+        renderInternal(originals,replacements,frames,volumes.mapValues{VolumeFader.fromStored(it.value.toDouble())},sfzReferences,true,cancelled,progress)
+
+    /** Actual dB fader path, with exact fixed-point amplitude gains. */
+    @Synchronized
+    fun renderWithFaderGains(originals:Map<String,File>,replacements:Map<String,Replacement>,frames:Long,
+        gains:Map<String,Int>,sfzReferences:Map<String,File> = emptyMap(),
+        cancelled:()->Boolean={false},progress:(Double)->Unit={}):File =
+        renderInternal(originals,replacements,frames,gains,sfzReferences,true,cancelled,progress)
 
     private fun renderInternal(originals:Map<String,File>,replacements:Map<String,Replacement>,
         frames:Long,volumes:Map<String,Int>,sfzReferences:Map<String,File>,faderHeadroom:Boolean,cancelled:()->Boolean,
         progress:(Double)->Unit):File {
-        require(volumes.keys.all{it in originals}&&volumes.values.all{it in 0..200})
+        require(volumes.keys.all{it in originals}&&volumes.values.all(VolumeFader::valid))
         require(originals.isNotEmpty() && replacements.keys.all { it in originals })
         require(sfzReferences.keys.all{it in originals&&it !in replacements})
         require(frames in 1..1073741814L)
@@ -82,7 +90,7 @@ class ReplacementMixEngine(private val context: Context) {
                     reference!=null -> ReplacementLevelMatch.trimWav(reference,wav,frames,cancelled)
                     else -> 1f
                 }
-                tracks.add(PcmMixRenderer.Track(pcm,(volumes[name]?:100)/100f,trim=trim))
+                tracks.add(PcmMixRenderer.Track(pcm,VolumeFader.linear(volumes[name]?:VolumeFader.UNITY),trim=trim))
                 progress(0.8*(index+1)/source.size)
             }
             check(work.usableSpace>=44+frames*4+16L*1024*1024)

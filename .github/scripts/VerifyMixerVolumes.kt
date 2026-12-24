@@ -1,5 +1,6 @@
 import com.musicstudiopro.replacement.*
 import com.musicstudiopro.portable.MixVolumeState
+import com.musicstudiopro.portable.VolumeFader
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -35,7 +36,7 @@ fun main(args:Array<String>){
     check(sample(old150)==sample(old200))
     fun solo(v:Int)=renderer.renderFaders(listOf(PcmMixRenderer.Track(loud,v/100f)),44100,frames)
     val v100=sample(solo(100));val v150=sample(solo(150));val v200=sample(solo(200))
-    check(v100>0&&v100<v150&&v150<v200&&v200==29203)
+    check(v100>0&&v100<v150&&v150<v200&&v200<29203)
     check(kotlin.math.abs(2*v150-3*v100)<=3)
     check(kotlin.math.abs(v200-2*v100)<=2)
     check(sample(solo(0))==0)
@@ -46,7 +47,7 @@ fun main(args:Array<String>){
     // different fader is muted. All settings use one safe master scale.
     val opposite=raw("opposite.pcm",-18000)
     fun pair(x:Int,y:Int)=renderer.renderFaders(listOf(PcmMixRenderer.Track(loud,x/100f),PcmMixRenderer.Track(opposite,y/100f)),44100,frames)
-    check(sample(pair(200,0))==29203)
+    check(sample(pair(200,0))==v200)
     check(sample(pair(100,0))==v100)
     check(sample(pair(0,0))==0)
     val a100=sample(pair(100,100));val a150=sample(pair(150,100))
@@ -82,16 +83,40 @@ fun main(args:Array<String>){
     check(runCatching{ReplacementLevelMatch.trimWav(sourceWav,quietWav,frames){true}}.isFailure)
     println("SFZ_LEVEL_MATCH_AND_INDEPENDENT_FADERS PASS trim=$trim guitar33=$guitar33 snare100=$snare100 snare200=$snare200")
     val allowed=setOf("bass","piano","vocals")
-    val values=mapOf("bass" to 0,"piano" to 175,"vocals" to 100)
+    val values=mapOf("bass" to 0,"piano" to VolumeFader.fromStored(175.0),"vocals" to VolumeFader.UNITY)
     val report=MixVolumeState.withReport("BPM: 120",values,allowed)
     val restored=MixVolumeState.readReport(report,allowed)
     check(restored.inspection=="BPM: 120")
-    check(restored.volumes==mapOf("bass" to 0,"piano" to 175))
+    check(restored.volumes==mapOf("bass" to 0,"piano" to 1_750_000))
     check(MixVolumeState.withReport(report,emptyMap(),allowed)=="BPM: 120")
     check(MixVolumeState.readReport("Old project",allowed).volumes.isEmpty())
-    check(MixVolumeState.readReport(report.replace("175","275"),allowed).volumes.isEmpty())
-    check(runCatching{MixVolumeState.encode(mapOf("bass" to 201))}.isFailure)
+    check(MixVolumeState.readReport(report.replace("175","475"),allowed).volumes.isEmpty())
+    check(runCatching{MixVolumeState.encode(mapOf("bass" to VolumeFader.MAX_GAIN+1))}.isFailure)
     check(runCatching{MixVolumeState.decode(JSONObject().put("unknown",20),allowed)}.isFailure)
-    check(runCatching{MixVolumeState.decode(JSONObject().put("bass",50.5),allowed)}.isFailure)
+    check(MixVolumeState.decode(JSONObject().put("bass",50.5),allowed)["bass"]==505_000)
+    fun dbGain(db:Int)=VolumeFader.at(VolumeFader.UNITY_PROGRESS+db*VolumeFader.STEPS_PER_DB)
+    fun dbSolo(db:Int)=renderer.renderFaders(listOf(PcmMixRenderer.Track(loud,VolumeFader.linear(dbGain(db)))),44100,frames)
+    val minus6=sample(dbSolo(-6));val unity=sample(dbSolo(0));val plus6=sample(dbSolo(6));val plus12=sample(dbSolo(12))
+    check(VolumeFader.at(0)==0&&VolumeFader.at(VolumeFader.UNITY_PROGRESS)==VolumeFader.UNITY)
+    check(VolumeFader.label(0)=="Mute"&&VolumeFader.label(VolumeFader.UNITY)=="0.0 dB")
+    check(VolumeFader.label(VolumeFader.MAX_GAIN)=="+12.0 dB")
+    check(minus6<unity&&unity<plus6&&plus6<plus12&&plus12<=29203)
+    check(kotlin.math.abs(minus6-unity*Math.pow(10.0,-6.0/20))<=2)
+    check(kotlin.math.abs(plus12-unity*Math.pow(10.0,12.0/20))<=4)
+    for(i in 0..VolumeFader.MAX_PROGRESS){
+        val gain=VolumeFader.at(i)
+        check(VolumeFader.progress(gain)==i)
+        if(i>0)check(gain>VolumeFader.at(i-1))
+        val state=mapOf("piano" to gain)
+        val encoded=MixVolumeState.encode(state)
+        val saved=MixVolumeState.decode(encoded,allowed)
+        check((saved["piano"]?:VolumeFader.UNITY)==gain)
+        val portable=MixVolumeState.readReport(MixVolumeState.withReport("BPM: 120",state,allowed),allowed)
+        check((portable.volumes["piano"]?:VolumeFader.UNITY)==gain)
+    }
+    check(MixVolumeState.decode(JSONObject().put("piano",33),allowed)["piano"]==330000)
+    check(MixVolumeState.decode(JSONObject().put("bass",200),allowed)["bass"]==2_000_000)
+    check(runCatching{MixVolumeState.decode(JSONObject().put("bass",400),allowed)}.isFailure)
+    println("DECIBEL_FADER_GAIN_AND_RESTORE PASS minus6=$minus6 unity=$unity plus6=$plus6 plus12=$plus12")
     println("MIX_VOLUME_RENDER_AND_PORTABLE_STATE PASS")
 }

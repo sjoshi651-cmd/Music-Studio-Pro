@@ -11,7 +11,7 @@ class FullTrackRenderer(private val cache: File) {
         cancelled: () -> Boolean = { false }, progress: (Double) -> Unit = {}): File =
         renderInternal(tracks,rate,frames,false,cancelled,progress)
 
-    /** Stable master headroom for adjustable 0–200% faders.
+    /** Stable master headroom for adjustable dB faders.
      * Separate cache namespace invalidates old gain-normalized mixer previews. */
     @Synchronized fun renderFaders(tracks:List<PcmMixRenderer.Track>,rate:Int,frames:Long,
         cancelled:()->Boolean={false},progress:(Double)->Unit={}):File =
@@ -23,12 +23,12 @@ class FullTrackRenderer(private val cache: File) {
         check(cache.isDirectory || cache.mkdirs())
         val digest = MessageDigest.getInstance("SHA-256")
         fun add(s: String) { digest.update(s.toByteArray(Charsets.UTF_8)); digest.update(0.toByte()) }
-        add(if(faderHeadroom)"mix-fader-v3:$rate:$frames" else "mix-v1:$rate:$frames")
+        add(if(faderHeadroom)"mix-fader-v4:$rate:$frames" else "mix-v1:$rate:$frames")
         for (track in tracks) {
             require(track.pcm.isFile && track.pcm.length() == frames * 4)
             require(track.gain.isFinite() && track.gain in 0f..4f && track.pan.isFinite() && track.pan in -1f..1f)
             require(track.trim.isFinite()&&track.trim in 0.125f..32f)
-            require(!faderHeadroom||track.gain<=2f)
+            require(!faderHeadroom||track.gain<=4f)
             require(faderHeadroom||track.trim==1f)
             add(if(faderHeadroom)"${track.gain}:${track.pan}:${track.trim}" else "${track.gain}:${track.pan}")
             track.pcm.inputStream().buffered().use { input ->

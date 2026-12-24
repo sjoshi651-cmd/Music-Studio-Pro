@@ -222,7 +222,7 @@ class PortableProjectStoreRuntimeTest {
                 val o=JSONObject().put("frames",frames.toLong()).put("base",source.encode(stems))
                     .put("other",JSONArray()).put("drums",JSONArray()).put("active",source.encode(stems))
                 return JSONObject().put("sourceName","original.wav").put("bpm",bpm).put("key","C major")
-                    .put("inspection","Fixture inspection").put("mixVolumes",JSONObject().put("piano",if(version==1)175 else 45).put("bass",if(version==1)0 else 200))
+                    .put("inspection","Fixture inspection").put("mixVolumes",JSONObject().put("piano",if(version==1)175 else 45).put("bass",if(version==1)0 else 200).put("vocals",if(version==1)100.0 else 398.1072))
                     .put("output",o).put("midi",source.encode(mapOf("piano" to midi))).apply{
                         for(k in listOf("hits","choices","models","instruments","playbackSelection","midiSelection","midiGroup"))put(k,JSONArray())
                         put("included",JSONArray(if(version==1)names else listOf("bass","piano")))
@@ -299,6 +299,10 @@ class PortableProjectStoreRuntimeTest {
             assertEquals(0,aState.getJSONObject("mixVolumes").getInt("bass"))
             assertEquals(45,bState.getJSONObject("mixVolumes").getInt("piano"))
             assertEquals(200,bState.getJSONObject("mixVolumes").getInt("bass"))
+            assertEquals(398.1072,bState.getJSONObject("mixVolumes").getDouble("vocals"),0.000001)
+            assertEquals(com.musicstudiopro.portable.VolumeFader.MAX_GAIN,
+                com.musicstudiopro.portable.MixVolumeState.decode(bState.getJSONObject("mixVolumes"),names.toSet()).getValue("vocals"))
+            assertFalse(aState.getJSONObject("mixVolumes").has("vocals"))
             assertEquals("Fixture inspection",aState.optString("inspection"))
             assertEquals("Fixture inspection",bState.optString("inspection"))
             assertEquals(114.0,bState.getDouble("bpm"),0.0)

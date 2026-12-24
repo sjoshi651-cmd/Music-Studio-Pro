@@ -1,4 +1,4 @@
-name: Android v1.2.6 SF2 and SFZ Mixer Level Match signed update candidate
+name: Android v1.2.7 Decibel Faders signed update candidate
 on:
   push:
     branches: [android-sfz-drum-favorites]
@@ -76,11 +76,12 @@ jobs:
           mkdir -p "$p" runtime-diagnostics
           json="$RUNNER_TEMP/cloud-contract/json.jar"
           src=app/src/main/java/com/musicstudiopro
-          kotlinc -jvm-target 17 -cp "$json" "$src/replacement/AlignedWav.kt" "$src/replacement/ReplacementLevelMatch.kt" "$src/replacement/PcmMixRenderer.kt" "$src/replacement/FullTrackRenderer.kt" "$src/portable/MixVolumeState.kt" .github/scripts/VerifyMixerVolumes.kt -include-runtime -d "$p/mixer.jar"
+          kotlinc -jvm-target 17 -cp "$json" "$src/replacement/AlignedWav.kt" "$src/replacement/ReplacementLevelMatch.kt" "$src/replacement/PcmMixRenderer.kt" "$src/replacement/FullTrackRenderer.kt" "$src/portable/MixVolumeState.kt" "$src/portable/VolumeFader.kt" .github/scripts/VerifyMixerVolumes.kt -include-runtime -d "$p/mixer.jar"
           java -cp "$p/mixer.jar:$json" VerifyMixerVolumesKt "$p/fixtures" | tee runtime-diagnostics/mixer-volume.txt
           grep -q 'MIX_VOLUME_RENDER_AND_PORTABLE_STATE PASS' runtime-diagnostics/mixer-volume.txt
           grep -q 'MIX_FADER_BOOST_NO_RENORMALIZATION PASS' runtime-diagnostics/mixer-volume.txt
           grep -q 'SFZ_LEVEL_MATCH_AND_INDEPENDENT_FADERS PASS' runtime-diagnostics/mixer-volume.txt
+          grep -q 'DECIBEL_FADER_GAIN_AND_RESTORE PASS' runtime-diagnostics/mixer-volume.txt
 
       - name: Install Python dependencies
         run: |
@@ -266,6 +267,7 @@ jobs:
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","individualVolumeRenderAndExportConsistency"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","loudGroupFaderBoostAndFinalExport"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","nativeSfzSnareLevelMatchWithGuitarFaders"),
+              ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","decibelFaderGainAndExportConsistency"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","egmdModelRunsInAndroidOrt"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","nativeSfizzMidiTimingAndZipSafety"),
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","knownDrumKitNoteMappingPreservesTiming"),
@@ -405,7 +407,7 @@ jobs:
           test "$(grep -c '^Signer #[0-9]* certificate SHA-1 digest:' "$RUNNER_TEMP/apk-signature.txt")" -eq 1
           sha256sum app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/final-apk-sha256.txt"
           grep -iFx 'Signer #1 certificate SHA-256 digest: 46d9b1f4f01e91123fb0ac1cf4ef8dd1398f4d35953df8a9fea90e58c10dd6ab' "$RUNNER_TEMP/apk-signature.txt"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='20' versionName='1.2.6'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "package: name='com.musicstudiopro' versionCode='21' versionName='1.2.7'"
           git rev-parse HEAD > "$RUNNER_TEMP/final-apk-source-commit.txt"
           cat "$RUNNER_TEMP/final-apk-sha256.txt" "$RUNNER_TEMP/final-apk-source-commit.txt"
 
@@ -492,7 +494,7 @@ jobs:
           drive=build('drive','v3',credentials=creds,cache_discovery=False)
           apk=pathlib.Path('app/build/outputs/apk/release/app-release.apk')
           with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-          name='Music-Studio-Pro-1.2.6-Android-All-Track-Volume-signed-candidate-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
+          name='Music-Studio-Pro-1.2.7-Android-dB-Faders-signed-candidate-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.apk'
           req=drive.files().create(body={'name':name},media_body=MediaFileUpload(str(apk),mimetype='application/vnd.android.package-archive',chunksize=8*1024*1024,resumable=True),fields='id,name,size,sha256Checksum,webViewLink')
           result=None
           while result is None:

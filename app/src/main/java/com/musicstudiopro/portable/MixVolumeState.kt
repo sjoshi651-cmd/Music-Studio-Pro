@@ -2,7 +2,7 @@ package com.musicstudiopro.portable
 
 import org.json.JSONObject
 
-/** Integer percent, unity=100. Store only non-default faders; absent=100%.
+/** Fixed-point amplitude gains internally; default=VolumeFader.UNITY. The portable note retains the existing percentage-based wire format, including legacy integers.
  * Portable v1 has a closed schema shared with already installed Mac builds.
  * Append a bounded, labelled, human-readable Android mixer note to its existing
  * inspection report instead of adding an incompatible new manifest key. */
@@ -11,10 +11,10 @@ object MixVolumeState {
     fun allowed(active:Set<String>,hasParent:Boolean):Set<String> =
         if(hasParent)active+"drums" else active
     fun encode(volumes:Map<String,Int>):JSONObject=JSONObject().apply{
-        require(volumes.size<=128&&volumes.values.all{it in 0..200})
+        require(volumes.size<=128&&volumes.values.all(VolumeFader::valid))
         for((id,v) in volumes.toSortedMap()){
             require(id.matches(Regex("[a-zA-Z0-9_-]{1,80}")))
-            if(v!=100)put(id,v)
+            if(v!=VolumeFader.UNITY)put(id,VolumeFader.stored(v))
         }
     }
     fun decode(json:JSONObject?,allowed:Set<String>):Map<String,Int>{
@@ -23,9 +23,9 @@ object MixVolumeState {
         return json.keys().asSequence().associateWith{id->
             require(id in allowed){"Unknown saved mixer track: "+id}
             val raw=json.get(id)
-            require(raw is Number&&raw.toDouble().isFinite()&&raw.toDouble()%1.0==0.0&&raw.toDouble() in 0.0..200.0){"Invalid saved mixer volume"}
-            raw.toInt()
-        }.filterValues{it!=100}
+            require(raw is Number){"Invalid saved mixer volume"}
+            VolumeFader.fromStored(raw.toDouble())
+        }.filterValues{it!=VolumeFader.UNITY}
     }
     data class Report(val inspection:String,val volumes:Map<String,Int>)
     fun readReport(report:String,allowed:Set<String>):Report{
