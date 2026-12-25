@@ -300,7 +300,7 @@ class PortableProjectStoreRuntimeTest {
             assertEquals(45,bState.getJSONObject("mixVolumes").getInt("piano"))
             assertEquals(200,bState.getJSONObject("mixVolumes").getInt("bass"))
             assertEquals(398.1072,bState.getJSONObject("mixVolumes").getDouble("vocals"),0.000001)
-            assertEquals(com.musicstudiopro.portable.VolumeFader.MAX_GAIN,
+            assertEquals(3_981_072,
                 com.musicstudiopro.portable.MixVolumeState.decode(bState.getJSONObject("mixVolumes"),names.toSet()).getValue("vocals"))
             assertFalse(aState.getJSONObject("mixVolumes").has("vocals"))
             assertEquals("Fixture inspection",aState.optString("inspection"))
@@ -371,7 +371,10 @@ class PortableProjectStoreRuntimeTest {
             val state=com.musicstudiopro.replacement.LocalMixSnapshot.State(frames.toLong(),false,setOf("hh","guitar"),
                 setOf("hh","guitar"),true,tracks,mapOf("hh" to com.musicstudiopro.replacement.LocalMixSnapshot.Drum(hh,replaced,"Test SFZ",true,plan)),
                 mapOf("guitar" to com.musicstudiopro.replacement.LocalMixSnapshot.Preview(preset,synth,"Test SF2")),final,null)
-            val saved=store.save(null,"Complete local project",Uri.fromFile(whole),JSONObject(),state){false}
+            val gain=com.musicstudiopro.portable.VolumeFader.MAX_GAIN
+            val volumeJson=com.musicstudiopro.portable.MixVolumeState.encode(mapOf("hh" to gain))
+            val saved=store.save(null,"Complete local project",Uri.fromFile(whole),JSONObject().put("mixVolumes",volumeJson),state){false}
+            assertEquals(gain,com.musicstudiopro.portable.MixVolumeState.decode(store.load(saved.id).state.getJSONObject("mixVolumes"),active.keys).getValue("hh"))
             val wetBytes=replaced.readBytes();val sf2Bytes=synth.readBytes();val finalBytes=final.readBytes()
             replaced.delete();synth.delete();final.delete()
             val opened=store.loadLocalMix(store.load(saved.id),frames.toLong(),active,whole,setOf("guitar")){false}!!

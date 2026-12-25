@@ -84,6 +84,11 @@ internal object DrumHitTiming {
         mappingVerified&&!plan.residual&&report.manualEligible&&
             (!exactMode||(plan.missing==0&&plan.extra==0&&plan.lockedCount==plan.hits.size))
 
+    /** A user listening override, not a successful timing check. Native
+     * render, length and actual non-silent PCM samples are prerequisites. */
+    fun manualRenderAvailable(frames:Long,validAlignedWav:Boolean,hasAudibleSignal:Boolean):Boolean =
+        validAlignedWav&&frames>0&&hasAudibleSignal
+
     fun allAnchorsAudible(anchors:LongArray,measured:LongArray):Boolean=
         anchors.isNotEmpty()&&differences(anchors,measured).missing.isEmpty()
 

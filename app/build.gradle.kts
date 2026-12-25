@@ -14,8 +14,8 @@ android {
         minSdk = 29
         targetSdk = 35
 
-        versionCode = 22
-        versionName = "1.2.8"
+        versionCode = 24
+        versionName = "1.2.8.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

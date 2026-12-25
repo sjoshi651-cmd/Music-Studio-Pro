@@ -28,7 +28,7 @@ import com.musicstudiopro.sfz.DrumHitTimelineView
 /** One non-destructive replacement session for an immutable set of aligned stems and MIDI files.
  * All file inspection and rendering runs on IO; the host owns playback and document export.
  */
-class ReplacementPanel(
+internal class ReplacementPanel(
     private val activity: AppCompatActivity,
     private val parent: LinearLayout,
     originals: Map<String, File>,
@@ -49,7 +49,10 @@ class ReplacementPanel(
     private val playInline: (File, LinearLayout) -> Unit = { file,container -> play(file,null,container) },
     private val songBpm: () -> Double? = { null },
     preservedWholeDrums: File? = null,
-    private val volumesChanged:(Map<String,Int>)->Unit = {}
+    private val volumesChanged:(Map<String,Int>)->Unit = {},
+    private val liveVolumesChanged:(Map<String,Int>)->Unit = {},
+    private val playTrack:(String,File,File?,LinearLayout)->Unit = { _,file,original,container->play(file,original,container) },
+    private val playLive:(LiveMixSource,LiveMixSource?,LinearLayout)->Unit
 ) {
     private val originals = originals.toSortedMap()
     private val drumRoute=DrumStemRouting(this.originals,preservedWholeDrums?.takeIf{AlignedWav.valid(it,44100,frames)})
@@ -102,7 +105,7 @@ class ReplacementPanel(
         groupApproval=s.approval?.let{GroupApproval(it.ids,it.dry,it.wet)}
         finalMix=s.finalMix
         refresh()
-        s.finalMix?.let{file->button(preview,"Play saved final mix"){preview.removeAllViews();play(file,null,preview)}}
+        s.finalMix?.let{button(preview,"Play saved final mix"){previewMix()}}
     }
 
     private val groupPreview = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -113,7 +116,7 @@ class ReplacementPanel(
     fun tracksSnapshot() = session.snapshot()
     fun includedSnapshot() = drumRoute.persistedIncluded(wholeMode,included)
     fun groupSnapshot() = groupSelected.intersect(midi.keys)
-    fun restoreGroup(ids:Set<String>){groupSelected.clear();groupSelected.addAll(ids.intersect(midi.keys));refresh()}
+    fun restoreGroup(ids:Set<String>){groupSelected.clear();groupSelected.addAll(ids.intersect(allowedVolumeIds()));refresh()}
     fun selectionWasVisible() = selectionVisible
     internal fun inheritUnchanged(previous:ReplacementPanel,ids:Set<String>,newIncluded:Set<String>,visible:Boolean) {
         require(previous.disposed && !disposed)
@@ -123,7 +126,7 @@ class ReplacementPanel(
         session.inheritUnchanged(saved)
         savedPreviews.putAll(previous.currentPreviews().filterKeys{it in ids})
         for(track in saved)track.instrument?.let{instrument->previous.choices[instrument]?.let{choices[instrument]=it}}
-        groupSelected.addAll(previous.groupSelected.intersect(ids).intersect(midi.keys))
+        groupSelected.addAll(previous.groupSelected.intersect(ids))
         volumes.putAll(previous.matchingVolumes(originals,drumRoute.whole))
         included.clear();included.addAll(newIncluded);selectionVisible=visible
         invalidatePreview();refresh()
@@ -245,6 +248,7 @@ class ReplacementPanel(
 
     fun dispose() {
         disposed = true
+        stopPlayback()
         browser?.dismiss()
         drumDialog?.dismiss()
         clearAllSfzDrums()
@@ -296,6 +300,7 @@ class ReplacementPanel(
         groupApproval=null
         revision++
         finalMix = null
+        volumeDirty=false
         exportButton?.isEnabled=false
         stopPlayback()
         preview.removeAllViews()
@@ -310,15 +315,36 @@ class ReplacementPanel(
         })
     }
 
-    private fun changeVolume(id:String,value:Int):Boolean{
-        if(!usable()||id !in allowedVolumeIds()||!VolumeFader.valid(value))return false
-        if(value==(volumes[id]?:VolumeFader.UNITY))return true
-        if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous approved export.");return false}
-        if(value==VolumeFader.UNITY)volumes.remove(id)else volumes[id]=value
-        invalidatePreview()
+    private val faderViews=mutableListOf<Triple<String,java.lang.ref.WeakReference<SeekBar>,java.lang.ref.WeakReference<TextView>>>()
+    private var volumeDirty=false
+    private fun syncFaders(){
+        faderViews.removeAll{it.second.get()==null||it.third.get()==null}
+        for((id,slider,label) in faderViews){
+            val gain=volumes[id]?:VolumeFader.UNITY
+            slider.get()?.progress=VolumeFader.progress(gain)
+            label.get()?.text="Volume "+VolumeFader.label(gain)
+        }
+    }
+    private fun persistVolumes(){
         val stored=runCatching{volumesChanged(volumeSnapshot())}.isSuccess
-        status(InstrumentLabels.label(id)+" volume "+VolumeFader.label(value)+". Play Group or Preview Updated Mix again before export."+
-            if(!stored)" Save the project to preserve this adjustment." else "")
+        if(!stored)status("Save project to preserve the current volume settings.")
+    }
+    private fun volumeEdited(){
+        // Do not invalidate the live source or its playback position. A cached
+        // final WAV is stale, but neutral drum timing approval is unchanged.
+        volumeDirty=true;finalMix=null
+        exportButton?.isEnabled=readyForMix()&&selectionVisible&&logicalIncluded().isNotEmpty()
+        liveVolumesChanged(volumeSnapshot())
+        syncFaders()
+    }
+    private fun changeVolume(id:String,value:Int,persist:Boolean):Boolean{
+        if(!usable()||id !in allowedVolumeIds()||!VolumeFader.valid(value))return false
+        if(value==(volumes[id]?:VolumeFader.UNITY)){if(persist)persistVolumes();return true}
+        if(!volumeDirty&&runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous approved export.");return false}
+        if(value==VolumeFader.UNITY)volumes.remove(id)else volumes[id]=value
+        volumeEdited()
+        if(persist)persistVolumes()
+        status(InstrumentLabels.label(id)+" volume "+VolumeFader.label(value))
         return true
     }
     private fun faderRow(id:String,group:Boolean):LinearLayout=LinearLayout(activity).apply{
@@ -337,30 +363,22 @@ class ReplacementPanel(
         fun current()=volumes[id]?:VolumeFader.UNITY
         val label=TextView(activity).apply{text="Volume "+VolumeFader.label(current())}
         val slider=SeekBar(activity).apply{
-            max=VolumeFader.MAX_PROGRESS
-            progress=VolumeFader.progress(current())
+            max=VolumeFader.MAX_PROGRESS;progress=VolumeFader.progress(current())
             contentDescription=InstrumentLabels.label(id)+" volume in decibels (Mute, minus 60 to plus 12 dB)"
         }
-        line.addView(slider,LinearLayout.LayoutParams(0,-2,1f))
-        line.addView(label)
+        faderViews.add(Triple(id,java.lang.ref.WeakReference(slider),java.lang.ref.WeakReference(label)))
+        line.addView(slider,LinearLayout.LayoutParams(0,-2,1f));line.addView(label)
         var dragging=false
-        fun commit(position:Int){
+        fun commit(position:Int,persist:Boolean){
             val value=VolumeFader.at(position)
-            changeVolume(id,value)
-            slider.progress=VolumeFader.progress(current())
-            label.text="Volume "+VolumeFader.label(current())
+            if(!changeVolume(id,value,persist))syncFaders()
         }
         slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onStartTrackingTouch(bar:SeekBar?){dragging=true}
-            override fun onStopTrackingTouch(bar:SeekBar?){dragging=false;commit(slider.progress)}
-            override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean){
-                if(fromUser){
-                    label.text="Volume "+VolumeFader.label(VolumeFader.at(value))
-                    if(!dragging)commit(value)
-                }
-            }
+            override fun onStopTrackingTouch(bar:SeekBar?){dragging=false;commit(slider.progress,true)}
+            override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean){if(fromUser)commit(value,!dragging)}
         })
-        label.setOnClickListener{if(usable()){commit(VolumeFader.UNITY_PROGRESS)}}
+        label.setOnClickListener{if(usable())commit(VolumeFader.UNITY_PROGRESS,true)}
         label.contentDescription="Volume in dB; tap to reset to 0 dB"
         addView(line)
     }
@@ -383,14 +401,21 @@ class ReplacementPanel(
                 button(rows,if(replacement==null)"AI Drum Transcription / SFZ — "+label else "Change SFZ Drum Kit — "+label){chooseDrumKit(id)}
                 if(replacement!=null){
                     button(rows,"A/B current "+label){
-                        invalidatePreview();play(replacement.wav,requireNotNull(drumRoute.source(id)),preview)
+                        invalidatePreview();playTrack(id,replacement.wav,requireNotNull(drumRoute.source(id)),preview)
                     }
                     button(rows,"Keep original / Undo SFZ — "+label){
                         if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous export");return@button}
                         clearSfzDrum(id);invalidatePreview();refresh();status("Original "+label+" restored.")
                     }
                 }
-                if(id !in originals)rows.addView(faderRow(id,true))
+                if(id !in originals){
+                    rows.addView(faderRow(id,true))
+                    button(rows,"Play / preview "+label){
+                        stopPlayback();preview.removeAllViews()
+                        val dry=requireNotNull(drumRoute.source(id));val wet=replacement?.wav?:dry
+                        playTrack(id,wet,dry.takeIf{wet!=dry},preview)
+                    }
+                }
             }
             button(rows,"Preview all active drums together (Original / Replaced A/B)"){previewDrumFamily()}
             val includedDrums=logicalIncluded().intersect(drumIds)
@@ -413,12 +438,17 @@ class ReplacementPanel(
                 text = InstrumentLabels.label(id) + ": " + (if(sfzApplied)"SFZ — "+sfzDrums.getValue(id).name else instrument?.let { choices[it]?.preset?.let { preset -> InstrumentLabels.icon(preset.name,preset.bank,preset.program)+" "+preset.name } ?: savedPreviews[id]?.takeIf{p->p.instrument==it}?.name ?: "Replacement" } ?: "Original") +
                     if (track.confirmed) " — confirmed" else " — not confirmed"
             })
-            rows.addView(faderRow(id,id in midi||id in drumIds))
+            rows.addView(faderRow(id,true))
+            button(rows,(if(instrument!=null&&!sfzApplied)"Preview " else "Play ")+InstrumentLabels.label(id)){
+                if(instrument!=null&&!sfzApplied)previewTrack(id)
+                else {stopPlayback();preview.removeAllViews();groupPreview.removeAllViews()
+                    val dry=originals.getValue(id);val wet=sfzDrums[id]?.wav?:dry
+                    playTrack(id,wet,dry.takeIf{wet!=dry},preview)}
+            }
             if (id !in midi || sfzApplied) continue
             button(rows, "Replace with Best Instrument — "+InstrumentLabels.label(id)) { best(id) }
             button(rows, "Choose SoundFont for "+InstrumentLabels.label(id)) { choose(id) }
             if (instrument != null) {
-                button(rows, "Preview "+InstrumentLabels.label(id)) { previewTrack(id) }
                 button(rows, "Confirm "+InstrumentLabels.label(id), track.previewed && !track.confirmed) {
                     session.confirm(id)
                     persistChoices()
@@ -437,8 +467,8 @@ class ReplacementPanel(
         }
         button(rows,"Reset all volumes to 0 dB"){
             if(runCatching{invalidateApprovedExport()}.isFailure){status("Cannot invalidate previous approved export.");return@button}
-            volumes.clear();invalidatePreview();val stored=runCatching{volumesChanged(volumeSnapshot())}.isSuccess;refresh()
-            status("All volumes reset to 0 dB. Preview again before export."+(if(!stored)" Save project to preserve the reset." else ""))
+            volumes.clear();volumeEdited();persistVolumes()
+            status("All volumes reset to 0 dB.")
         }
         if (midi.isNotEmpty()||drumIds.isNotEmpty()) {
             rows.addView(TextView(activity).apply { text = "Group audition: select converted MIDI or active drum tracks. Only the current drum mode plays." })
@@ -480,10 +510,10 @@ class ReplacementPanel(
             button(rows,"Clear all export tracks") { if (runCatching { invalidateApprovedExport() }.isSuccess) { included.clear(); invalidatePreview(); refresh() } else status("Cannot invalidate previous approved export.") }
         }
         exportButton=Button(activity).apply{
-            text="8. Export final WAV";isEnabled=readyForMix()&&finalMix?.isFile==true
+            text="8. Export final WAV";isEnabled=readyForMix()&&logicalIncluded().isNotEmpty()&&(finalMix?.isFile==true||selectionVisible)
             setOnClickListener{if(usable()){
                 finalMix?.takeIf { readyForMix() && AlignedWav.valid(it,44100,frames) }?.let(export)
-                    ?: status("Render the current full mix again before export.")
+                    ?: previewMix(exportNow=true)
             }}
         }
         rows.addView(requireNotNull(exportButton))
@@ -543,7 +573,7 @@ class ReplacementPanel(
             persistChoices();invalidatePreview();refresh()
             val rank=result.history.ranked.indexOf(candidate.instrument)+1
             status("AI match $rank/"+result.history.ranked.size+": "+InstrumentLabels.label(candidate.choice.preset.name)+" — preview or confirm; press again for next best.")
-            play(file,source,preview)
+            playTrack(id,file,source,preview)
         }
     }
     private fun offerRestart(id:String) {
@@ -591,6 +621,7 @@ class ReplacementPanel(
         nav.addView(back,LinearLayout.LayoutParams(0,-2,1f));nav.addView(browse,LinearLayout.LayoutParams(0,-2,1f))
         root.addView(nav)
         root.addView(favorites)
+        root.addView(faderRow(id,false))
         val categories=PresetBrowserCatalog.categories(entries)
         val counts=entries.groupingBy {it.category}.eachCount()
         val categoryPicker=Spinner(activity,Spinner.MODE_DROPDOWN).apply {
@@ -694,7 +725,7 @@ class ReplacementPanel(
                 val controls=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL}
                 auditionControls=controls
                 // Start the shared host player exactly once; row rebinds only move this view.
-                playInline(wav,controls)
+                playTrack(id,wav,originals[id],controls)
                 message.text="Preview ready. Tick the checkbox to select this preset."
                 refreshRows()
             }
@@ -944,6 +975,7 @@ class ReplacementPanel(
                 (input.residual?.let{" Isolated residual hits eligible for replacement: "+it.windows.size+". Other regions remain original."}?:"")
             }
         root.addView(message)
+        root.addView(faderRow(id,false))
         val list=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,kits.map{it.name})}
         root.addView(list)
         val mappingStatus=TextView(activity)
@@ -1023,8 +1055,8 @@ class ReplacementPanel(
         val apply=Button(activity).apply{text="Apply selected drum kit";isEnabled=false}
         root.addView(playButton)
         val review=CheckBox(activity).apply{
-            text="I compared Original / Replaced (A/B). Accept this rhythm warning and keep original available for Undo."
-            visibility=android.view.View.GONE
+            text="I compared Original / Replaced (A/B). Accept any rhythm or mapping warning and keep original available for Undo."
+            isEnabled=false
         }
         root.addView(review);root.addView(apply)
         val controls=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL};root.addView(controls)
@@ -1053,7 +1085,7 @@ class ReplacementPanel(
             stopPlayback();controls.removeAllViews()
             candidateDrum?.delete();candidateDrum=null;mappingWav?.delete();mappingWav=null
             renderedIndex=-1;approved=false;manualEligible=false;measuredDiff=null;mismatchCursor=-1
-            review.isChecked=false;review.visibility=android.view.View.GONE
+            review.isChecked=false;review.isEnabled=false
             apply.isEnabled=false;apply.text="Apply selected drum kit";velocityFix.isEnabled=false;timingReport.text=baseline
             timeline.setTimeline(plan);editInfo.text=plan.describe()
             if(selectedHit!=null&&plan.hits.none{it.id==selectedHit}){
@@ -1066,7 +1098,7 @@ class ReplacementPanel(
             timeline.isEnabled=!value;lock.isEnabled=!value;addHit.isEnabled=!value;removeHit.isEnabled=!value;resetHits.isEnabled=!value
             autoFix.isEnabled=!value;nextMismatch.isEnabled=!value
             velocityFix.isEnabled=!value&&measuredDiff?.missing?.isNotEmpty()==true
-            review.isEnabled=!value
+            review.isEnabled=!value&&manualEligible
             apply.isEnabled=!value&&(approved||(manualEligible&&review.isChecked))
         }
         review.setOnCheckedChangeListener{_,checked->
@@ -1189,7 +1221,7 @@ class ReplacementPanel(
                 if(disposed||!dialog.isShowing){wav.delete();return@worker}
                 mappingWav=wav
                 message.text="One drum per second, in this order. Listen and verify the assigned instruments:\n"+labels
-                playInline(wav,controls)
+                playTrack(id,wav,null,controls)
             }
         }
         mappingButton.setOnClickListener{
@@ -1284,7 +1316,11 @@ class ReplacementPanel(
                         "; "+(if(allAudible)"every anchor has a measured audio hit within 20 ms" else "one or more original anchors lack an audible match within 20 ms")+".")
                     val mapVerified=!mapping.title.startsWith("General MIDI")
                     val diff=DrumHitTiming.differences(renderedPlan.anchors,audible)
-                    val manual=primaryReliable&&DrumHitTiming.mayManuallyConfirm(renderedPlan,report,mapVerified,exactMode)
+                    // Explicit listening approval is offered for every kit and drum
+                    // type after native rendering succeeds, including residual.
+                    // Never approve silence, missing files, invalid duration or a
+                    // failed sampler render. Automatic checks stay strict.
+                    val manual=DrumHitTiming.manualRenderAvailable(frames,AlignedWav.valid(dest,44100,frames),AlignedWav.hasSignal(sampled,frames,cancelled))
                     DrumCandidate(dest,report,mapVerified,audible,lockVerified,lockDetail,manual,diff,verification.secondary,primaryReport.matched,primaryReliable)
                 }catch(e:Throwable){dest.delete();throw e}
                 finally{if(sampled!=dest)sampled.delete()}
@@ -1296,10 +1332,10 @@ class ReplacementPanel(
                 val wav=result.wav
                 if(!dialog.isShowing || disposed || expected!=revision || index!=list.selectedItemPosition){wav.delete();return@worker}
                 candidateDrum=wav;renderedIndex=index
-                approved=result.report.passed&&result.mappingVerified&&result.lockVerified&&result.primaryReliable
-                manualEligible=!approved&&result.manualEligible
+                approved=result.manualEligible&&result.report.passed&&result.mappingVerified&&result.lockVerified&&result.primaryReliable
+                manualEligible=result.manualEligible
                 measuredDiff=result.differences
-                review.visibility=if(manualEligible)android.view.View.VISIBLE else android.view.View.GONE
+                review.isEnabled=manualEligible
                 review.isChecked=false
                 apply.isEnabled=approved
                 velocityFix.isEnabled=!plan.residual&&result.differences.missing.isNotEmpty()
@@ -1310,12 +1346,12 @@ class ReplacementPanel(
                     "\nRed crosses = unverified audio attacks. Use Next Mismatched Hit to review."
                 timeline.setTimeline(plan,result.actual)
                 message.text=when{
-                    manualEligible -> "Rhythm warning remains. Auto-correct velocity or review mismatches. If satisfied after A/B, explicitly tick manual confirmation below Preview to enable Apply. This is NOT a passed automatic check."
+                    manualEligible&&!approved -> "Rhythm or mapping warning remains. Listen to Original / Replaced (A/B). If satisfied, tick manual confirmation below Preview to enable Apply. This is NOT a passed automatic check."
                     !result.report.passed || !result.lockVerified || !result.primaryReliable -> "Rhythm check did not pass. Auto-fix schedule, correct velocity, review mismatches, or choose a compatible kit. Original drums kept."
                     !result.mappingVerified -> "Timing check passed. Audition and confirm this kit’s MIDI Note Mapping, then preview again."
                     else -> "Timing check passed. Use A/B at the same position to compare; apply only if satisfied."
                 }
-                play(wav,original,controls)
+                playTrack(id,wav,original,controls)
             }
         }
         list.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
@@ -1349,7 +1385,7 @@ class ReplacementPanel(
         val instrument = ticket.instrument ?: return
         val source = originals.getValue(id)
         currentPreviews()[id]?.let{p->
-            stopPlayback();preview.removeAllViews();play(p.wav,source,preview);return
+            stopPlayback();preview.removeAllViews();playTrack(id,p.wav,source,preview);return
         }
         val choice = choices[instrument] ?: run{status("Install or choose the required SoundFont.");return}
         val transcription = midi.getValue(id)
@@ -1368,7 +1404,7 @@ class ReplacementPanel(
             savedPreviews[id]=LocalMixSnapshot.Preview(instrument,file,choice.preset.name)
             status("Replacement ready. Confirm $id or listen to any portion (optional).")
             refresh()
-            play(file, source, preview)
+            playTrack(id,file,source,preview)
         }
     }
 
@@ -1379,23 +1415,20 @@ class ReplacementPanel(
         val selection=runCatching{synthesisChoices(ids)}.getOrElse{status(it.message?:"Group selection unavailable");return}
         stopPlayback();preview.removeAllViews();groupPreview.removeAllViews()
         val expected=revision
-        val gain=renderVolumes(active.keys)
         val sfzReferences=sfzLevelReferences(active.keys)
         worker("Preparing synchronized group...",{cancelled->
-            ReplacementMixEngine(activity.applicationContext).renderWithFaderGains(active,selection,frames,gain,sfzReferences,cancelled){
-                com.musicstudiopro.ProcessingProgress.report("Group rendering",(it*100000).toLong(),100000)
+            ReplacementMixEngine(activity.applicationContext).prepareLive(active,selection,frames,sfzReferences,cancelled)
+        }){source->
+            if(disposed||expected!=revision||ids!=groupSelected.intersect(visibleIds())){
+                source.close();status("Group preview unavailable or stale.");return@worker
             }
-        }){file->
-            if(disposed||expected!=revision||ids!=groupSelected.intersect(visibleIds())||!AlignedWav.valid(file,44100,frames)){
-                status("Group preview unavailable or stale.");return@worker
-            }
-            status("Group ready with current individual volumes.")
-            play(file,null,groupPreview)
+            status("Group ready — individual dB faders are live.")
+            playLive(source,null,groupPreview)
             button(groupPreview,"Stop Group"){stopPlayback()}
         }
     }
 
-    private data class DrumFamilyPreview(val dry:File,val wet:File,val report:DrumRhythmAlignment.Report)
+    private data class DrumFamilyPreview(val dry:File,val wet:File,val report:DrumRhythmAlignment.Report,val manualAvailable:Boolean)
 
     private fun renderDrumFamily(original:Map<String,File>,active:Map<String,File>,
                                  selection:Map<String,ReplacementMixEngine.Replacement>,reference:Double?,
@@ -1408,7 +1441,8 @@ class ReplacementPanel(
         val replaced=if(wet==dry)source else DrumHitTiming.verifyAudio(source.onsets,measured).profile
         // These mixes are managed, content-addressed FullTrackRenderer cache
         // files, possibly referenced by an existing export; do not delete.
-        return DrumFamilyPreview(dry,wet,DrumRhythmAlignment.compare(source,replaced,reference))
+        return DrumFamilyPreview(dry,wet,DrumRhythmAlignment.compare(source,replaced,reference),
+            DrumHitTiming.manualRenderAvailable(frames,AlignedWav.valid(wet,44100,frames),AlignedWav.hasSignal(wet,frames,cancelled)))
     }
 
     private fun previewDrumFamily(ids:Set<String> = drumRoute.drumIds(wholeMode)){
@@ -1417,17 +1451,26 @@ class ReplacementPanel(
         val active=routed(ids)
         val selection=runCatching{synthesisChoices(ids)}.getOrElse{status(it.message?:"Drum group unavailable");return}
         val reference=DrumRhythmAlignment.validBpm(songBpm())
+        val levelReferences=sfzLevelReferences(active.keys)
         invalidatePreview()
         val expected=revision
         worker("Preparing original / replaced drum group A/B",{cancelled->
-            renderDrumFamily(original,active,selection,reference,cancelled)
-        }){result->
-            if(disposed||expected!=revision||!AlignedWav.valid(result.dry,44100,frames)||!AlignedWav.valid(result.wet,44100,frames))return@worker
+            val result=renderDrumFamily(original,active,selection,reference,cancelled)
+            val engine=ReplacementMixEngine(activity.applicationContext)
+            val wet=engine.prepareLive(active,selection,frames,levelReferences,cancelled)
+            try{
+                val dry=engine.prepareLive(original,emptyMap(),frames,emptyMap(),cancelled)
+                Triple(result,wet,dry)
+            }catch(e:Throwable){wet.close();throw e}
+        }){(result,wet,dry)->
+            if(disposed||expected!=revision||!AlignedWav.valid(result.dry,44100,frames)||!AlignedWav.valid(result.wet,44100,frames)){
+                wet.close();dry.close();return@worker
+            }
             groupPreview.addView(TextView(activity).apply{text="Drum group timing "+(if(result.report.passed)"check passed" else "check did not pass")+"\n"+result.report.describe()})
             status(if(result.report.passed)"Drum group A/B ready. No parent/child overlap." else
                 "Drum group A/B ready; rhythm warning remains. Compare both mixes, correct individual replacements or explicitly confirm an eligible combined preview.")
-            play(result.wet,result.dry,groupPreview)
-            if(!result.report.passed&&result.report.manualEligible){
+            playLive(wet,dry,groupPreview)
+            if(!result.report.passed&&result.manualAvailable){
                 groupPreview.addView(CheckBox(activity).apply{
                     text="I compared the combined original/replaced drums (A/B). Accept this rhythm warning for the same included tracks."
                     setOnCheckedChangeListener{check,checked->
@@ -1440,7 +1483,7 @@ class ReplacementPanel(
         }
     }
 
-    private fun previewMix() {
+    private fun previewMix(exportNow:Boolean=false) {
         if(!readyForMix())return
         val ids=logicalIncluded()
         if(ids.isEmpty())return
@@ -1458,29 +1501,33 @@ class ReplacementPanel(
         val sfzReferences=sfzLevelReferences(active.keys)
         val matchingApproval=groupApproval?.takeIf{it.ids==selectedDrums}
         val anyManual=selectedDrums.any{sfzDrums[it]?.manualReview==true}
-        invalidatePreview()
+        if(!exportNow)invalidatePreview()
         val expected = revision
-        worker("Rendering aligned full mix...", { cancelled ->
+        worker(if(exportNow)"Rendering current volumes for export..." else "Preparing aligned live mix...", { cancelled ->
             if(checkFamily){
                 val group=renderDrumFamily(dryDrums,wetDrums,drumChoices,reference,cancelled)
-                val confirmed=group.report.manualEligible&&matchingApproval!=null&&(matchingApproval.dry==group.dry||FullTrackRenderer.sha256(matchingApproval.dry,cancelled)==FullTrackRenderer.sha256(group.dry,cancelled))&&
+                val confirmed=group.manualAvailable&&matchingApproval!=null&&(matchingApproval.dry==group.dry||FullTrackRenderer.sha256(matchingApproval.dry,cancelled)==FullTrackRenderer.sha256(group.dry,cancelled))&&
                     (matchingApproval.wet==group.wet||FullTrackRenderer.sha256(matchingApproval.wet,cancelled)==FullTrackRenderer.sha256(group.wet,cancelled))
                 require(group.report.passed||confirmed){"Combined drum rhythm check failed. Preview the same included drums (A/B) and confirm an eligible warning, or correct/undo individual choices. Original stems retained.\n"+group.report.describe()}
             }
-            ReplacementMixEngine(activity.applicationContext).renderWithFaderGains(active, selection, frames, gain, sfzReferences, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
-        }) { file ->
-            if (expected != revision) return@worker
-            if (disposed || !readyForMix() || !AlignedWav.valid(file,44100,frames)) {
-                status("Full mix unavailable or stale.")
-                return@worker
+            val engine=ReplacementMixEngine(activity.applicationContext)
+            val file=engine.renderWithFaderGains(active, selection, frames, gain, sfzReferences, cancelled){ com.musicstudiopro.ProcessingProgress.report("Full mix rendering",(it*100000).toLong(),100000) }
+            val live=if(exportNow)null else engine.prepareLive(active,selection,frames,sfzReferences,cancelled)
+            file to live
+        }) { (file,live) ->
+            if (expected != revision || disposed || !readyForMix() || !AlignedWav.valid(file,44100,frames)) {
+                live?.close();status("Full mix unavailable or stale.");return@worker
             }
-            finalMix = file
+            finalMix = file;volumeDirty=false
             groupApproval=matchingApproval
             selectionVisible = true
-            status(if(anyManual||matchingApproval!=null)"Full mix ready with manually confirmed rhythm warning. Original audio retained; listen before WAV export." else
-                "Full mix ready with current individual volumes. Export this exact WAV.")
+            status(if(anyManual||matchingApproval!=null)"Full mix ready with manually confirmed rhythm warning. Original audio retained." else
+                "Full mix ready — individual dB faders are live.")
             refresh()
-            play(file,null,preview)
+            if(exportNow)job?.invokeOnCompletion{cause->if(cause==null)activity.window.decorView.post{
+                if(!disposed&&finalMix==file&&usable())export(file)
+            }}
+            else if(live!=null)playLive(live,null,preview)
         }
     }
 }
