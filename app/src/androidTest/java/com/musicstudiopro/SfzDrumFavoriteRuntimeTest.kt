@@ -75,13 +75,21 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(a>0&&b>a&&c>b)
             assertTrue(kotlin.math.abs(2*b-3*a)<=3)
             assertTrue(kotlin.math.abs(c-2*a)<=2)
-            // v1.2.8 retains the +12 dB fixed headroom.
-            fun expected(linear:Double)=kotlin.math.round(29203.0*linear/4.0).toInt()
-            assertEquals(expected(1.0),a);assertEquals(expected(1.5),b);assertEquals(expected(2.0),c)
+            // v1.2.8 retains the +12 dB fixed headroom. Compare against
+            // ideal sample math with only one PCM LSB of allowed rounding
+            // error (not a gain tolerance). 2x lands on 14601.5 exactly;
+            // the floating-point scale product may be just below that tie.
+            fun expectPcm(linear:Double,actual:Int){
+                val ideal=29203.0*linear/4.0
+                assertTrue("Expected PCM $ideal, got $actual",kotlin.math.abs(actual-ideal)<=0.500001)
+            }
+            expectPcm(1.0,a);expectPcm(1.5,b);expectPcm(2.0,c)
             val fader=com.musicstudiopro.portable.VolumeFader
             fun dbRender(gain:Int)=engine.renderWithFaderGains(solo,emptyMap(),frames,mapOf("piano" to gain))
-            assertEquals("+12 dB",expected(fader.linear(fader.MAX_GAIN).toDouble()),sample(dbRender(fader.MAX_GAIN)))
-            assertEquals("-60 dB",expected(fader.linear(fader.MIN_GAIN).toDouble()),sample(dbRender(fader.MIN_GAIN)))
+            val maxSample=sample(dbRender(fader.MAX_GAIN))
+            expectPcm(fader.linear(fader.MAX_GAIN).toDouble(),maxSample)
+            assertTrue(maxSample>c&&maxSample<=29203)
+            expectPcm(fader.linear(fader.MIN_GAIN).toDouble(),sample(dbRender(fader.MIN_GAIN)))
             assertEquals(0,sample(dbRender(0)))
             assertEquals(0,sample(render(0)))
             val legacy=engine.render(solo,emptyMap(),frames)
@@ -201,8 +209,14 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(minus6<unity&&unity<plus6&&plus6<plus12&&plus12<=29203)
             assertTrue(kotlin.math.abs(minus6-unity*Math.pow(10.0,-6.0/20))<=2)
             assertTrue(kotlin.math.abs(plus12-unity*Math.pow(10.0,12.0/20))<=4)
-            val plus24=sample(render(gain(24)))
-            assertTrue(plus24>plus12&&plus24<=29203)
+            // This backport deliberately keeps v1.2.8's maximum +12 dB.
+            assertEquals(12,fader.MAX_DB)
+            assertEquals(-60,fader.MIN_DB)
+            assertEquals(fader.MAX_GAIN,gain(12))
+            assertEquals(fader.MIN_GAIN,gain(-60))
+            assertEquals("+12.0 dB",fader.label(fader.MAX_GAIN))
+            assertTrue("Out-of-range gain must be rejected",runCatching{gain(24)}.isFailure)
+            assertTrue("Minimum non-muted gain must be quiet",sample(render(gain(-60))) in 1 until minus6)
             val preview=render(gain(12))
             val exported=File(dir,"final.wav");preview.copyTo(exported)
             assertArrayEquals(plus12File.readBytes(),exported.readBytes())
