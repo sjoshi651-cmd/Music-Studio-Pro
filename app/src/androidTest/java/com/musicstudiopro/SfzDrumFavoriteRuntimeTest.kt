@@ -75,7 +75,21 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(a>0&&b>a&&c>b)
             assertTrue(kotlin.math.abs(2*b-3*a)<=3)
             assertTrue(kotlin.math.abs(c-2*a)<=2)
-            assertTrue(c<29203&&c>14000)
+            // The fixed scale must reserve the full +24 dB fader range
+            // even at unity. The previous +12 dB floor (>14000 at 2x)
+            // is incompatible with that invariant. Test absolute PCM values
+            // as well as the relative ratio, so a broken boost cannot pass.
+            fun expected(linear:Double)=kotlin.math.round(29203.0*linear/16.0).toInt()
+            assertEquals("Unity with fixed +24 dB headroom",expected(1.0),a)
+            assertEquals("150% legacy gain",expected(1.5),b)
+            assertEquals("200% legacy gain",expected(2.0),c)
+            val fader=com.musicstudiopro.portable.VolumeFader
+            fun dbRender(gain:Int)=engine.renderWithFaderGains(solo,emptyMap(),frames,mapOf("piano" to gain))
+            val maxSample=sample(dbRender(fader.MAX_GAIN))
+            assertEquals("Maximum +24 dB gain",expected(fader.linear(fader.MAX_GAIN).toDouble()),maxSample)
+            assertTrue("Maximum gain must be audible without clipping",maxSample>c&&maxSample<29203)
+            assertEquals("Minimum -60 dB gain",expected(fader.linear(fader.MIN_GAIN).toDouble()),sample(dbRender(fader.MIN_GAIN)))
+            assertEquals(0,sample(dbRender(0)))
             assertEquals(0,sample(render(0)))
             val legacy=engine.render(solo,emptyMap(),frames)
             assertEquals(26000,sample(legacy))
