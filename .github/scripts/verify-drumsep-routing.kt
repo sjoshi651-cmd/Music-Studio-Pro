@@ -32,6 +32,10 @@ fun main(args:Array<String>){
     check(runCatching{route.route(true,setOf("drums","kick"),overrides)}.isFailure)
     check(runCatching{route.route(false,setOf("drums","kick"),overrides)}.isFailure)
     check(route.persistedIncluded(true,setOf("kick"))==children.keys)
+    check(DrumHitTiming.manualRenderAvailable(44100,true,true))
+    check(!DrumHitTiming.manualRenderAvailable(44100,false,true))
+    check(!DrumHitTiming.manualRenderAvailable(44100,true,false))
+    // Listening override is separate from the strict automatic rhythm gates.
     check(DrumStemPolicy.notes("hh")==setOf(42)&&DrumStemPolicy.notes("cymbals")==setOf(51,53,49))
     val frames=44100*4
     // If E-GMD finds no confident Hi-Hat events, keep the original measured

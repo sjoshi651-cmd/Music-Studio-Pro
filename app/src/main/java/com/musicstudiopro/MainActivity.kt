@@ -1,6 +1,11 @@
 package com.musicstudiopro
 
 import java.io.File
+import com.musicstudiopro.replacement.LiveMixPlayer
+import com.musicstudiopro.replacement.LiveMixSource
+import com.musicstudiopro.replacement.FaderMixPlan
+import com.musicstudiopro.replacement.AlignedWav
+import com.musicstudiopro.replacement.ReplacementMixEngine
 import com.musicstudiopro.soundpacks.InstrumentLabels
 import android.media.MediaPlayer
 import android.media.MediaMetadataRetriever
@@ -16,6 +21,13 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
     private var player: MediaPlayer? = null
+    private var livePlayer:LiveMixPlayer?=null
+    private var livePreparation:kotlinx.coroutines.Job?=null
+    private var liveEpoch=0L
+    private var liveOriginalGroup=false
+    private fun currentFaders()=replacementPanel?.volumeSnapshot().orEmpty()
+    private fun updateLiveFaders(gains:Map<String,Int>){livePlayer?.setGains(gains)}
+
     private var playingStem = false
     private var activeStem: File? = null
     private var playbackReady = false
@@ -43,20 +55,25 @@ class MainActivity : AppCompatActivity() {
     }
     private fun refreshStemControls() {
         val controls = stemControls ?: return
-        val p = player ?: return
         if (!playingStem || !playbackReady) return
+        val live=livePlayer
+        val p=player
+        if(live==null&&p==null)return
         runCatching {
-            val duration = p.duration.coerceAtLeast(0)
-            val position = p.currentPosition.coerceIn(0, duration)
+            val duration = (live?.duration ?: requireNotNull(p).duration).coerceAtLeast(0)
+            val position = (live?.currentPosition ?: requireNotNull(p).currentPosition).coerceIn(0, duration)
             controls.seek.max = duration
             if (!draggingStem) {
                 controls.seek.progress = position
                 controls.time.text = clock(position) + " / " + clock(duration)
             }
-            controls.toggle.text = if (p.isPlaying) "Pause" else "Play"
+            controls.toggle.text = if (live?.isPlaying ?: requireNotNull(p).isPlaying) "Pause" else "Play"
         }
     }
     private fun releasePlayback() {
+        liveEpoch++
+        livePreparation?.cancel();livePreparation=null
+        livePlayer?.close();livePlayer=null;liveOriginalGroup=false
         cancelInstrumentPreparation()
         auditionButton?.apply { text = "Play"; isEnabled = true }
         auditionButton = null
@@ -84,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         if (::play.isInitialized) play.isEnabled = selected != null
     }
     private fun seekStem(position: Int) {
+        livePlayer?.let{it.seekTo(position);return}
         val p = player ?: return
         if (!playingStem || !playbackReady) return
         runCatching { p.seekTo(position.coerceIn(0, p.duration).toLong(), MediaPlayer.SEEK_CLOSEST) }
@@ -98,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         groupJob?.cancel()
         if (groupJob?.isCompleted != false) groupJob = null
         groupButton?.isEnabled = true
-        if (activeStem?.parentFile?.name == "stem-group-mixes") releasePlayback()
+        if (liveOriginalGroup || activeStem?.parentFile?.name == "stem-group-mixes") releasePlayback()
         groupPanel?.removeAllViews()
     }
     private fun targetFor(label: String, names: Set<String>): String? {
@@ -152,24 +170,149 @@ class MainActivity : AppCompatActivity() {
         stems.addView(panel)
         button.setOnClickListener {
             if (operationBusy()) return@setOnClickListener
-            val inputs = files.filterKeys { it in selectedPlaybackStems }.values.toList()
+            val inputs = files.filterKeys { it in selectedPlaybackStems }
             if (inputs.isEmpty()) { status.text = "Tick one or more Group playback checkboxes on the right first."; return@setOnClickListener }
             invalidateGroup()
             releasePlayback()
             val epoch = groupEpoch
             button.isEnabled = false
-            status.text = "Preparing synchronized preview..."
+            status.text = "Preparing synchronized live preview..."
             groupJob = launchTracked("Preparing selected-stem mix") {
                 val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                val result = withContext(Dispatchers.IO) { runCatching { renderGroup(inputs) { job?.isActive == false } } }
+                val result = withContext(Dispatchers.IO) { runCatching {
+                    ReplacementMixEngine(this@MainActivity).prepareLive(inputs,emptyMap(),AlignedWav.frames(inputs.values.first())){job?.isActive==false}
+                } }
                 if (epoch == groupEpoch) {
                     button.isEnabled = true
-                    result.onSuccess { addStemPreview(it, panel, true); status.text = "Selected stems synchronized — use the shared playback timeline" }
+                    result.onSuccess { addLiveControls(panel,listOf(it),null,true,true); status.text = "Selected stems synchronized — individual dB faders are live." }
                         .onFailure { status.text = it.message ?: "Group preview failed" }
-                }
+                }else result.getOrNull()?.close()
             }
         }
     }
+
+    /** Live controls use the same transport and playhead for every selected stem. */
+    private fun addLiveControls(parent:LinearLayout,prepared:List<LiveMixSource>?=null,
+        prepare:((()->Boolean)->List<LiveMixSource>)?=null,startNow:Boolean=true,originalGroup:Boolean=false,extended:Boolean=true){
+        val time=TextView(this).apply{text="00:00 / 00:00"}
+        val seek=SeekBar(this).apply{isEnabled=false;max=0}
+        val toggle=Button(this).apply{text="Play"}
+        val back=Button(this).apply{text="-10 sec";isEnabled=false}
+        val forward=Button(this).apply{text="+10 sec";isEnabled=false}
+        val controls=StemControls(toggle,seek,time,back,forward)
+        parent.addView(time);parent.addView(seek)
+        parent.addView(LinearLayout(this).apply{
+            orientation=LinearLayout.HORIZONTAL
+            for(b in listOf(back,toggle,forward))addView(b,LinearLayout.LayoutParams(0,-2,1f))
+        })
+        var pending=prepared
+        var hasComparison=(prepared?.size?:0)>1
+        var variant=0
+        var looping=false
+        var segment:IntRange?=null
+        val ab=Button(this).apply{text="A/B: replacement";visibility=android.view.View.GONE}
+        fun begin(sources:List<LiveMixSource>){
+            if(isDestroyed){sources.forEach{it.close()};return}
+            if(sources.isEmpty())return
+            try{
+                val epoch=liveEpoch
+                val player=LiveMixPlayer(sources,currentFaders()){error->runOnUiThread{
+                    if(epoch==liveEpoch&&stemControls===controls){releasePlayback();status.text=error}
+                }}
+                livePlayer=player;playingStem=true;playbackReady=true;stemControls=controls
+                liveOriginalGroup=originalGroup
+                hasComparison=sources.size>1;variant=0
+                ab.visibility=if(hasComparison)android.view.View.VISIBLE else android.view.View.GONE
+                ab.text="A/B: replacement"
+                toggle.isEnabled=true;seek.isEnabled=true;back.isEnabled=true;forward.isEnabled=true
+                player.setLoop(if(looping)segment?:0..player.duration else null)
+                if(!autoStart)player.pause()
+                refreshStemControls()
+            }catch(e:Exception){sources.forEach{it.close()};releasePlayback();status.text=e.message?:"Live playback unavailable"}
+        }
+        toggle.setOnClickListener{
+            if(stemControls===controls&&livePlayer!=null){
+                val p=requireNotNull(livePlayer)
+                if(p.isPlaying)p.pause()else p.start()
+                refreshStemControls()
+            }else{
+                if(pending==null&&prepare==null){status.text="Open the group or mix preview again.";return@setOnClickListener}
+                if(parent===stems)invalidateGroup()
+                releasePlayback()
+                stemControls=controls;playingStem=true;liveOriginalGroup=originalGroup
+                toggle.text="Loading...";toggle.isEnabled=false
+                val ready=pending;pending=null
+                if(ready!=null)begin(ready)
+                else {
+                    val epoch=liveEpoch
+                    livePreparation=lifecycleScope.launch{
+                        val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                        val result=withContext(Dispatchers.IO){runCatching{requireNotNull(prepare).invoke{job?.isActive==false}}}
+                        if(epoch==liveEpoch&&stemControls===controls)result.onSuccess{begin(it)}.onFailure{
+                            releasePlayback();status.text=it.message?:"Cannot prepare live preview"
+                        }else result.getOrNull()?.forEach{it.close()}
+                    }
+                }
+            }
+        }
+        back.setOnClickListener{if(stemControls===controls)livePlayer?.let{it.seekTo(it.currentPosition-10000)}}
+        forward.setOnClickListener{if(stemControls===controls)livePlayer?.let{it.seekTo(it.currentPosition+10000)}}
+        seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onStartTrackingTouch(bar:SeekBar){if(stemControls===controls)draggingStem=true}
+            override fun onProgressChanged(bar:SeekBar,progress:Int,fromUser:Boolean){
+                if(fromUser&&stemControls===controls){time.text=clock(progress)+" / "+clock(bar.max);if(!draggingStem)seekStem(progress)}
+            }
+            override fun onStopTrackingTouch(bar:SeekBar){if(stemControls===controls){draggingStem=false;seekStem(bar.progress)}}
+        })
+        ab.setOnClickListener{if(stemControls===controls&&hasComparison){
+            variant=1-variant;livePlayer?.selectVariant(variant);ab.text=if(variant==0)"A/B: replacement" else "A/B: original"
+        }}
+        parent.addView(ab)
+        val loop=Button(this).apply{text="Loop: off"}
+        loop.setOnClickListener{
+            looping=!looping
+            if(stemControls===controls)livePlayer?.let{it.setLoop(if(looping)segment?:0..it.duration else null)}
+            loop.text=if(looping)"Loop: on" else "Loop: off"
+        };if(extended)parent.addView(loop)
+        if(extended)parent.addView(Button(this).apply{
+            text="Set loop region"
+            setOnClickListener{
+                val p=livePlayer?.takeIf{stemControls===controls}?:return@setOnClickListener
+                val start=EditText(this@MainActivity).apply{hint="Start (seconds)";inputType=8194;setText("0")}
+                val end=EditText(this@MainActivity).apply{hint="End (seconds)";inputType=8194;setText((p.duration/1000.0).toString())}
+                val fields=LinearLayout(this@MainActivity).apply{orientation=LinearLayout.VERTICAL;addView(start);addView(end)}
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Loop region").setView(fields)
+                    .setNegativeButton("Cancel",null).setNeutralButton("Whole track"){_,_->segment=null;p.setLoop(if(looping)0..p.duration else null)}
+                    .setPositiveButton("Apply"){_,_->
+                        val a=start.text.toString().toDoubleOrNull();val b=end.text.toString().toDoubleOrNull()
+                        if(a==null||b==null||!a.isFinite()||!b.isFinite()||a<0||b*1000>p.duration||b-a<.5)
+                            status.text="Choose a valid loop of at least 0.5 seconds."
+                        else if(stemControls===controls&&livePlayer===p){
+                            val range=(a*1000).toInt()..(b*1000).toInt();segment=range;looping=true
+                            p.setLoop(range);p.seekTo(range.first);loop.text="Loop: on (region)"
+                        }
+                    }.show()
+            }
+        })
+        if(extended)parent.addView(Button(this).apply{text="Restart full replacement / mix preview";setOnClickListener{
+            if(stemControls===controls)livePlayer?.let{it.seekTo(0);it.start()}
+            else toggle.performClick()
+        }})
+        if(startNow)toggle.performClick()
+    }
+
+    private fun addLiveTrack(id:String,file:File,original:File?,parent:LinearLayout,startNow:Boolean=true){
+        addLiveControls(parent,prepare={cancelled->
+            val frames=AlignedWav.frames(file)
+            val trim=if(original==null||id=="drums_residual")1f else
+                com.musicstudiopro.replacement.ReplacementLevelMatch.trimWav(original,file,frames,cancelled)
+            val wet=FaderMixPlan.prepare(listOf(FaderMixPlan.Input(id,file,44,trim)),frames,cancelled)
+            val dry=original?.let{FaderMixPlan.prepare(listOf(FaderMixPlan.Input(id,it)),frames,cancelled)}
+            if(dry==null)listOf(LiveMixSource(wet))
+            else listOf(LiveMixSource(wet.commonScale(dry)),LiveMixSource(dry.commonScale(wet)))
+        },startNow=startNow,extended=startNow)
+    }
+
     private fun addStemPreview(file: File, parent: LinearLayout = stems, startNow: Boolean = false,
         previewControls: Boolean = false, comparison: File? = null) {
         var currentFile = file
@@ -1710,7 +1853,10 @@ class MainActivity : AppCompatActivity() {
             { file,panel -> addStemPreview(file,panel,true,false,null) },
             { estimatedBpm },
             roformerCache?.output?.takeIf{it.active==originals&&it.drums.isNotEmpty()}?.base?.get("drums"),
-            { volumes -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveVolumes(it,volumes) } })
+            { volumes -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveVolumes(it,volumes) } },
+            { gains -> updateLiveFaders(gains) },
+            { id,file,original,panel -> addLiveTrack(id,file,original,panel) },
+            { wet,dry,panel -> addLiveControls(panel,listOfNotNull(wet,dry)) })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
@@ -2186,13 +2332,13 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                         })
-                        addStemPreview(file)
+                        addLiveTrack(name,file,null,stems,false)
                     }
                     updateMidiChecks()
                     stems.addView(TextView(this@MainActivity).apply { text="Preserved parent previews (not included in active mix)" })
                     for((name,file) in output.base.filterKeys { it !in output.active }) {
                         stems.addView(TextView(this@MainActivity).apply { text=InstrumentLabels.label(name) })
-                        addStemPreview(file)
+                        addLiveTrack(name,file,null,stems,false)
                     }
     }
     private fun updateMidiChecks() {
@@ -2444,7 +2590,7 @@ class MainActivity : AppCompatActivity() {
         if (auditionButton != null && auditionLoading == null) releasePlayback()
         autoStart = false
         playbackHandler.removeCallbacks(playbackTick)
-        runCatching { if (playbackReady && player?.isPlaying == true) player?.pause() }
+        runCatching { if (playbackReady && player?.isPlaying == true) player?.pause();livePlayer?.pause() }
         refreshStemControls()
         super.onStop()
     }
@@ -2454,6 +2600,7 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onLowMemory() { super.onLowMemory();SwSessionPool.clearOnWorker() }
     override fun onDestroy() {
+        if(isFinishing)com.musicstudiopro.replacement.InstrumentSynthesis.clearBrowserCache()
         projectGoogle=null;requestedProjectAccount=null
         separationCancelled?.set(true)
         playbackHandler.removeCallbacks(playbackTick)

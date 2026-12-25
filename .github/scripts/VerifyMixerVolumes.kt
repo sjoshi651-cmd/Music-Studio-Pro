@@ -5,6 +5,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 fun main(args:Array<String>){
     val root=File(args.single());check(root.isDirectory||root.mkdirs())
@@ -20,11 +21,12 @@ fun main(args:Array<String>){
     fun render(x:Int,y:Int)=renderer.renderFaders(listOf(PcmMixRenderer.Track(a,x/100f),PcmMixRenderer.Track(b,y/100f)),44100,frames)
     fun sample(f:File)=ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).getShort(44).toInt()
     val preview=render(150,50)
-    check(sample(preview)==2500)
+    val stableScale=29203.0/(3000*16.0)
+    check(sample(preview)==(2500*stableScale).roundToInt())
     check(preview==render(150,50))
-    check(sample(render(100,100))==3000)
+    check(sample(render(100,100))==(3000*stableScale).roundToInt())
     check(sample(render(0,0))==0)
-    check(sample(render(200,100))==4000)
+    check(sample(render(200,100))==(4000*stableScale).roundToInt())
     check(render(0,100)!=preview)
     val loud=raw("loud.pcm",26000)
     check(sample(renderer.render(listOf(PcmMixRenderer.Track(loud,2f)),44100,frames))==29203)
@@ -90,7 +92,7 @@ fun main(args:Array<String>){
     check(restored.volumes==mapOf("bass" to 0,"piano" to 1_750_000))
     check(MixVolumeState.withReport(report,emptyMap(),allowed)=="BPM: 120")
     check(MixVolumeState.readReport("Old project",allowed).volumes.isEmpty())
-    check(MixVolumeState.readReport(report.replace("175","475"),allowed).volumes.isEmpty())
+    check(MixVolumeState.readReport(report.replace("175","2000"),allowed).volumes.isEmpty())
     check(runCatching{MixVolumeState.encode(mapOf("bass" to VolumeFader.MAX_GAIN+1))}.isFailure)
     check(runCatching{MixVolumeState.decode(JSONObject().put("unknown",20),allowed)}.isFailure)
     check(MixVolumeState.decode(JSONObject().put("bass",50.5),allowed)["bass"]==505_000)
@@ -99,7 +101,7 @@ fun main(args:Array<String>){
     val minus6=sample(dbSolo(-6));val unity=sample(dbSolo(0));val plus6=sample(dbSolo(6));val plus12=sample(dbSolo(12))
     check(VolumeFader.at(0)==0&&VolumeFader.at(VolumeFader.UNITY_PROGRESS)==VolumeFader.UNITY)
     check(VolumeFader.label(0)=="Mute"&&VolumeFader.label(VolumeFader.UNITY)=="0.0 dB")
-    check(VolumeFader.label(VolumeFader.MAX_GAIN)=="+12.0 dB")
+    check(VolumeFader.label(VolumeFader.MAX_GAIN)=="+24.0 dB")
     check(minus6<unity&&unity<plus6&&plus6<plus12&&plus12<=29203)
     check(kotlin.math.abs(minus6-unity*Math.pow(10.0,-6.0/20))<=2)
     check(kotlin.math.abs(plus12-unity*Math.pow(10.0,12.0/20))<=4)
@@ -116,7 +118,43 @@ fun main(args:Array<String>){
     }
     check(MixVolumeState.decode(JSONObject().put("piano",33),allowed)["piano"]==330000)
     check(MixVolumeState.decode(JSONObject().put("bass",200),allowed)["bass"]==2_000_000)
-    check(runCatching{MixVolumeState.decode(JSONObject().put("bass",400),allowed)}.isFailure)
+    check(runCatching{MixVolumeState.decode(JSONObject().put("bass",1600),allowed)}.isFailure)
+    val plus24=sample(dbSolo(24))
+    check(plus24>plus12&&plus24<=29203)
+    check(kotlin.math.abs(plus24-unity*Math.pow(10.0,24.0/20))<=10)
+    // Different channels isolate contributions exactly. Two consecutive blocks
+    // use the same readers/clock; only the changed fader affects samples.
+    val left=raw("left.pcm",18000);val right=raw("right.pcm",22000)
+    val plan=FaderMixPlan.prepare(listOf(FaderMixPlan.Input("left",left,0,pan=-1f),
+        FaderMixPlan.Input("right",right,0,pan=1f)),frames)
+    val initial=mapOf("left" to VolumeFader.UNITY,"right" to VolumeFader.UNITY)
+    val changed=initial+("left" to VolumeFader.MAX_GAIN)
+    val one=ShortArray(8);val two=ShortArray(8);val three=ShortArray(8)
+    plan.reader().use{r->
+        r.read(0,4,initial,one);r.read(4,4,changed,two)
+        r.read(8,4,changed+("left" to 0),three)
+    }
+    check(one[0]>0&&two[0]>one[0]&&three[0].toInt()==0)
+    check(one[1]==two[1]&&two[1]==three[1])
+    val streamedExport=File(root,"stream-parity.wav");plan.writeWav(streamedExport,44100,changed)
+    val expected=ByteBuffer.wrap(streamedExport.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+    for(i in two.indices)check(two[i]==expected.getShort(44+4*4+i*2))
+    val offline=renderer.renderFaders(listOf(PcmMixRenderer.Track(left,VolumeFader.linear(VolumeFader.MAX_GAIN),pan=-1f,gainUnits=VolumeFader.MAX_GAIN),
+        PcmMixRenderer.Track(right,pan=1f,gainUnits=VolumeFader.UNITY)),44100,frames)
+    check(offline.readBytes().contentEquals(streamedExport.readBytes()))
+    println("LIVE_INDEPENDENT_BLOCK_GAIN_AND_EXPORT_PARITY PASS")
+    // RAM-only cache: reuse unchanged entries, selectively rebuild modified
+    // and added entries, remove deleted entries, force refresh and clear.
+    val cache=PresetRamCache<String>();var scans=0
+    val ca=File(root,"a.sf2").apply{writeText("preset-a")};val cb=File(root,"b.sf2").apply{writeText("preset-b")}
+    fun read(files:List<File>,force:Boolean=false)=cache.read(files,"fixture",force){f->scans++;listOf(f.readText())}
+    check(read(listOf(ca,cb))==listOf("preset-a","preset-b")&&scans==2)
+    check(read(listOf(ca,cb)).size==2&&scans==2)
+    ca.writeText("updated-preset-a");check(read(listOf(ca,cb))[0]=="updated-preset-a"&&scans==3)
+    cb.delete();check(read(listOf(ca)).size==1&&scans==3)
+    check(read(listOf(ca),true).size==1&&scans==4)
+    cache.clear();check(read(listOf(ca)).size==1&&scans==5)
+    println("TEMPORARY_PRESET_CACHE_INCREMENTAL_SCAN PASS")
     println("DECIBEL_FADER_GAIN_AND_RESTORE PASS minus6=$minus6 unity=$unity plus6=$plus6 plus12=$plus12")
     println("MIX_VOLUME_RENDER_AND_PORTABLE_STATE PASS")
 }

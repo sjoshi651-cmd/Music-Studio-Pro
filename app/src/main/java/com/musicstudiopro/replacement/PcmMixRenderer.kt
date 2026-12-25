@@ -12,26 +12,30 @@ import kotlin.math.roundToInt
  * Inputs must already be separated/rendered and resampled. Never modifies inputs.
  */
 object PcmMixRenderer {
-    data class Track(val pcm: File, val gain: Float = 1f, val pan: Float = 0f, val trim: Float = 1f)
+    data class Track(val pcm: File, val gain: Float = 1f, val pan: Float = 0f, val trim: Float = 1f, val gainUnits:Int?=null)
     fun render(tracks: List<Track>, output: File, sampleRate: Int, frames: Long,
                cancelled: () -> Boolean = { false }, progress: (Double) -> Unit = {},
                normalize: Boolean = true, faderHeadroom: Boolean = false) {
         require(tracks.isNotEmpty() && sampleRate in 8000..96000 && frames in 1..1073741814L)
         require(tracks.all { it.pcm.isFile && it.pcm.length() == frames * 4 &&
-            it.gain.isFinite() && it.gain in 0f..4f && it.trim.isFinite() && it.trim in 0.125f..32f && it.pan.isFinite() && it.pan in -1f..1f &&
+            it.gain.isFinite() && it.gain in 0f..(if(faderHeadroom)16f else 4f) && it.trim.isFinite() && it.trim in 0.125f..32f && it.pan.isFinite() && it.pan in -1f..1f &&
             it.pcm.canonicalFile != output.canonicalFile })
-        require(!faderHeadroom || normalize && tracks.all { it.gain <= 4f })
+        require(!faderHeadroom || normalize && tracks.all { it.gain <= com.musicstudiopro.portable.VolumeFader.linear(com.musicstudiopro.portable.VolumeFader.MAX_GAIN) })
         require(!output.exists())
+        if(faderHeadroom){
+            val inputs=tracks.mapIndexed{i,t->FaderMixPlan.Input(i.toString(),t.pcm,0,t.trim,t.pan)}
+            val gains=tracks.mapIndexed{i,t->i.toString() to (t.gainUnits?:(t.gain*com.musicstudiopro.portable.VolumeFader.UNITY).roundToInt()
+                .coerceIn(0,com.musicstudiopro.portable.VolumeFader.MAX_GAIN))}.toMap()
+            val plan=FaderMixPlan.prepare(inputs,frames,cancelled){progress(it*.5)}
+            plan.writeWav(output,sampleRate,gains,cancelled){progress(.5+it*.5)}
+            return
+        }
         val parent = requireNotNull(output.absoluteFile.parentFile)
         val temp = File.createTempFile("mix-", ".part", parent)
         val streams = mutableListOf<BufferedInputStream>()
         try {
             tracks.forEach { streams.add(BufferedInputStream(FileInputStream(it.pcm), 65536)) }
-            // Legacy previews normalize the selected gains. The user mixer instead
-            // measures the maximum possible peak across ALL fader positions from mute through +12 dB.
-            // Its master scale depends only on the selected PCM and pan, never on
-            // slider values, so raising a fader cannot turn down the entire mix.
-            // Separate positive/negative sums also handle cancelling stems.
+            // Legacy previews retain their historical peak normalization.
             var scale = 1.0
             if (normalize) {
                 var peak = 0.0
@@ -46,21 +50,6 @@ object PcmMixRenderer {
                         if (cancelled()) throw java.util.concurrent.CancellationException("Mix cancelled")
                         progress(0.5 * frame.toDouble() / frames)
                     }
-                    if (faderHeadroom) {
-                        var leftPositive=0.0; var leftNegative=0.0
-                        var rightPositive=0.0; var rightNegative=0.0
-                        for (i in tracks.indices) {
-                            val t=tracks[i]
-                            val l=readSample(streams[i])*t.trim*(1f-t.pan.coerceAtLeast(0f))
-                            val r=readSample(streams[i])*t.trim*(1f+t.pan.coerceAtMost(0f))
-                            if(l>=0f)leftPositive+=l else leftNegative-=l
-                            if(r>=0f)rightPositive+=r else rightNegative-=r
-                        }
-                        // Each fader can independently reach about four times unity; muted
-                        // tracks still count toward this bound to keep scale stable.
-                        peak=maxOf(peak,4.0*maxOf(maxOf(leftPositive,leftNegative),
-                            maxOf(rightPositive,rightNegative)))
-                    } else {
                         var left = 0.0; var right = 0.0
                         for (i in tracks.indices) {
                             val t = tracks[i]
@@ -68,7 +57,6 @@ object PcmMixRenderer {
                             right += readSample(streams[i]) * t.trim * t.gain * (1f + t.pan.coerceAtMost(0f))
                         }
                         peak = maxOf(peak, kotlin.math.abs(left), kotlin.math.abs(right))
-                    }
                     frame++
                 }
                 if (peak > 29203.0) scale = 29203.0 / peak

@@ -41,10 +41,11 @@ class SfzDrumFavoriteRuntimeTest {
             assertEquals(group.canonicalPath,preview.canonicalPath)
             assertArrayEquals(group.readBytes(),preview.readBytes())
             val exported=File(root,"exported.wav");preview.copyTo(exported)
-            assertEquals(2500,sample(exported))
-            assertEquals(3000,sample(render(emptyMap())))
+            val scale=29203.0/(3000*16.0)
+            assertEquals(kotlin.math.round(2500*scale).toInt(),sample(exported))
+            assertEquals(kotlin.math.round(3000*scale).toInt(),sample(render(emptyMap())))
             assertEquals(0,sample(render(mapOf("bass" to 0,"piano" to 0))))
-            assertEquals(4000,sample(render(mapOf("bass" to 200,"piano" to 100))))
+            assertEquals(kotlin.math.round(4000*scale).toInt(),sample(render(mapOf("bass" to 200,"piano" to 100))))
             assertNotEquals(group.canonicalPath,render(mapOf("bass" to 0,"piano" to 100)).canonicalPath)
             assertArrayEquals(bytes,a.readBytes())
         }finally{root.deleteRecursively()}
@@ -193,6 +194,8 @@ class SfzDrumFavoriteRuntimeTest {
             assertTrue(minus6<unity&&unity<plus6&&plus6<plus12&&plus12<=29203)
             assertTrue(kotlin.math.abs(minus6-unity*Math.pow(10.0,-6.0/20))<=2)
             assertTrue(kotlin.math.abs(plus12-unity*Math.pow(10.0,12.0/20))<=4)
+            val plus24=sample(render(gain(24)))
+            assertTrue(plus24>plus12&&plus24<=29203)
             val preview=render(gain(12))
             val exported=File(dir,"final.wav");preview.copyTo(exported)
             assertArrayEquals(plus12File.readBytes(),exported.readBytes())
@@ -646,6 +649,56 @@ class SfzDrumFavoriteRuntimeTest {
             val verified=DrumHitTiming.verifyAudio(profile.onsets,measured)
             assertTrue(DrumHitTiming.allAnchorsAudible(profile.onsets,verified.profile.onsets))
         }finally{dir.deleteRecursively()}
+    }
+
+    @Test fun liveAudioTrackIndependentFadersKeepClockAndExportParity(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(ctx.cacheDir,"live-fader-fixture-"+UUID.randomUUID());check(dir.mkdir())
+        val frames=44100L*3
+        var player:com.musicstudiopro.replacement.LiveMixPlayer?=null
+        try{
+            fun stereo(name:String,l:Int,r:Int):File{
+                val pcm=File(dir,name+".pcm")
+                val b=ByteBuffer.allocate((frames*4).toInt()).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(frames.toInt()){b.putShort(l.toShort());b.putShort(r.toShort())}
+                pcm.writeBytes(b.array())
+                val wav=File(dir,name+".wav")
+                com.musicstudiopro.replacement.PcmMixRenderer.render(listOf(com.musicstudiopro.replacement.PcmMixRenderer.Track(pcm)),wav,44100,frames,normalize=false)
+                return wav
+            }
+            val a=stereo("guitar",12000,0);val b=stereo("snare",0,18000)
+            val engine=com.musicstudiopro.replacement.ReplacementMixEngine(ctx)
+            val fader=com.musicstudiopro.portable.VolumeFader
+            val sources=mapOf("guitar" to a,"snare" to b)
+            val live=engine.prepareLive(sources,emptyMap(),frames)
+            val before=mapOf("guitar" to fader.UNITY,"snare" to fader.UNITY)
+            val after=before+("snare" to fader.MAX_GAIN)
+            val x=ShortArray(64);val y=ShortArray(64)
+            live.plan.reader().use{r->r.read(0,32,before,x);r.read(32,32,after,y)}
+            assertEquals(x[0],y[0]);assertTrue(y[1]>x[1])
+            val wav=engine.renderWithFaderGains(sources,emptyMap(),frames,after)
+            val bytes=ByteBuffer.wrap(wav.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            for(i in y.indices)assertEquals(y[i],bytes.getShort(44+32*4+2*i))
+            val error=java.util.concurrent.atomic.AtomicReference<String?>(null)
+            player=com.musicstudiopro.replacement.LiveMixPlayer(listOf(live),before){error.set(it)}
+            fun waitFor(check:()->Boolean){
+                val deadline=android.os.SystemClock.elapsedRealtime()+4000
+                while(!check()&&error.get()==null&&android.os.SystemClock.elapsedRealtime()<deadline)Thread.sleep(20)
+                assertNull(error.get());assertTrue(check())
+            }
+            waitFor{player!!.currentPosition>=100}
+            val at=player!!.currentPosition
+            player!!.setGains(after)
+            waitFor{player!!.currentPosition>at+80}
+            assertTrue(player!!.isPlaying)
+            player!!.setGains(after+("guitar" to 0))
+            val at2=player!!.currentPosition
+            waitFor{player!!.currentPosition>at2+80}
+            assertTrue(player!!.isPlaying)
+            player!!.pause()
+            waitFor{!player!!.isPlaying}
+            player!!.close();player=null
+        }finally{player?.close();dir.deleteRecursively()}
     }
 
 }

@@ -11,9 +11,9 @@ import kotlin.math.abs
 object VolumeFader {
     const val UNITY=1_000_000
     const val MIN_GAIN=1_000 // minus 60 dB
-    const val MAX_GAIN=3_981_072 // +12 dB, rounded to nearest gain unit
+    const val MAX_GAIN=15_848_932 // +24 dB, rounded to nearest gain unit
     const val MIN_DB=-60
-    const val MAX_DB=12
+    const val MAX_DB=24
     const val STEPS_PER_DB=2
     const val MAX_PROGRESS=1+(MAX_DB-MIN_DB)*STEPS_PER_DB
     const val UNITY_PROGRESS=1-MIN_DB*STEPS_PER_DB

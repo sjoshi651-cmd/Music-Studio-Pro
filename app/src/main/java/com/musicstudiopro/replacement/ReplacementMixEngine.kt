@@ -37,6 +37,35 @@ class ReplacementMixEngine(private val context: Context) {
         cancelled:()->Boolean={false},progress:(Double)->Unit={}):File =
         renderInternal(originals,replacements,frames,gains,sfzReferences,true,cancelled,progress)
 
+    /** Prepare aligned sources once, keeping only the temporary synthesized PCM.
+     * The live player and WAV renderer use the same trim and fixed headroom math. */
+    internal fun prepareLive(originals:Map<String,File>,replacements:Map<String,Replacement>,frames:Long,
+        references:Map<String,File> = emptyMap(),cancelled:()->Boolean={false}):LiveMixSource {
+        require(originals.isNotEmpty()&&replacements.keys.all{it in originals}&&references.keys.all{it in originals&&it !in replacements})
+        val work=File(context.cacheDir,"live-mix-"+java.util.UUID.randomUUID());check(work.mkdir())
+        try{
+            val synth=InstrumentSynthesis(context)
+            val inputs=originals.toSortedMap().entries.mapIndexed{i,(id,wav)->
+                if(cancelled())throw CancellationException()
+                require(AlignedWav.valid(wav,44100,frames)){"Invalid aligned stem: $id"}
+                val replacement=replacements[id]
+                if(replacement!=null){
+                    val pcm=File(work,"$i.pcm")
+                    synth.render(replacement.choice,replacement.midi,pcm,frames,cancelled)
+                    val trim=if(id=="drums_residual")1f else ReplacementLevelMatch.trimPcm(wav,pcm,frames,cancelled)
+                    FaderMixPlan.Input(id,pcm,0,trim)
+                }else{
+                    val dry=references[id]
+                    val trim=if(dry==null||id=="drums_residual")1f else ReplacementLevelMatch.trimWav(dry,wav,frames,cancelled)
+                    FaderMixPlan.Input(id,wav,44,trim)
+                }
+            }
+            val plan=FaderMixPlan.prepare(inputs,frames,cancelled)
+            if(cancelled())throw CancellationException()
+            return LiveMixSource(plan,work)
+        }catch(t:Throwable){work.deleteRecursively();throw t}
+    }
+
     private fun renderInternal(originals:Map<String,File>,replacements:Map<String,Replacement>,
         frames:Long,volumes:Map<String,Int>,sfzReferences:Map<String,File>,faderHeadroom:Boolean,cancelled:()->Boolean,
         progress:(Double)->Unit):File {
@@ -90,7 +119,7 @@ class ReplacementMixEngine(private val context: Context) {
                     reference!=null -> ReplacementLevelMatch.trimWav(reference,wav,frames,cancelled)
                     else -> 1f
                 }
-                tracks.add(PcmMixRenderer.Track(pcm,VolumeFader.linear(volumes[name]?:VolumeFader.UNITY),trim=trim))
+                tracks.add(PcmMixRenderer.Track(pcm,VolumeFader.linear(volumes[name]?:VolumeFader.UNITY),trim=trim,gainUnits=if(faderHeadroom)volumes[name]?:VolumeFader.UNITY else null))
                 progress(0.8*(index+1)/source.size)
             }
             check(work.usableSpace>=44+frames*4+16L*1024*1024)

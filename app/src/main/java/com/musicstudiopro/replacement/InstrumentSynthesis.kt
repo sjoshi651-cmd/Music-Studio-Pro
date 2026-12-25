@@ -11,7 +11,7 @@ import java.io.RandomAccessFile
 /** Reuses the existing preset reader and native synthesizer. Never modifies source stems. */
 class InstrumentSynthesis(private val context: Context) {
     data class Choice(val soundFont: File, val preset: SoundFontPresets.Preset)
-    fun soundFonts(cancelled: () -> Boolean = { false }): List<File> {
+    private fun discoverFonts(cancelled: () -> Boolean): List<File> {
         val bundled = context.assets.list("soundfonts").orEmpty().filter { it.endsWith(".sf2",true) && !SoundFontPresets.isReservedName(it) }.map { name ->
             if (cancelled()) throw java.util.concurrent.CancellationException()
             val dir = File(context.filesDir,"bundled-soundfonts")
@@ -43,13 +43,41 @@ class InstrumentSynthesis(private val context: Context) {
             }
             file
         }
-        val installed = SoundPackManager(context).installed()
-        val reserved = ReservedSoundFonts(context)
-        for (file in installed.filter { SoundFontPresets.isReservedName(it.name) }) {
-            reserved.rememberNamed(file.name,reserved.digest(file,cancelled))
+        return (bundled + SoundPackManager(context).installed()).filter{it.isFile&&it.extension.equals("sf2",true)}.distinctBy{it.canonicalPath}
+    }
+    fun soundFonts(cancelled: () -> Boolean = { false }): List<File> {
+        val all=discoverFonts(cancelled)
+        val reserved=ReservedSoundFonts(context)
+        for(file in all.filter{SoundFontPresets.isReservedName(it.name)})reserved.rememberNamed(file.name,reserved.digest(file,cancelled))
+        return all.filter{reserved.allows(it,cancelled)}
+    }
+    internal fun browserEntries(force:Boolean=false,cancelled:()->Boolean={false}):List<com.musicstudiopro.soundpacks.PresetBrowserCatalog.Entry>{
+        val files=discoverFonts(cancelled)
+        val reserved=ReservedSoundFonts(context)
+        // Reserved identity validation stays intact, including renamed copies.
+        // Re-read newly added/changed reserved banks before accepting candidates.
+        val root=context.filesDir.canonicalPath
+        reservedCache.read(files.filter{SoundFontPresets.isReservedName(it.name)},root,force,cancelled){file->
+            val sha=reserved.digest(file,cancelled);reserved.rememberNamed(file.name,sha);listOf(sha)
         }
-        return (bundled + installed).filter { it.isFile &&
-            it.name.endsWith(".sf2",true) && reserved.allows(it,cancelled) }.distinctBy { it.canonicalPath }
+        val identities=context.getSharedPreferences("reserved-soundfont-identities",Context.MODE_PRIVATE)
+            .getStringSet("sha256",emptySet()).orEmpty().sorted().joinToString(",")
+        val manager=SoundPackManager(context)
+        return browserCache.read(files.filterNot{SoundFontPresets.isReservedName(it.name)},root+"|"+identities,force,cancelled){file->
+            if(!reserved.allows(file,cancelled))emptyList()
+            else {
+                val list=runCatching{SoundFontPresets.read(file).filter{it.bank!=128}}.getOrElse{
+                    if(cancelled()||it is java.util.concurrent.CancellationException)throw java.util.concurrent.CancellationException()
+                    emptyList()
+                }
+                com.musicstudiopro.soundpacks.PresetBrowserCatalog.entries(listOf(file to list),manager::displayName)
+            }
+        }
+    }
+    companion object{
+        private val browserCache=PresetRamCache<com.musicstudiopro.soundpacks.PresetBrowserCatalog.Entry>()
+        private val reservedCache=PresetRamCache<String>()
+        internal fun clearBrowserCache(){browserCache.clear();reservedCache.clear()}
     }
     fun presets(file: File): List<SoundFontPresets.Preset> =
         if (ReservedSoundFonts(context).allows(file)) SoundFontPresets.read(file).filter { it.bank != 128 } else emptyList()
