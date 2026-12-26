@@ -14,8 +14,8 @@ android {
         minSdk = 29
         targetSdk = 35
 
-        versionCode = 11
-        versionName = "1.1.7"
+        versionCode = 23
+        versionName = "1.2.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -91,3 +91,4 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.android.material:material:1.12.0")
 }
+

@@ -23,6 +23,26 @@ object AlignedWav {
         }
     }
 
+    /** Distinguish a valid audible render from a silent WAV independently of
+     * the onset detector. The native sampler has already checked actual keys. */
+    fun hasSignal(file:File,expectedFrames:Long,cancelled:()->Boolean={false}):Boolean {
+        if(!valid(file,44100,expectedFrames))return false
+        java.io.DataInputStream(file.inputStream().buffered(65536)).use{input->
+            input.readFully(ByteArray(44));val data=ByteArray(65536)
+            var remaining=expectedFrames*4
+            while(remaining>0){
+                if(cancelled())throw java.util.concurrent.CancellationException()
+                val n=minOf(remaining,data.size.toLong()).toInt();input.readFully(data,0,n)
+                for(i in 0 until n step 2){
+                    val value=((data[i].toInt() and 255) or (data[i+1].toInt() shl 8)).toShort().toInt()
+                    if(kotlin.math.abs(value)>2)return true
+                }
+                remaining-=n
+            }
+        }
+        return false
+    }
+
     fun valid(file: File, rate: Int, expectedFrames: Long): Boolean =
         runCatching { frames(file,rate)==expectedFrames }.getOrDefault(false)
 }

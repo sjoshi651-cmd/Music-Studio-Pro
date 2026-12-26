@@ -16,11 +16,11 @@ internal object CloudRestoreRequirements {
         val presets get()=required.map{it.bank to it.program}.toSet()
         val downloadable get()=!ready && !blocked && cloudBytes!=null && cloudBytes in 12L..SoundPackManager.MAX_BYTES
     }
-    data class Report(val localAvailable:Boolean,val freeBytes:Long,val downloadBytes:Long?,val fonts:List<Font>) {
+    data class Report(val exactLocalId:String?,val freeBytes:Long,val downloadBytes:Long?,val fonts:List<Font>) {
         val spaceReady get()=downloadBytes!=null && freeBytes>=downloadBytes
-        val canRestore get()=localAvailable && spaceReady && fonts.all{it.ready}
+        val canRestore get()=exactLocalId==null && spaceReady && fonts.all{it.ready}
     }
-    fun inspect(context:Context,row:ProjectDriveStorage.CatalogEntry,cancelled:()->Boolean={false}):Report{
+    fun inspect(context:Context,row:ProjectDriveStorage.CatalogEntry,subject:String,cancelled:()->Boolean={false}):Report{
         val grouped=row.requiredPresets.groupBy{it.sha256}
         val synthesis=InstrumentSynthesis(context)
         val registry=ReservedSoundFonts(context)
@@ -51,6 +51,6 @@ internal object CloudRestoreRequirements {
                 else->Font(sha,required,bytes,false,"Missing — select the exact SF2 from your device or Google Drive. No supported SF2 file included in this revision.")
             }
         }
-        return Report(!ProjectStore(context).hasLocalIdentity(row.projectId),minOf(context.cacheDir.usableSpace,context.filesDir.usableSpace),row.downloadBytes,fonts)
+        return Report(ProjectStore(context).exactLocalRevision(subject,row),minOf(context.cacheDir.usableSpace,context.filesDir.usableSpace),row.downloadBytes,fonts)
     }
 }

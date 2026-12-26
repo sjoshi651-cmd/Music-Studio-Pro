@@ -1,6 +1,11 @@
 package com.musicstudiopro
 
 import java.io.File
+import com.musicstudiopro.replacement.LiveMixPlayer
+import com.musicstudiopro.replacement.LiveMixSource
+import com.musicstudiopro.replacement.FaderMixPlan
+import com.musicstudiopro.replacement.AlignedWav
+import com.musicstudiopro.replacement.ReplacementMixEngine
 import com.musicstudiopro.soundpacks.InstrumentLabels
 import android.media.MediaPlayer
 import android.media.MediaMetadataRetriever
@@ -16,6 +21,13 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
     private var player: MediaPlayer? = null
+    private var livePlayer:LiveMixPlayer?=null
+    private var livePreparation:kotlinx.coroutines.Job?=null
+    private var liveEpoch=0L
+    private var liveOriginalGroup=false
+    private fun currentFaders()=replacementPanel?.volumeSnapshot().orEmpty()
+    private fun updateLiveFaders(gains:Map<String,Int>){livePlayer?.setGains(gains)}
+
     private var playingStem = false
     private var activeStem: File? = null
     private var playbackReady = false
@@ -43,20 +55,25 @@ class MainActivity : AppCompatActivity() {
     }
     private fun refreshStemControls() {
         val controls = stemControls ?: return
-        val p = player ?: return
         if (!playingStem || !playbackReady) return
+        val live=livePlayer
+        val p=player
+        if(live==null&&p==null)return
         runCatching {
-            val duration = p.duration.coerceAtLeast(0)
-            val position = p.currentPosition.coerceIn(0, duration)
+            val duration = (live?.duration ?: requireNotNull(p).duration).coerceAtLeast(0)
+            val position = (live?.currentPosition ?: requireNotNull(p).currentPosition).coerceIn(0, duration)
             controls.seek.max = duration
             if (!draggingStem) {
                 controls.seek.progress = position
                 controls.time.text = clock(position) + " / " + clock(duration)
             }
-            controls.toggle.text = if (p.isPlaying) "Pause" else "Play"
+            controls.toggle.text = if (live?.isPlaying ?: requireNotNull(p).isPlaying) "Pause" else "Play"
         }
     }
     private fun releasePlayback() {
+        liveEpoch++
+        livePreparation?.cancel();livePreparation=null
+        livePlayer?.close();livePlayer=null;liveOriginalGroup=false
         cancelInstrumentPreparation()
         auditionButton?.apply { text = "Play"; isEnabled = true }
         auditionButton = null
@@ -84,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         if (::play.isInitialized) play.isEnabled = selected != null
     }
     private fun seekStem(position: Int) {
+        livePlayer?.let{it.seekTo(position);return}
         val p = player ?: return
         if (!playingStem || !playbackReady) return
         runCatching { p.seekTo(position.coerceIn(0, p.duration).toLong(), MediaPlayer.SEEK_CLOSEST) }
@@ -98,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         groupJob?.cancel()
         if (groupJob?.isCompleted != false) groupJob = null
         groupButton?.isEnabled = true
-        if (activeStem?.parentFile?.name == "stem-group-mixes") releasePlayback()
+        if (liveOriginalGroup || activeStem?.parentFile?.name == "stem-group-mixes") releasePlayback()
         groupPanel?.removeAllViews()
     }
     private fun targetFor(label: String, names: Set<String>): String? {
@@ -152,24 +170,149 @@ class MainActivity : AppCompatActivity() {
         stems.addView(panel)
         button.setOnClickListener {
             if (operationBusy()) return@setOnClickListener
-            val inputs = files.filterKeys { it in selectedPlaybackStems }.values.toList()
+            val inputs = files.filterKeys { it in selectedPlaybackStems }
             if (inputs.isEmpty()) { status.text = "Tick one or more Group playback checkboxes on the right first."; return@setOnClickListener }
             invalidateGroup()
             releasePlayback()
             val epoch = groupEpoch
             button.isEnabled = false
-            status.text = "Preparing synchronized preview..."
+            status.text = "Preparing synchronized live preview..."
             groupJob = launchTracked("Preparing selected-stem mix") {
                 val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                val result = withContext(Dispatchers.IO) { runCatching { renderGroup(inputs) { job?.isActive == false } } }
+                val result = withContext(Dispatchers.IO) { runCatching {
+                    ReplacementMixEngine(this@MainActivity).prepareLive(inputs,emptyMap(),AlignedWav.frames(inputs.values.first())){job?.isActive==false}
+                } }
                 if (epoch == groupEpoch) {
                     button.isEnabled = true
-                    result.onSuccess { addStemPreview(it, panel, true); status.text = "Selected stems synchronized — use the shared playback timeline" }
+                    result.onSuccess { addLiveControls(panel,listOf(it),null,true,true); status.text = "Selected stems synchronized — individual dB faders are live." }
                         .onFailure { status.text = it.message ?: "Group preview failed" }
-                }
+                }else result.getOrNull()?.close()
             }
         }
     }
+
+    /** Live controls use the same transport and playhead for every selected stem. */
+    private fun addLiveControls(parent:LinearLayout,prepared:List<LiveMixSource>?=null,
+        prepare:((()->Boolean)->List<LiveMixSource>)?=null,startNow:Boolean=true,originalGroup:Boolean=false,extended:Boolean=true){
+        val time=TextView(this).apply{text="00:00 / 00:00"}
+        val seek=SeekBar(this).apply{isEnabled=false;max=0}
+        val toggle=Button(this).apply{text="Play"}
+        val back=Button(this).apply{text="-10 sec";isEnabled=false}
+        val forward=Button(this).apply{text="+10 sec";isEnabled=false}
+        val controls=StemControls(toggle,seek,time,back,forward)
+        parent.addView(time);parent.addView(seek)
+        parent.addView(LinearLayout(this).apply{
+            orientation=LinearLayout.HORIZONTAL
+            for(b in listOf(back,toggle,forward))addView(b,LinearLayout.LayoutParams(0,-2,1f))
+        })
+        var pending=prepared
+        var hasComparison=(prepared?.size?:0)>1
+        var variant=0
+        var looping=false
+        var segment:IntRange?=null
+        val ab=Button(this).apply{text="A/B: replacement";visibility=android.view.View.GONE}
+        fun begin(sources:List<LiveMixSource>){
+            if(isDestroyed){sources.forEach{it.close()};return}
+            if(sources.isEmpty())return
+            try{
+                val epoch=liveEpoch
+                val player=LiveMixPlayer(sources,currentFaders()){error->runOnUiThread{
+                    if(epoch==liveEpoch&&stemControls===controls){releasePlayback();status.text=error}
+                }}
+                livePlayer=player;playingStem=true;playbackReady=true;stemControls=controls
+                liveOriginalGroup=originalGroup
+                hasComparison=sources.size>1;variant=0
+                ab.visibility=if(hasComparison)android.view.View.VISIBLE else android.view.View.GONE
+                ab.text="A/B: replacement"
+                toggle.isEnabled=true;seek.isEnabled=true;back.isEnabled=true;forward.isEnabled=true
+                player.setLoop(if(looping)segment?:0..player.duration else null)
+                if(!autoStart)player.pause()
+                refreshStemControls()
+            }catch(e:Exception){sources.forEach{it.close()};releasePlayback();status.text=e.message?:"Live playback unavailable"}
+        }
+        toggle.setOnClickListener{
+            if(stemControls===controls&&livePlayer!=null){
+                val p=requireNotNull(livePlayer)
+                if(p.isPlaying)p.pause()else p.start()
+                refreshStemControls()
+            }else{
+                if(pending==null&&prepare==null){status.text="Open the group or mix preview again.";return@setOnClickListener}
+                if(parent===stems)invalidateGroup()
+                releasePlayback()
+                stemControls=controls;playingStem=true;liveOriginalGroup=originalGroup
+                toggle.text="Loading...";toggle.isEnabled=false
+                val ready=pending;pending=null
+                if(ready!=null)begin(ready)
+                else {
+                    val epoch=liveEpoch
+                    livePreparation=lifecycleScope.launch{
+                        val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                        val result=withContext(Dispatchers.IO){runCatching{requireNotNull(prepare).invoke{job?.isActive==false}}}
+                        if(epoch==liveEpoch&&stemControls===controls)result.onSuccess{begin(it)}.onFailure{
+                            releasePlayback();status.text=it.message?:"Cannot prepare live preview"
+                        }else result.getOrNull()?.forEach{it.close()}
+                    }
+                }
+            }
+        }
+        back.setOnClickListener{if(stemControls===controls)livePlayer?.let{it.seekTo(it.currentPosition-10000)}}
+        forward.setOnClickListener{if(stemControls===controls)livePlayer?.let{it.seekTo(it.currentPosition+10000)}}
+        seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onStartTrackingTouch(bar:SeekBar){if(stemControls===controls)draggingStem=true}
+            override fun onProgressChanged(bar:SeekBar,progress:Int,fromUser:Boolean){
+                if(fromUser&&stemControls===controls){time.text=clock(progress)+" / "+clock(bar.max);if(!draggingStem)seekStem(progress)}
+            }
+            override fun onStopTrackingTouch(bar:SeekBar){if(stemControls===controls){draggingStem=false;seekStem(bar.progress)}}
+        })
+        ab.setOnClickListener{if(stemControls===controls&&hasComparison){
+            variant=1-variant;livePlayer?.selectVariant(variant);ab.text=if(variant==0)"A/B: replacement" else "A/B: original"
+        }}
+        parent.addView(ab)
+        val loop=Button(this).apply{text="Loop: off"}
+        loop.setOnClickListener{
+            looping=!looping
+            if(stemControls===controls)livePlayer?.let{it.setLoop(if(looping)segment?:0..it.duration else null)}
+            loop.text=if(looping)"Loop: on" else "Loop: off"
+        };if(extended)parent.addView(loop)
+        if(extended)parent.addView(Button(this).apply{
+            text="Set loop region"
+            setOnClickListener{
+                val p=livePlayer?.takeIf{stemControls===controls}?:return@setOnClickListener
+                val start=EditText(this@MainActivity).apply{hint="Start (seconds)";inputType=8194;setText("0")}
+                val end=EditText(this@MainActivity).apply{hint="End (seconds)";inputType=8194;setText((p.duration/1000.0).toString())}
+                val fields=LinearLayout(this@MainActivity).apply{orientation=LinearLayout.VERTICAL;addView(start);addView(end)}
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Loop region").setView(fields)
+                    .setNegativeButton("Cancel",null).setNeutralButton("Whole track"){_,_->segment=null;p.setLoop(if(looping)0..p.duration else null)}
+                    .setPositiveButton("Apply"){_,_->
+                        val a=start.text.toString().toDoubleOrNull();val b=end.text.toString().toDoubleOrNull()
+                        if(a==null||b==null||!a.isFinite()||!b.isFinite()||a<0||b*1000>p.duration||b-a<.5)
+                            status.text="Choose a valid loop of at least 0.5 seconds."
+                        else if(stemControls===controls&&livePlayer===p){
+                            val range=(a*1000).toInt()..(b*1000).toInt();segment=range;looping=true
+                            p.setLoop(range);p.seekTo(range.first);loop.text="Loop: on (region)"
+                        }
+                    }.show()
+            }
+        })
+        if(extended)parent.addView(Button(this).apply{text="Restart full replacement / mix preview";setOnClickListener{
+            if(stemControls===controls)livePlayer?.let{it.seekTo(0);it.start()}
+            else toggle.performClick()
+        }})
+        if(startNow)toggle.performClick()
+    }
+
+    private fun addLiveTrack(id:String,file:File,original:File?,parent:LinearLayout,startNow:Boolean=true){
+        addLiveControls(parent,prepare={cancelled->
+            val frames=AlignedWav.frames(file)
+            val trim=if(original==null||id=="drums_residual")1f else
+                com.musicstudiopro.replacement.ReplacementLevelMatch.trimWav(original,file,frames,cancelled)
+            val wet=FaderMixPlan.prepare(listOf(FaderMixPlan.Input(id,file,44,trim)),frames,cancelled)
+            val dry=original?.let{FaderMixPlan.prepare(listOf(FaderMixPlan.Input(id,it)),frames,cancelled)}
+            if(dry==null)listOf(LiveMixSource(wet))
+            else listOf(LiveMixSource(wet.commonScale(dry)),LiveMixSource(dry.commonScale(wet)))
+        },startNow=startNow,extended=startNow)
+    }
+
     private fun addStemPreview(file: File, parent: LinearLayout = stems, startNow: Boolean = false,
         previewControls: Boolean = false, comparison: File? = null) {
         var currentFile = file
@@ -436,10 +579,10 @@ class MainActivity : AppCompatActivity() {
         val entries=ProjectStore(this).list()
         if(entries.isEmpty()){status.text="Save a project before backing it up.";return}
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Choose saved project to back up")
-            .setItems(entries.map{it.name+" · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.modified))}.toTypedArray()){_,index->
+            .setItems(entries.map{it.label()}.toTypedArray()){_,index->
                 val entry=entries[index]
                 androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Back up to private Drive?")
-                    .setMessage(entry.name+"\nAccount: "+session.email+"\nThe last saved project, audio, stems, MIDI and referenced SoundFont assets will be uploaded. This project becomes bound to this Google account. No existing cloud revision is overwritten.")
+                    .setMessage(entry.name+"\nAccount: "+session.email+"\nThe last saved project, audio, stems, MIDI and referenced SoundFont assets will be uploaded. This project becomes bound to this Google account. No existing cloud revision is overwritten. Android-specific rendered replacement and full-session data stays in the local saved project.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Back up"){_,_->runCloudBackup(entry.id,session)}.show()
             }.setNegativeButton("Cancel",null).show()
     }
@@ -457,10 +600,14 @@ class MainActivity : AppCompatActivity() {
                     drive.quota()
                     store.bindCloudOwner(id,session.subject)
                     val snapshot=File(work,"snapshot")
-                    store.stagePortable(id,snapshot){job?.isActive==false}
-                    drive.publish(snapshot)
+                    val savedToken=store.savedStateToken(id)
+                    val manifest=store.stagePortable(id,snapshot){job?.isActive==false}
+                    val revision=drive.publish(snapshot)
+                    val indexed=runCatching{store.recordCloudBackup(id,session.subject,manifest,savedToken)}.getOrDefault(false)
+                    revision to indexed
                 }
-                status.text="Cloud backup complete. Revision "+revision.revisionId.take(8)+"."
+                status.text="Cloud backup complete. Revision "+revision.first.revisionId.take(8)+"."+
+                    if(revision.second) " Exact revision is available locally." else " This revision can be restored as a separate local copy."
             }catch(e:Exception){status.text=if(e is java.util.concurrent.CancellationException)"Backup cancelled. Local project preserved." else (e.message?:"Cloud backup failed")+"; local project preserved."}
             finally{dir?.deleteRecursively();advancedBusy=false}
         }
@@ -468,7 +615,7 @@ class MainActivity : AppCompatActivity() {
     private fun cloudRestoreRequirements(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry):String=buildString{
         appendLine("Restore requirements:")
         appendLine("• Same connected project Google account, with access to this private revision.")
-        appendLine("• No existing local project with the same identity (no overwrite).")
+        appendLine("• Each cloud revision is opened separately. An exact verified local revision is reused; other revisions are restored without overwriting.")
         appendLine("• Complete revision and all audio/MIDI assets with exact size and SHA-256.")
         val size=row.downloadBytes?.let{android.text.format.Formatter.formatFileSize(this@MainActivity,it)}
         appendLine("• Free device storage: "+(if(size!=null)"$size download, plus space for the restored local files." else "Enough space for downloaded and restored files."))
@@ -501,7 +648,7 @@ class MainActivity : AppCompatActivity() {
         launchTracked("Check restore requirements"){
             val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
             try{
-                val report=withContext(Dispatchers.IO){CloudRestoreRequirements.inspect(this@MainActivity,row){job?.isActive==false}}
+                val report=withContext(Dispatchers.IO){CloudRestoreRequirements.inspect(this@MainActivity,row,session.subject){job?.isActive==false}}
                 if(projectGoogle===session && session.active())renderCloudRequirements(row,session,report,notice)
             }catch(e:Exception){status.text=e.message?:"Unable to check restore requirements"}
             finally{advancedBusy=false}
@@ -516,16 +663,20 @@ class MainActivity : AppCompatActivity() {
         fun button(label:String,action:()->Unit):Button=Button(this).apply{text=label;setOnClickListener{action()};body.addView(this)}
         // A checked status describes a VERIFIED fact; a tickable item only selects a download.
         fun verified(value:String){body.addView(CheckBox(this).apply{text=value;isChecked=true;isEnabled=false})}
-        line("Account: "+session.email+"\nOnly a new local project will be created.")
+        line("Account: "+session.email+"\nRevision: "+row.revisionId+"\n"+
+            java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.modifiedMs))+
+            "\nOpening a revision closes unsaved changes in the current project.")
         if(!notice.isNullOrBlank())line(notice)
         verified("Google account and private revision manifest verified")
-        if(report.localAvailable)verified("No conflicting local project") else line("✗ Project already exists locally. Load it instead; Restore never overwrites.")
+        if(report.exactLocalId!=null)verified("Exact revision is already local. No download needed.")
+        else verified("Restore will create a separate local revision. Existing projects and other revisions are preserved.")
         val storage="Device storage: "+format(report.freeBytes)+" free; "+(report.downloadBytes?.let{format(it)+" download required"}?:"unsupported revision size")
-        if(report.spaceReady)verified(storage)else {
+        if(report.exactLocalId!=null)line("No project download required to open this exact local revision.")
+        else if(report.spaceReady)verified(storage)else {
             line("✗ "+storage+" — free space and refresh.")
             button("Open device storage settings"){runCatching{startActivity(android.content.Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS))}.onFailure{status.text="Open device Settings → Storage and free space."}}
         }
-        line("– Audio, stems and MIDI: downloaded and checked during Restore. Additional local-copy space and Android layout compatibility are checked during import.")
+        if(report.exactLocalId==null)line("– Audio, stems and MIDI: downloaded and checked during Restore. Additional local-copy space and Android layout compatibility are checked during import.")
         line("SoundFont requirements — "+report.fonts.count{it.ready}+"/"+report.fonts.size+" verified")
         if(report.fonts.isEmpty())verified("No SF2 required")
         val chosen=linkedSetOf<String>()
@@ -558,14 +709,16 @@ class MainActivity : AppCompatActivity() {
                 if(chosen.isNotEmpty()){dialog.dismiss();downloadRestoreFonts(row,session,report.fonts.filter{it.downloadable && it.sha in chosen})}
             }
         }
-        if(!report.localAvailable)button("Load existing local project"){dialog.dismiss();loadProject()}
-        line("Only verified requirements allow Restore. A checkbox selection does not mark an SF2 as installed.")
+        line("Only verified requirements allow a new Restore. A checkbox selection does not mark an SF2 as installed.")
         dialog=androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Restore Requirements — "+row.name)
             .setView(scroll).setNegativeButton("Close",null)
             .setNeutralButton("Refresh"){_,_->showCloudRequirementScreen(row,session)}
-            .setPositiveButton("Restore"){_,_->runCloudRestore(row,session)}.create()
+            .setPositiveButton(if(report.exactLocalId!=null)"Open revision" else "Restore & open"){_,_->
+                if(report.exactLocalId!=null)openSavedProject(report.exactLocalId,row,session)
+                else runCloudRestore(row,session)
+            }.create()
         dialog.show()
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled=report.canRestore
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled=report.exactLocalId!=null || report.canRestore
     }
     private fun chooseRestoreFont(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,
         session:com.musicstudiopro.portable.ProjectGoogleSession,font:CloudRestoreRequirements.Font){
@@ -630,12 +783,14 @@ class MainActivity : AppCompatActivity() {
         launchTracked("List private Drive backups"){
             try{
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                val rows=withContext(Dispatchers.IO){com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).catalog()}
+                val (rows,existing)=withContext(Dispatchers.IO){
+                    val rows=com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).catalog()
+                    rows to ProjectStore(this@MainActivity).exactLocalRevisions(session.subject,rows)
+                }
                 if(projectGoogle!==session || !session.active())return@launchTracked
                 if(rows.isEmpty()){status.text="No project backups in this Google account.";return@launchTracked}
-                val existing=ProjectStore(this@MainActivity).list().map{it.id}.toSet()
                 val labels=rows.map{row->
-                    row.name+" · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.modifiedMs))+" · "+row.revisionId.take(8)+(if(row.projectId in existing)" (already local)" else "")
+                    row.name+" · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.modifiedMs))+" · "+row.revisionId+(if((row.projectId to row.revisionId) in existing)" (exact revision local)" else " (cloud revision)")
                 }.toTypedArray()
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Restore a cloud revision").setItems(labels){_,index->
                     val row=rows[index]
@@ -646,11 +801,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun runCloudRestore(row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry,session:com.musicstudiopro.portable.ProjectGoogleSession){
-        if(operationBusy() || projectGoogle!==session || !session.active())return
+        if(operationBusy() || projectGoogle!==session || !session.active() || !canSwitchSavedProject())return
         advancedBusy=true
         launchTracked("Restore project from private Drive"){
             var dir:File?=null
             var stage="prepare restore"
+            var restoredId:String?=null
             var localSlotVerified=false
             var downloadVerified=false
             try{
@@ -658,16 +814,17 @@ class MainActivity : AppCompatActivity() {
                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                 val loaded=withContext(Dispatchers.IO){
                     val store=ProjectStore(this@MainActivity)
-                    require(!store.hasLocalIdentity(row.projectId)){"Project already exists locally"}
+                    store.exactLocalRevision(session.subject,row)?.let{return@withContext store.load(it)}
                     localSlotVerified=true
                     val snapshot=File(work,"snapshot")
                     stage="download and verify"
                     com.musicstudiopro.portable.ProjectDriveStorage(session,cancelled={job?.isActive==false}).fetch(row.projectId,row.revisionId,snapshot)
                     downloadVerified=true
                     stage="import local project"
-                    store.importPortable(snapshot,cloudOwner=session.subject){job?.isActive==false}
+                    store.importCloudRevision(snapshot,row,session.subject){job?.isActive==false}
                 }
-                status.text="Restored "+loaded.state.getString("name")+". Use Load Project to continue."
+                restoredId=loaded.id
+                status.text="Revision "+row.revisionId.take(8)+" is ready locally: "+loaded.state.getString("name")
             }catch(e:Exception){
                 if(e is java.util.concurrent.CancellationException)status.text="Restore cancelled." else {
                     val detail=e.message?.takeIf{it.isNotBlank() && it!="Failed requirement."} ?: "Project validation failed"
@@ -678,7 +835,7 @@ class MainActivity : AppCompatActivity() {
                         appendLine()
                         appendLine("Checks in this attempt:")
                         appendLine("✓ Project account session connected.")
-                        appendLine(if(localSlotVerified)"✓ No conflicting saved project found." else "✗ Local project destination not verified.")
+                        appendLine(if(localSlotVerified)"✓ Independent local revision destination selected." else "✗ Local project destination not verified.")
                         appendLine(if(downloadVerified)"✓ Private Drive revision, downloadable assets and checksums verified." else if(stage=="download and verify")"✗ Cloud download/verification failed." else "– Cloud download not yet checked.")
                         appendLine(if(stage=="import local project")"✗ Local import failed (audio, storage, compatible layout or exact preset)." else "– Local audio and required presets not yet checked.")
                         appendLine()
@@ -690,6 +847,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             finally{dir?.deleteRecursively();advancedBusy=false}
+            if(projectGoogle===session && session.active())restoredId?.let{openSavedProject(it,row,session)}
         }
     }
 
@@ -1175,15 +1333,30 @@ class MainActivity : AppCompatActivity() {
     private fun exportPortable(){
         if(operationBusy())return
         val id=projectId?:run{status.text="Save Project first.";return}
-        portableExportID=id
-        portableExportPicker.launch("Music-Studio-"+id+".msproject")
+        fun launchExport(){
+            portableExportID=id
+            portableExportPicker.launch("Music-Studio-"+id+".msproject")
+        }
+        if(runCatching{ProjectStore(this).load(id).state.has("localMixSnapshot")}.getOrDefault(false)){
+            androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Export portable project")
+                .setMessage("Portable v1 includes the existing cross-platform project data. Android-specific rendered replacements, hit edits and final mix remain in the local saved project.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Export"){_,_->launchExport()}.show()
+        }else launchExport()
     }
 
     private fun saveProject() {
         val source = selected ?: run { status.text = "Import audio first."; return }
         if (operationBusy()) { status.text = "Finish or pause the current processing step before saving."; return }
         val name = EditText(this).apply { setSingleLine(true); setText(projectName.ifBlank { "Song project" }); selectAll() }
+        val immutableRevision=projectId?.let{ProjectStore(this).isCloudRevision(it)}==true
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Save project").setView(name)
+            .apply {
+                val notes=buildList{
+                    if(immutableRevision)add("Saving edits creates a separate local project version. The exact cloud revision stays unchanged.")
+                    if(replacementPanel!=null)add("Save the complete Android session locally, including rendered replacements. Portable/cloud v1 does not include these extra Android session assets.")
+                }
+                if(notes.isNotEmpty())setMessage(notes.joinToString("\n\n"))
+            }
             .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ ->
                 if (operationBusy() || selected != source) return@setPositiveButton
                 val title = name.text.toString()
@@ -1215,19 +1388,21 @@ class MainActivity : AppCompatActivity() {
                         .put("lastPreset",com.musicstudiopro.replacement.PresetMemory.encode(lastProjectPreset) ?: org.json.JSONObject.NULL)
                         .put("bestHistory",com.musicstudiopro.replacement.BestInstrumentHistory.encode(projectBestHistory.filterKeys { it in completedMidi }))
                         .put("mixVisible",replacementPanel?.selectionWasVisible() == true)
+                        .put("mixVolumes",com.musicstudiopro.portable.MixVolumeState.encode(replacementPanel?.volumeSnapshot().orEmpty()))
                         .put("included",stringArray(replacementPanel?.includedSnapshot() ?: output?.active?.keys.orEmpty()))
                     if (output != null) state.put("output",org.json.JSONObject().put("frames",output.frames)
                         .put("base",store.encode(output.base)).put("other",store.encode(output.other))
                         .put("drums",store.encode(output.drums)).put("active",store.encode(output.active)))
                     state
                 }.getOrElse { status.text=it.message ?: "Cannot snapshot project"; return@setPositiveButton }
+                val localMix=runCatching{replacementPanel?.localSnapshot()}.getOrElse{status.text=it.message?:"Cannot snapshot replacement session";return@setPositiveButton}
                 val existing = projectId
                 val generation = importGeneration
                 advancedBusy = true
                 launchTracked("Save project") {
                     try {
                         val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                        val result = withContext(Dispatchers.IO) { runCatching { store.save(existing,title,source,snapshot) { job?.isActive == false } } }
+                        val result = withContext(Dispatchers.IO) { runCatching { store.save(existing,title,source,snapshot,localMix) { job?.isActive == false } } }
                         if (generation == importGeneration) result.onSuccess {
                             projectId = it.id; projectName = it.state.getString("name"); savedPending = pending
                             status.text = "Project saved: $projectName"
@@ -1240,94 +1415,130 @@ class MainActivity : AppCompatActivity() {
     private data class OpenProject(val saved: ProjectStore.Loaded, val output: RoformerOnlyPipeline.Output?,
         val midi: Map<String,File>, val hits: List<InstrumentDetector.Hit>,
         val choices: Map<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>, val confirmed: Set<String>,
-        val pending: String?, val lastPreset: com.musicstudiopro.replacement.ReplacementSession.Instrument?)
+        val pending: String?, val lastPreset: com.musicstudiopro.replacement.ReplacementSession.Instrument?,
+        val volumes:Map<String,Int>,
+        val localMix:com.musicstudiopro.replacement.LocalMixSnapshot.State?,
+        val resolved:Map<com.musicstudiopro.replacement.ReplacementSession.Instrument,com.musicstudiopro.replacement.InstrumentSynthesis.Choice>)
+
+    private fun canSwitchSavedProject():Boolean {
+        val currentPending=getSharedPreferences("midi-recovery",MODE_PRIVATE).getString("pending",null)
+        if(currentPending!=null && currentPending!=savedPending && !ProjectStore(this).hasSavedPending(currentPending)){
+            status.text="Resume or save the paused MIDI batch before switching projects."
+            return false
+        }
+        return true
+    }
 
     private fun loadProject() {
-        if (operationBusy()) return
-        val recovery = getSharedPreferences("midi-recovery",MODE_PRIVATE)
-        val currentPending = recovery.getString("pending",null)
-        if (currentPending != null && currentPending != savedPending && !ProjectStore(this).hasSavedPending(currentPending)) {
-            status.text = "Resume or save the paused MIDI batch before switching projects."; return
-        }
-        val store = ProjectStore(this)
-        val projects = store.list()
-        if (projects.isEmpty()) { status.text = "No saved projects."; return }
+        if(operationBusy() || !canSwitchSavedProject())return
+        val projects=ProjectStore(this).list()
+        if(projects.isEmpty()){status.text="No saved projects.";return}
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Load saved project (unsaved changes will be closed)")
-            .setItems(projects.map { it.name }.toTypedArray()) { _,index ->
-                if (operationBusy()) return@setItems
-                advancedBusy = true
-                launchTracked("Load project") {
-                    val result = try {
-                        withContext(Dispatchers.IO) { runCatching {
-                            val saved = store.load(projects[index].id)
-                            val state = saved.state
-                            val output = state.optJSONObject("output")?.let { o ->
-                                RoformerOnlyPipeline.Output(o.getLong("frames"),store.decode(o.getJSONArray("base"),"stems"),
-                                    store.decode(o.getJSONArray("other"),"stems"),store.decode(o.getJSONArray("drums"),"stems"),
-                                    store.decode(o.getJSONArray("active"),"stems")).also { require(it.valid()) { "Saved stems invalid" } }
-                            }
-                            val midi = store.decode(state.getJSONArray("midi"),"midi")
-                            require(midi.keys.all { it in output?.active.orEmpty() } && midi.values.all { MidiWriter.isComplete(it) })
-                            val hits = state.getJSONArray("hits").let { a -> (0 until a.length()).map { i ->
-                                val h=a.getJSONObject(i); InstrumentDetector.Hit(h.getString("model"),h.getString("label"),h.getDouble("score").toFloat())
-                            } }
-                            val choices = linkedMapOf<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>()
-                            val confirmed = linkedSetOf<String>()
-                            val a = state.getJSONArray("choices")
-                            for (i in 0 until a.length()) {
-                                val c=a.getJSONObject(i); val id=c.getString("id")
-                                require(id in midi)
-                                choices[id]=com.musicstudiopro.replacement.ReplacementSession.Instrument(c.getString("font"),c.getInt("bank"),c.getInt("program"))
-                                if (c.optBoolean("confirmed")) confirmed.add(id)
-                            }
-                            require(strings(state.getJSONArray("included")).all { it in output?.active.orEmpty() })
-                            val pending = state.optString("pending").takeIf { it.isNotBlank() }?.let { raw ->
-                                val batch=org.json.JSONObject(raw)
-                                require(output != null)
-                                val all=store.decode(batch.getJSONArray("originals"),"stems")
-                                require(all == output.active)
-                                val selectedFiles=store.decode(batch.getJSONArray("stems"),"stems")
-                                require(selectedFiles.all { (id,file) -> all[id] == file })
-                                batch.put("source",Uri.fromFile(saved.audio).toString()).toString()
-                            }
-                            OpenProject(saved,output,midi,hits,choices,confirmed,pending,
-                                com.musicstudiopro.replacement.PresetMemory.decode(state.optJSONObject("lastPreset")))
-                        } }
-                    } finally { advancedBusy = false }
-                    result.onSuccess { opened ->
-                        val state=opened.saved.state
-                        val edit=recovery.edit().remove("pending")
-                        opened.pending?.let { edit.putString("pending",it) }
-                        if (!edit.commit()) { status.text="Cannot restore MIDI recovery state."; return@onSuccess }
-                        invalidateGroup(); clearReplacement(); releasePlayback()
-                        importGeneration++; detectionEpoch++
-                        projectId=opened.saved.id; projectName=state.getString("name"); savedPending=opened.pending
-                        lastProjectPreset=opened.lastPreset
-                        projectBestHistory=com.musicstudiopro.replacement.BestInstrumentHistory.decode(state.optJSONObject("bestHistory"),opened.midi.keys)
-                        selected=Uri.fromFile(opened.saved.audio); originalDocumentUri=state.optString("source").takeIf { it.isNotBlank() }
-                        estimatedBpm=state.optDouble("bpm").takeIf { it.isFinite() }; estimatedKey=state.optString("key").takeIf { it.isNotBlank() }
-                        inspectionReport=state.optString("inspection"); detectedHits=opened.hits
-                        selectedInstruments.clear(); selectedInstruments.addAll(strings(state.getJSONArray("instruments")))
-                        selectedStems.clear(); selectedStems.addAll(strings(state.getJSONArray("midiSelection")))
-                        selectedPlaybackStems.clear(); selectedPlaybackStems.addAll(strings(state.getJSONArray("playbackSelection")))
-                        chosenRoformer.clear(); chosenRoformer.addAll(strings(state.getJSONArray("models"))); useDrum=state.optBoolean("useDrum")
-                        completedMidi.clear(); completedMidi.putAll(opened.midi)
-                        sessionId=state.optString("session").takeIf { it.matches(Regex("[0-9a-f]{64}")) }
-                        roformerCache=opened.output?.let { PipelineCache(importGeneration,it) }
-                        renderDetectedHits()
-                        stems.removeAllViews(); midiChecks.clear()
-                        opened.output?.let { output ->
-                            renderStemRows(output)
-                            showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
-                            replacementPanel?.restoreMixSelection(strings(state.getJSONArray("included")),state.optBoolean("mixVisible"))
-                            replacementPanel?.restoreGroup(state.optJSONArray("midiGroup")?.let{strings(it)}.orEmpty())
-                        }
-                        play.isEnabled=true; identify.isEnabled=true; inspect.isEnabled=true; refreshSeparationButtons()
-                        status.text="Project loaded: $projectName" + if (opened.pending != null) " — resume saved MIDI conversion." else if (inspectionReport.isBlank()) "" else "\n$inspectionReport"
-                        replacementPanel?.restoreChoices(opened.choices,opened.confirmed)
-                    }.onFailure { status.text=it.message ?: "Project load failed" }
+            .setItems(projects.map{it.label()}.toTypedArray()){_,index->openSavedProject(projects[index].id)}
+            .setNegativeButton("Cancel",null).show()
+    }
+
+    private fun openSavedProject(id:String,row:com.musicstudiopro.portable.ProjectDriveStorage.CatalogEntry?=null,
+        session:com.musicstudiopro.portable.ProjectGoogleSession?=null){
+        if(operationBusy() || !canSwitchSavedProject())return
+        if(row!=null && (session==null || projectGoogle!==session || !session.active())){
+            status.text="Reconnect the project Google account first.";return
+        }
+        val recovery=getSharedPreferences("midi-recovery",MODE_PRIVATE)
+        val store=ProjectStore(this)
+        advancedBusy=true
+        launchTracked("Load project"){
+            val result = try {
+                withContext(Dispatchers.IO) { runCatching {
+                    if(row!=null)require(store.exactLocalRevision(session!!.subject,row)==id){
+                        "Exact local revision is no longer available. Refresh Cloud Restore to download it separately."
+                    }
+                    val saved = store.load(id)
+                    val state = saved.state
+                    val output = state.optJSONObject("output")?.let { o ->
+                        RoformerOnlyPipeline.Output(o.getLong("frames"),store.decode(o.getJSONArray("base"),"stems"),
+                            store.decode(o.getJSONArray("other"),"stems"),store.decode(o.getJSONArray("drums"),"stems"),
+                            store.decode(o.getJSONArray("active"),"stems")).also { require(it.valid()) { "Saved stems invalid" } }
+                    }
+                    val midi = store.decode(state.getJSONArray("midi"),"midi")
+                    require(midi.keys.all { it in output?.active.orEmpty() } && midi.values.all { MidiWriter.isComplete(it) })
+                    val hits = state.getJSONArray("hits").let { a -> (0 until a.length()).map { i ->
+                        val h=a.getJSONObject(i); InstrumentDetector.Hit(h.getString("model"),h.getString("label"),h.getDouble("score").toFloat())
+                    } }
+                    val choices = linkedMapOf<String,com.musicstudiopro.replacement.ReplacementSession.Instrument>()
+                    val confirmed = linkedSetOf<String>()
+                    val a = state.getJSONArray("choices")
+                    for (i in 0 until a.length()) {
+                        val c=a.getJSONObject(i); val id=c.getString("id")
+                        require(id in midi)
+                        choices[id]=com.musicstudiopro.replacement.ReplacementSession.Instrument(c.getString("font"),c.getInt("bank"),c.getInt("program"))
+                        if (c.optBoolean("confirmed")) confirmed.add(id)
+                    }
+                    require(strings(state.getJSONArray("included")).all { it in output?.active.orEmpty() })
+                    val pending = state.optString("pending").takeIf { it.isNotBlank() }?.let { raw ->
+                        val batch=org.json.JSONObject(raw)
+                        require(output != null)
+                        val all=store.decode(batch.getJSONArray("originals"),"stems")
+                        require(all == output.active)
+                        val selectedFiles=store.decode(batch.getJSONArray("stems"),"stems")
+                        require(selectedFiles.all { (id,file) -> all[id] == file })
+                        batch.put("source",Uri.fromFile(saved.audio).toString()).toString()
+                    }
+                    val loadJob=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                    val localMix=output?.let{store.loadLocalMix(saved,it.frames,it.active,it.base["drums"],midi.keys){loadJob?.isActive==false}}
+                    val resolved=if(localMix==null)emptyMap() else {
+                        val synth=com.musicstudiopro.replacement.InstrumentSynthesis(this@MainActivity)
+                        val fonts=runCatching{synth.soundFonts{loadJob?.isActive==false}.associateBy{it.canonicalPath}}.getOrDefault(emptyMap())
+                        localMix.tracks.mapNotNull{it.instrument}.distinct().mapNotNull{instrument->
+                            val file=runCatching{fonts[File(instrument.soundFontId).canonicalPath]}.getOrNull()?:return@mapNotNull null
+                            val preset=runCatching{synth.presets(file).firstOrNull{it.bank==instrument.bank&&it.program==instrument.program}}.getOrNull()?:return@mapNotNull null
+                            instrument to com.musicstudiopro.replacement.InstrumentSynthesis.Choice(file,preset)
+                        }.toMap()
+                    }
+                    OpenProject(saved,output,midi,hits,choices,confirmed,pending,
+                        com.musicstudiopro.replacement.PresetMemory.decode(state.optJSONObject("lastPreset")),
+                        com.musicstudiopro.portable.MixVolumeState.decode(state.optJSONObject("mixVolumes"),
+                            com.musicstudiopro.portable.MixVolumeState.allowed(output?.active?.keys.orEmpty(),output?.base?.containsKey("drums")==true)),localMix,resolved)
+                } }
+            } finally { advancedBusy = false }
+            if(row!=null && (projectGoogle!==session || !session!!.active()))return@launchTracked
+            result.onSuccess { opened ->
+                val state=opened.saved.state
+                val edit=recovery.edit().remove("pending")
+                opened.pending?.let { edit.putString("pending",it) }
+                if (!edit.commit()) { status.text="Cannot restore MIDI recovery state."; return@onSuccess }
+                invalidateGroup(); clearReplacement(); releasePlayback()
+                importGeneration++; detectionEpoch++
+                projectId=opened.saved.id; projectName=state.getString("name"); savedPending=opened.pending
+                lastProjectPreset=opened.lastPreset
+                projectBestHistory=com.musicstudiopro.replacement.BestInstrumentHistory.decode(state.optJSONObject("bestHistory"),opened.midi.keys)
+                selected=Uri.fromFile(opened.saved.audio); originalDocumentUri=state.optString("source").takeIf { it.isNotBlank() }
+                estimatedBpm=state.optDouble("bpm").takeIf { it.isFinite() }; estimatedKey=state.optString("key").takeIf { it.isNotBlank() }
+                inspectionReport=state.optString("inspection"); detectedHits=opened.hits
+                selectedInstruments.clear(); selectedInstruments.addAll(strings(state.getJSONArray("instruments")))
+                selectedStems.clear(); selectedStems.addAll(strings(state.getJSONArray("midiSelection")))
+                selectedPlaybackStems.clear(); selectedPlaybackStems.addAll(strings(state.getJSONArray("playbackSelection")))
+                chosenRoformer.clear(); chosenRoformer.addAll(strings(state.getJSONArray("models"))); useDrum=state.optBoolean("useDrum")
+                completedMidi.clear(); completedMidi.putAll(opened.midi)
+                sessionId=state.optString("session").takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                roformerCache=opened.output?.let { PipelineCache(importGeneration,it) }
+                renderDetectedHits()
+                stems.removeAllViews(); midiChecks.clear()
+                opened.output?.let { output ->
+                    renderStemRows(output)
+                    showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
+                    replacementPanel?.restoreMixSelection(strings(state.getJSONArray("included")),state.optBoolean("mixVisible"))
+                    replacementPanel?.restoreGroup(state.optJSONArray("midiGroup")?.let{strings(it)}.orEmpty())
+                    replacementPanel?.restoreVolumes(opened.volumes)
                 }
-            }.setNegativeButton("Cancel",null).show()
+                play.isEnabled=true; identify.isEnabled=true; inspect.isEnabled=true; refreshSeparationButtons()
+                val loadedRevision=row?.revisionId ?: state.optJSONObject("cloudRevision")?.optString("revisionId")
+                    ?: state.optString("portableRevision").takeIf{it.isNotBlank()}
+                status.text="Project loaded: $projectName"+(loadedRevision?.let{" · Revision "+it.take(8)}?:"") + if (opened.pending != null) " — resume saved MIDI conversion." else if (inspectionReport.isBlank()) "" else "\n$inspectionReport"
+                if(opened.localMix!=null)replacementPanel?.restoreLocalSnapshot(opened.localMix,opened.resolved)
+                else replacementPanel?.restoreChoices(opened.choices,opened.confirmed)
+            }.onFailure { status.text=it.message ?: "Project load failed" }
+        }
     }
 
     private fun showUsageGuide(){
@@ -1639,7 +1850,13 @@ class MainActivity : AppCompatActivity() {
             { preset -> lastProjectPreset=preset },
             projectBestHistory,
             { history -> projectBestHistory=history },
-            { file,panel -> addStemPreview(file,panel,true,false,null) })
+            { file,panel -> addStemPreview(file,panel,true,false,null) },
+            { estimatedBpm },
+            roformerCache?.output?.takeIf{it.active==originals&&it.drums.isNotEmpty()}?.base?.get("drums"),
+            { volumes -> sessionId?.let { com.musicstudiopro.replacement.ReplacementRecovery(this).saveVolumes(it,volumes) } },
+            { gains -> updateLiveFaders(gains) },
+            { id,file,original,panel -> addLiveTrack(id,file,original,panel) },
+            { wet,dry,panel -> addLiveControls(panel,listOfNotNull(wet,dry)) })
     }
     private fun reopenCompletedReplacement() {
         if (operationBusy()) return
@@ -1658,6 +1875,8 @@ class MainActivity : AppCompatActivity() {
                 lastProjectPreset=saved.lastPreset
                 projectBestHistory=saved.bestHistory
                 showReplacement(saved.originals,saved.midi,saved.id,saved.sourceUri)
+                replacementPanel?.restoreVolumes(saved.volumes.filterKeys{it in saved.originals ||
+                    it=="drums"&&roformerCache?.output?.takeIf{o->o.active==saved.originals&&o.drums.isNotEmpty()}?.base?.containsKey("drums")==true})
                 status.text = "Saved MIDI session reopened. No AI conversion needed."
                 replacementPanel?.restoreChoices(saved.choices)
             }.onFailure { status.text = it.message ?: "Unable to reopen MIDI session" }
@@ -1847,7 +2066,7 @@ class MainActivity : AppCompatActivity() {
                             if (result.isSuccess && !paused.get() && newly.size == chosen.size) {
                                 runCatching {
                                     com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity)
-                                        .complete(digest,originals,completedMidi,sourceUri,replacementPanel?.tracksSnapshot().orEmpty(),lastProjectPreset,projectBestHistory)
+                                        .complete(digest,originals,completedMidi,sourceUri,replacementPanel?.tracksSnapshot().orEmpty(),lastProjectPreset,projectBestHistory,replacementPanel?.volumeSnapshot().orEmpty())
                                 }.onFailure { status.text = it.message ?: "Unable to persist completed MIDI session" }
                             }
                         } else if (result.isSuccess && !paused.get() && importGeneration == generation) {
@@ -1910,13 +2129,14 @@ class MainActivity : AppCompatActivity() {
         val keptMidi=completedMidi.filterKeys{it in unchanged}
         val keptHistory=projectBestHistory.filterKeys{it in keptMidi}
         val keptTracks=oldPanel?.tracksSnapshot().orEmpty().filter{it.id in keptMidi}
+        val keptVolumes=oldPanel?.matchingVolumes(output.active,output.base["drums"].takeIf{output.drums.isNotEmpty()}).orEmpty()
         val oldIncluded=oldPanel?.includedSnapshot() ?: previous.active.keys
         val oldVisible=oldPanel?.selectionWasVisible()==true
         val nextIncluded=(oldIncluded.intersect(unchanged)+
             (if(oldIncluded.any{it in removed})setOf(parent) else emptySet())).toSet()
         val persisted=runCatching {
             com.musicstudiopro.replacement.ExportRecovery(this).clear()
-            com.musicstudiopro.replacement.ReplacementRecovery(this).updateAfterRefinement(sessionId,output.active,keptMidi,selected?.toString(),keptTracks,lastProjectPreset,keptHistory)
+            com.musicstudiopro.replacement.ReplacementRecovery(this).updateAfterRefinement(sessionId,output.active,keptMidi,selected?.toString(),keptTracks,lastProjectPreset,keptHistory,keptVolumes)
         }
         if(persisted.isFailure){status.text=persisted.exceptionOrNull()?.message ?: "Cannot update recovery; reset not applied.";return}
         fun restoreSelection(selection:MutableSet<String>){
@@ -1928,11 +2148,13 @@ class MainActivity : AppCompatActivity() {
         completedMidi.clear();completedMidi.putAll(keptMidi)
         projectBestHistory=keptHistory
         roformerCache=PipelineCache(cached.generation,output)
+        val drumState=oldPanel?.detachDrumState()
         invalidateGroup();releasePlayback();clearReplacement()
         stems.removeAllViews()
         renderStemRows(output)
         showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
         if(oldPanel!=null)replacementPanel?.inheritUnchanged(oldPanel,unchanged,nextIncluded,oldVisible)
+        drumState?.let{transfer->replacementPanel?.restoreDrumState(transfer)?:transfer.discard()}
         refreshSeparationButtons()
         status.text=(if(parent=="other")"Other" else "Drums")+" separation reset. Original parent restored. You can separate it again."
     }
@@ -2014,11 +2236,12 @@ class MainActivity : AppCompatActivity() {
                     val unchanged = output.active.filter { (id,file) -> oldActive[id] == file }.keys
                     val retainedMidi=completedMidi.filterKeys { it in unchanged }
                     val retainedHistory=projectBestHistory.filterKeys { it in retainedMidi }
+                    val retainedVolumes=if(stage==1)emptyMap()else replacementPanel?.matchingVolumes(output.active,output.base["drums"].takeIf{output.drums.isNotEmpty()}).orEmpty()
                     val persisted=runCatching {
                         com.musicstudiopro.replacement.ExportRecovery(this@MainActivity).clear()
                         com.musicstudiopro.replacement.ReplacementRecovery(this@MainActivity).updateAfterRefinement(
                             sessionId,output.active,retainedMidi,selected?.toString(),
-                            previousTracks.filter { it.id in retainedMidi },lastProjectPreset,retainedHistory)
+                            previousTracks.filter { it.id in retainedMidi },lastProjectPreset,retainedHistory,retainedVolumes)
                     }
                     if(persisted.isFailure){
                         status.text=persisted.exceptionOrNull()?.message ?: "Cannot update recovery; previous stems retained."
@@ -2026,6 +2249,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     completedMidi.keys.retainAll(unchanged)
                     projectBestHistory=retainedHistory
+                    val drumState=if(stage!=1)replacementPanel?.detachDrumState() else null
                     roformerCache=PipelineCache(generation,output)
                     unpublished=false
                     invalidateGroup()
@@ -2053,7 +2277,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     renderStemRows(output)
                     showReplacement(output.active,completedMidi,sessionId ?: "0".repeat(64),selected?.toString())
-                    if (oldVisible) replacementPanel?.restoreMixSelection((oldIncluded.intersect(unchanged) + (output.active.keys - unchanged)).toSet(),true)
+                    replacementPanel?.restoreVolumes(retainedVolumes)
+                    if(oldVisible){
+                        val newIds=output.active.keys-unchanged
+                        val selectedNew=when(stage){
+                            2->if("other" in oldIncluded)newIds else emptySet()
+                            3->if("drums" in oldIncluded)newIds else emptySet()
+                            else->newIds
+                        }
+                        replacementPanel?.restoreMixSelection(oldIncluded.intersect(unchanged)+selectedNew,true)
+                    }
+                    drumState?.let{transfer->replacementPanel?.restoreDrumState(transfer)?:transfer.discard()}
                     val retained = previousTracks.filter { it.id in unchanged && it.id in completedMidi }
                     val choices = retained.mapNotNull { t -> t.instrument?.let { t.id to it } }.toMap()
                     val confirmed = retained.filter { it.confirmed }.map { it.id }.toSet()
@@ -2071,7 +2305,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderStemRows(output: RoformerOnlyPipeline.Output) {
         midiChecks.clear()
         val base = output.active
-                    stems.addView(TextView(this@MainActivity).apply { text="Active stems — MIDI selection (left) / Group playback (right)" })
+                    stems.addView(TextView(this@MainActivity).apply { text="Separated original stems — MIDI selection (left) / Group playback (right). Replacement mode is below." })
                     addGroupPreview(base)
                     stems.addView(TextView(this@MainActivity).apply { text = "Tick Group beside any active stems, then Play selected stems together. The mix has one Play/Pause and seek timeline. Changing the selection requires a new preview." })
                     addMidiConversion(base)
@@ -2098,13 +2332,13 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                         })
-                        addStemPreview(file)
+                        addLiveTrack(name,file,null,stems,false)
                     }
                     updateMidiChecks()
                     stems.addView(TextView(this@MainActivity).apply { text="Preserved parent previews (not included in active mix)" })
                     for((name,file) in output.base.filterKeys { it !in output.active }) {
                         stems.addView(TextView(this@MainActivity).apply { text=InstrumentLabels.label(name) })
-                        addStemPreview(file)
+                        addLiveTrack(name,file,null,stems,false)
                     }
     }
     private fun updateMidiChecks() {
@@ -2356,7 +2590,7 @@ class MainActivity : AppCompatActivity() {
         if (auditionButton != null && auditionLoading == null) releasePlayback()
         autoStart = false
         playbackHandler.removeCallbacks(playbackTick)
-        runCatching { if (playbackReady && player?.isPlaying == true) player?.pause() }
+        runCatching { if (playbackReady && player?.isPlaying == true) player?.pause();livePlayer?.pause() }
         refreshStemControls()
         super.onStop()
     }
@@ -2366,6 +2600,7 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onLowMemory() { super.onLowMemory();SwSessionPool.clearOnWorker() }
     override fun onDestroy() {
+        if(isFinishing)com.musicstudiopro.replacement.InstrumentSynthesis.clearBrowserCache()
         projectGoogle=null;requestedProjectAccount=null
         separationCancelled?.set(true)
         playbackHandler.removeCallbacks(playbackTick)
