@@ -240,7 +240,7 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           script: |
-            gradle -PruntimeEmulator connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.SfzDrumFavoriteRuntimeTest,com.musicstudiopro.PortableProjectStoreRuntimeTest' --stacktrace
+            gradle -PruntimeEmulator connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.musicstudiopro.SfzDrumFavoriteRuntimeTest,com.musicstudiopro.PortableProjectStoreRuntimeTest,com.musicstudiopro.replacement.ReplacementPanelFaderInitializationTest' --stacktrace
             mkdir -p runtime-diagnostics
             cp -R app/build/outputs/androidTest-results runtime-diagnostics/device-tests
 
