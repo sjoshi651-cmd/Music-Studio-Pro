@@ -282,7 +282,8 @@ jobs:
               ("com.musicstudiopro.SfzDrumFavoriteRuntimeTest","recoveryVelocityRetryAndMeasuredWarning"),
               ("com.musicstudiopro.PortableProjectStoreRuntimeTest","localCompleteSessionSaveAndRestore"),
               ("com.musicstudiopro.PortableProjectStoreRuntimeTest","originalAudioArchiveRoundTripAndConflictProtection"),
-              ("com.musicstudiopro.PortableProjectStoreRuntimeTest","cloudRevisionsOpenIndependentlyAndPreserveOlderCopies")
+              ("com.musicstudiopro.PortableProjectStoreRuntimeTest","cloudRevisionsOpenIndependentlyAndPreserveOlderCopies"),
+              ("com.musicstudiopro.replacement.ReplacementPanelFaderInitializationTest","panelRefreshSupportsProjectsWithAndWithoutSavedVolumeAndReplacementState")
           }
           cases=[]
           for p in pathlib.Path("runtime-diagnostics/device-tests").rglob("*.xml"):
