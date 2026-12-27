@@ -232,6 +232,10 @@ internal class ReplacementPanel(
         }
     }
 
+    // This registry must be initialized before init calls refresh(), because
+    // refresh() creates fader rows immediately for every loaded track.
+    private val faderViews=mutableListOf<Triple<String,java.lang.ref.WeakReference<SeekBar>,java.lang.ref.WeakReference<TextView>>>()
+
     init {
         require(this.midi.keys.all { it in this.originals })
         parent.addView(TextView(activity).apply { text = "6. Replace instruments (experimental)" })
@@ -315,7 +319,6 @@ internal class ReplacementPanel(
         })
     }
 
-    private val faderViews=mutableListOf<Triple<String,java.lang.ref.WeakReference<SeekBar>,java.lang.ref.WeakReference<TextView>>>()
     private var volumeDirty=false
     private fun syncFaders(){
         faderViews.removeAll{it.second.get()==null||it.third.get()==null}
@@ -366,6 +369,9 @@ internal class ReplacementPanel(
             max=VolumeFader.MAX_PROGRESS;progress=VolumeFader.progress(current())
             contentDescription=InstrumentLabels.label(id)+" volume in decibels (Mute, minus 60 to plus 12 dB)"
         }
+        // Recycled/detached controls are weakly held; prune them before registering
+        // the newly created row so refreshes never retain stale views.
+        faderViews.removeAll { it.second.get()==null || it.third.get()==null }
         faderViews.add(Triple(id,java.lang.ref.WeakReference(slider),java.lang.ref.WeakReference(label)))
         line.addView(slider,LinearLayout.LayoutParams(0,-2,1f));line.addView(label)
         var dragging=false
