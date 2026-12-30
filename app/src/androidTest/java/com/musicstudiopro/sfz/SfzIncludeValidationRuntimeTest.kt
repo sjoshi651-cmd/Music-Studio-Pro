@@ -32,8 +32,9 @@ class SfzIncludeValidationRuntimeTest {
             val main=File(root,"kit.sfz").apply { writeText("#include \"includes/large.sfz\"") }
             val error=runCatching { SfzDefinitionCompiler.compile(root,main) }.exceptionOrNull()
             assertNotNull(error)
-            assertTrue(error!!.message.orEmpty().contains("Oversized SFZ include: large.sfz"))
-            assertTrue(error.message.orEmpty().contains("33554433 bytes"))
+            val message=error?.message.orEmpty()
+            assertTrue(message.contains("Oversized SFZ include: large.sfz"))
+            assertTrue(message.contains("33554433 bytes"))
             assertTrue(include.length()>32L*1024*1024)
         } finally { root.deleteRecursively() }
     }
