@@ -59,8 +59,8 @@ internal object SfzDefinitionCompiler {
                 val actualBytes=file.length()
                 if(actualBytes<=0L) error("Empty SFZ include: ${file.name} (0 bytes)")
                 if(actualBytes>MAX_SOURCE) {
-                    val actualMb=actualBytes.toDouble()/(1024.0*1024.0)
-                    error("Oversized SFZ include: ${file.name} (${"%.2f".format(java.util.Locale.ROOT,actualMb)} MB; limit 32.00 MB)")
+                    val actualMiB=actualBytes.toDouble()/(1024.0*1024.0)
+                    error("Oversized SFZ include: ${file.name} (${actualBytes} bytes; ${"%.6f".format(java.util.Locale.ROOT,actualMiB)} MiB; limit 32 MiB)")
                 }
                 inputBytes+=file.length();require(inputBytes<=MAX_TEXT){"SFZ include text exceeds limit"}
                 val text=file.readText(Charsets.UTF_8).removePrefix("\uFEFF")
