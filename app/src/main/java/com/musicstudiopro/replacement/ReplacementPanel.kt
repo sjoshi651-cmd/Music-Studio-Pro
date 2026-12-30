@@ -976,19 +976,32 @@ internal class ReplacementPanel(
         if(disposed)return
         drumDialog?.dismiss()
         val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
+        fun step(number:Int,title:String)=TextView(activity).apply{
+            text="STEP $number — $title";textSize=14f;setPadding(0,10,0,4)
+            setTypeface(typeface,android.graphics.Typeface.BOLD)
+        }
         val message=TextView(activity).apply{text="Original "+DrumStemPolicy.label(id)+" timeline • Quantization OFF. A/B compares the same stem."+
                 (if(input.measuredHiHat)" AI found no confident Hi-Hat hits; using measured isolated Hi-Hat attacks (estimated velocity)." else "")+
                 (input.residual?.let{" Isolated residual hits eligible for replacement: "+it.windows.size+". Other regions remain original."}?:"")
             }
+        root.addView(step(1,"SELECT AND CHECK SFZ KIT"))
         root.addView(message)
         root.addView(faderRow(id,false))
         val list=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,kits.map{it.name})}
         root.addView(list)
         val mappingStatus=TextView(activity)
         root.addView(mappingStatus)
-        val mappingButton=Button(activity).apply{text="MIDI Note Mapping"}
+        root.addView(step(2,"FIX MISSING / INVALID SFZ FILES"))
+        val importKit=Button(activity).apply{text="OPEN SFZ LIBRARY — IMPORT COMPLETE KIT"}
+        root.addView(importKit)
+        root.addView(TextView(activity).apply{
+            text="If an Include is Missing, a sample path is Not Found, or the SFZ reports No opcodes, import the complete matching kit ZIP or extracted folder (including its relative subfolders and samples). Then close and reopen this kit dialog to validate the newly installed copy. No unverified download is performed."
+            textSize=13f
+        })
+        root.addView(step(3,"CHECK MIDI MAPPING AND AUDIBILITY"))
+        val mappingButton=Button(activity).apply{text="MIDI Note Mapping — AUTO / MANUAL"}
         root.addView(mappingButton)
-        val auditionMapping=Button(activity).apply{text="Audition mapped drum sounds"}
+        val auditionMapping=Button(activity).apply{text="AUDITION MAPPED DRUM SOUNDS"}
         root.addView(auditionMapping)
         val timingReport=TextView(activity).apply{
             text="Original drum BPM: "+(sourceProfile.bpm?.let{String.format(java.util.Locale.US,"%.1f",it)}?:"uncertain")+
@@ -1057,9 +1070,11 @@ internal class ReplacementPanel(
         val velocityFix=Button(activity).apply{text="Auto velocity correction — unverified hits";isEnabled=false;visibility=if(plan.residual)android.view.View.GONE else android.view.View.VISIBLE}
         val nextMismatch=Button(activity).apply{text="Next mismatched hit"}
         root.addView(autoFix);root.addView(velocityFix);root.addView(nextMismatch)
+        root.addView(step(4,"PREVIEW AND VERIFY RHYTHM"))
         val playButton=Button(activity).apply{text="Preview selected kit"}
         val apply=Button(activity).apply{text="Apply selected drum kit";isEnabled=false}
         root.addView(playButton)
+        root.addView(step(5,"MANUAL CONFIRMATION AND APPLY"))
         val review=CheckBox(activity).apply{
             text="I compared Original / Replaced (A/B). Accept any rhythm or mapping warning and keep original available for Undo."
             isEnabled=false
@@ -1229,6 +1244,12 @@ internal class ReplacementPanel(
                 message.text="One drum per second, in this order. Listen and verify the assigned instruments:\n"+labels
                 playTrack(id,wav,null,controls)
             }
+        }
+        importKit.setOnClickListener{
+            if(rendering||!usable())return@setOnClickListener
+            runCatching {
+                activity.startActivity(android.content.Intent(activity,com.musicstudiopro.soundpacks.SoundStoreActivity::class.java))
+            }.onFailure { message.text=it.message?:"Could not open the SFZ Instrument Library." }
         }
         mappingButton.setOnClickListener{
             if(rendering||!usable())return@setOnClickListener
