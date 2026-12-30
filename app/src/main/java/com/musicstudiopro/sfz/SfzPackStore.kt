@@ -75,7 +75,13 @@ internal class SfzPackStore(private val context:Context) {
             fill(Copy(stage,cancelled))
             val definitions=stage.walkTopDown().filter{it.isFile && it.extension.equals("sfz",true)}.toList()
             require(definitions.isNotEmpty()) {"No SFZ definitions found. Select the whole extracted kit with samples."}
-            require(definitions.all{it.length() in 1..4L*1024*1024}) {"Invalid SFZ definition size"}
+            definitions.forEach { definition ->
+                val size=definition.length()
+                require(size in 1..32L*1024*1024) {
+                    val actualMb=size.toDouble()/(1024.0*1024.0)
+                    "Invalid SFZ definition size: ${definition.name} (${"%.2f".format(java.util.Locale.ROOT,actualMb)} MB; limit 32.00 MB)"
+                }
+            }
             if(cancelled())throw java.util.concurrent.CancellationException()
             val target=File(root,name+"-"+UUID.randomUUID().toString().take(8))
             java.nio.file.Files.move(stage.toPath(),target.toPath())
