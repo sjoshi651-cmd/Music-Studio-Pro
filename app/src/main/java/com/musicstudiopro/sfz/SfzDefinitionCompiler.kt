@@ -9,7 +9,7 @@ import java.util.concurrent.CancellationException
  * flattened text, never unvalidated directives. Original files stay intact. */
 internal object SfzDefinitionCompiler {
     private const val MAX_TEXT=32*1024*1024
-    private const val MAX_SOURCE=4L*1024*1024
+    private const val MAX_SOURCE=32L*1024*1024
     private val define=Regex("""#define\s+\$([A-Za-z0-9_]+)\s+(\S+)\s*""")
     private val include=Regex("""\s*#include\s+"([^"\r\n]+)"\s*""")
     private val token=Regex("""<([A-Za-z0-9_]+)>|(?<![^\s>])([A-Za-z0-9_]+)\s*=""")
@@ -55,7 +55,13 @@ internal object SfzDefinitionCompiler {
             checkCancel()
             require(depth<=24&&++reads<=12000&&active.add(file)){"SFZ recursive or excessive includes"}
             try {
-                require(file.isFile&&file.length() in 1..MAX_SOURCE) {"Missing or oversized SFZ include: "+file.name}
+                if(!file.isFile) error("Missing SFZ include: ${file.name}")
+                val actualBytes=file.length()
+                if(actualBytes<=0L) error("Empty SFZ include: ${file.name} (0 bytes)")
+                if(actualBytes>MAX_SOURCE) {
+                    val actualMb=actualBytes.toDouble()/(1024.0*1024.0)
+                    error("Oversized SFZ include: ${file.name} (${"%.2f".format(java.util.Locale.ROOT,actualMb)} MB; limit 32.00 MB)")
+                }
                 inputBytes+=file.length();require(inputBytes<=MAX_TEXT){"SFZ include text exceeds limit"}
                 val text=file.readText(Charsets.UTF_8).removePrefix("\uFEFF")
                 require('\u0000' !in text){"Invalid SFZ text"}
